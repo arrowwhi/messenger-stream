@@ -73,7 +73,7 @@ Vite проксирует `/api`, `/ws`, `/healthz` и `/ready` на `:8080`, п
 | `HTTP_PORT` | `8080` | порт HTTP-сервера |
 | `PUBLIC_URL` | — | внешний адрес (`https://…`); пока необязателен, с этапа 1 — для проверки Origin и Secure-cookie |
 | `SHUTDOWN_TIMEOUT` | `15s` | сколько ждать текущие запросы при остановке |
-| `POSTGRES_MAX_CONNS` / `POSTGRES_MIN_CONNS` | `5` / `1` | размер пула соединений |
+| `POSTGRES_MAX_CONNS` / `POSTGRES_MIN_CONNS` | `5` / `1` | размер пула соединений; `POSTGRES_MAX_CONNS` не меньше 2 (миграции при старте держат одно соединение под блокировку и берут второе) |
 | `POSTGRES_SLOW_QUERY_THRESHOLD` | `200ms` | запросы дольше — в лог (только SQL); `0` — выключено |
 | `GOMEMLIMIT` | `96MiB` в образе | мягкий лимит памяти Go-рантайма — важно на сервере с 1,9 ГБ |
 
