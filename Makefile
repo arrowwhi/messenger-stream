@@ -64,7 +64,7 @@ lint: ## Линтер Go (golangci-lint v2)
 
 .PHONY: fmt
 fmt: ## Форматирование Go (gofumpt) и фронтенда (prettier)
-	gofumpt -l -w .
+	gofumpt -l -w cmd internal migrations web/embed.go
 	cd web && npm run format
 
 .PHONY: tools
