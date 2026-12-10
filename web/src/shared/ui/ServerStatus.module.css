@@ -1,0 +1,28 @@
+.root {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  color: var(--text-secondary);
+  font: var(--text-small);
+}
+
+.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-full);
+  background: var(--text-tertiary);
+  flex: none;
+}
+
+.checking {
+  background: var(--text-tertiary);
+}
+
+.online {
+  background: var(--success-text);
+}
+
+.offline {
+  background: var(--danger-text);
+}

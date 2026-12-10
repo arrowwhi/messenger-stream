@@ -1,0 +1,43 @@
+# Локальное окружение: PostgreSQL 17 и приложение, собранное из Dockerfile.
+#   make up              — всё целиком (http://localhost:8080)
+#   make compose-infra   — только postgres, приложение — через make run / make dev
+# Порты меняются переменными APP_PORT и POSTGRES_PORT (например, в .env).
+# В проде этот файл не используется: Coolify собирает deployments/docker/Dockerfile.
+name: messenger-stream
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: stream
+      POSTGRES_PASSWORD: stream
+      POSTGRES_DB: stream
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U stream -d stream"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  app:
+    build:
+      context: .
+      dockerfile: deployments/docker/Dockerfile
+    environment:
+      APP_ENV: dev
+      LOG_LEVEL: info
+      HTTP_PORT: "8080"
+      POSTGRES_DSN: postgres://stream:stream@postgres:5432/stream?sslmode=disable
+    ports:
+      - "${APP_PORT:-8080}:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  pgdata:

@@ -1,0 +1,15 @@
+.git
+.github
+.claude
+.idea
+.vscode
+.env
+.env.*
+bin
+tmp
+docs
+*.md
+web/node_modules
+web/dist
+!web/dist/.gitkeep
+coverage.out

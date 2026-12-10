@@ -1,0 +1,22 @@
+# Hot reload бэкенда: make dev. Фронтенд в это время крутится в Vite (make web)
+# и проксирует /api, /ws, /healthz, /ready на :8080.
+root = "."
+tmp_dir = "tmp"
+
+[build]
+cmd = "go build -o ./tmp/app ./cmd/app"
+bin = "./tmp/app"
+include_ext = ["go", "sql"]
+exclude_dir = ["tmp", "bin", "vendor", "web", "docs", "deployments"]
+exclude_regex = ["_test\\.go"]
+delay = 300
+stop_on_error = true
+# Сервис останавливается по SIGTERM штатно (graceful shutdown).
+send_interrupt = true
+kill_delay = "5s"
+
+[log]
+time = true
+
+[misc]
+clean_on_exit = true

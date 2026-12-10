@@ -12,6 +12,8 @@
 node_modules/
 web/dist/*
 !web/dist/.gitkeep
+*.tsbuildinfo
+coverage.out
 
 # Claude Code
 .claude/worktrees/
