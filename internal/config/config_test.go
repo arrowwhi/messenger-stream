@@ -119,6 +119,30 @@ func TestLoad_ReportsAllProblemsAtOnce(t *testing.T) {
 	}
 }
 
+func TestLoad_MaxConnsAtLeastTwo(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("POSTGRES_DSN", "postgres://u:p@localhost:5432/db")
+	t.Setenv("POSTGRES_MAX_CONNS", "1")
+	t.Setenv("POSTGRES_MIN_CONNS", "0")
+
+	_, err := Load("")
+	if err == nil {
+		t.Fatal("POSTGRES_MAX_CONNS=1: want error")
+	}
+	if !strings.Contains(err.Error(), "POSTGRES_MAX_CONNS") || !strings.Contains(err.Error(), ">= 2") {
+		t.Errorf("error %q does not explain the POSTGRES_MAX_CONNS minimum", err)
+	}
+
+	t.Setenv("POSTGRES_MAX_CONNS", "2")
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatalf("POSTGRES_MAX_CONNS=2: %v", err)
+	}
+	if cfg.Postgres.MaxConns != 2 {
+		t.Errorf("MaxConns = %d, want 2", cfg.Postgres.MaxConns)
+	}
+}
+
 func TestLoad_EnvFile(t *testing.T) {
 	clearEnv(t)
 	t.Setenv("HTTP_PORT", "7000") // уже заданная переменная важнее .env

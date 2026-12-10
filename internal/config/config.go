@@ -145,8 +145,11 @@ func (c *Config) validate(p *parser) {
 		p.add("SHUTDOWN_TIMEOUT must be positive")
 	}
 
-	if c.Postgres.MaxConns < 1 {
-		p.add("POSTGRES_MAX_CONNS must be >= 1")
+	// Миграции при старте держат одно соединение под advisory-блокировкой,
+	// а goose нужно второе: с пулом из одного соединения старт зависнет.
+	if c.Postgres.MaxConns < 2 {
+		p.add(fmt.Sprintf("POSTGRES_MAX_CONNS: %d is too small, must be >= 2 "+
+			"(migrations hold one connection for the advisory lock and need another)", c.Postgres.MaxConns))
 	}
 	if c.Postgres.MinConns < 0 || c.Postgres.MinConns > c.Postgres.MaxConns {
 		p.add("POSTGRES_MIN_CONNS must be between 0 and POSTGRES_MAX_CONNS")

@@ -10,6 +10,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/arrowwhi/infrastructure/observability/health"
 
@@ -22,6 +23,10 @@ import (
 )
 
 const serviceName = "messenger-stream"
+
+// migrateTimeout ограничивает миграции при старте: зависание (например, база
+// не отвечает или пул исчерпан) превращается в ошибку в логе и рестарт контейнера.
+const migrateTimeout = 60 * time.Second
 
 // Значения прошиваются линкером через -ldflags -X (Makefile, Dockerfile).
 var (
@@ -63,11 +68,8 @@ func Run(ctx context.Context, envFile string) error {
 	}
 	defer pool.Close()
 
-	if err := postgres.Migrate(ctx, pool); err != nil {
+	if err := migrate(ctx, pool); err != nil {
 		return err
-	}
-	if schema, err := postgres.SchemaVersion(ctx, pool); err == nil {
-		logger.Info(ctx).Int64("schema_version", schema).Msg("migrations applied")
 	}
 
 	checks := health.New()
@@ -94,6 +96,26 @@ func Run(ctx context.Context, envFile string) error {
 	}
 
 	logger.Info(ctx).Msg("messenger-stream stopped")
+
+	return nil
+}
+
+// migrate применяет миграции с таймаутом и пишет в лог версию схемы.
+func migrate(ctx context.Context, pool *postgres.Pool) error {
+	ctx, cancel := context.WithTimeout(ctx, migrateTimeout)
+	defer cancel()
+
+	if err := postgres.Migrate(ctx, pool); err != nil {
+		return err
+	}
+
+	schema, err := postgres.SchemaVersion(ctx, pool)
+	if err != nil {
+		// Миграции уже применены, версия нужна только для лога — старт не прерываем.
+		logger.Warn(ctx).Err(err).Msg("migrations applied, but schema version is unknown")
+		return nil
+	}
+	logger.Info(ctx).Int64("schema_version", schema).Msg("migrations applied")
 
 	return nil
 }

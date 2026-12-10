@@ -84,3 +84,24 @@ func TestMigrate_CleanDatabaseAndIdempotent(t *testing.T) {
 		t.Errorf("Healthcheck after migrations: %v", err)
 	}
 }
+
+func TestNewPool_SetsApplicationNameWithDSN(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	dsn := startPostgres(t) // DSN без application_name
+
+	pool, err := postgres.NewPool(ctx, config.Postgres{DSN: dsn, MaxConns: 2, MinConns: 0})
+	if err != nil {
+		t.Fatalf("NewPool: %v", err)
+	}
+	defer pool.Close()
+
+	var name string
+	if err := pool.Raw().QueryRow(ctx, "SELECT current_setting('application_name')").Scan(&name); err != nil {
+		t.Fatalf("query application_name: %v", err)
+	}
+	if name != "messenger-stream" {
+		t.Errorf("application_name = %q, want messenger-stream", name)
+	}
+}
