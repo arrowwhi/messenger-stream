@@ -24,10 +24,15 @@
   color: var(--text-primary);
 }
 
-.selected {
-  background: var(--bg-raised);
-  color: var(--text-primary);
-  box-shadow: var(--shadow-s);
+/*
+ * Выбранный пункт — токены «выбранного» из DESIGN.md §1.1: bg/selected и
+ * accent/text (контраст 5,5:1 и 5,6:1). bg/raised не годится: в тёмной теме он
+ * темнее подложки bg/subtle, и сегмент выглядит утопленным.
+ */
+.selected,
+.selected:hover {
+  background: var(--bg-selected);
+  color: var(--accent-text);
 }
 
 @media (max-width: 767px) {
