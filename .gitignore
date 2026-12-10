@@ -1,0 +1,18 @@
+# OS и редакторы
+.DS_Store
+.idea/
+.vscode/
+
+# Окружение
+.env
+
+# Сборка
+/bin/
+/tmp/
+node_modules/
+web/dist/*
+!web/dist/.gitkeep
+
+# Claude Code
+.claude/worktrees/
+.claude/settings.local.json
