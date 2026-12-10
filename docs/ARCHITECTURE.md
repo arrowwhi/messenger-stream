@@ -62,7 +62,7 @@ web/                            фронтенд; web/embed.go встраива�
 | Пакет | Что даёт | Как настроен |
 |---|---|---|
 | `http/server` | chi-роутер, Recoverer, RequestID, RealIP, access-лог, `/healthz`, `/ready`, остановка по SIGINT/SIGTERM | `DisableBodyLogging: true` (пароли и переписка не попадают в лог); метрики, pprof, Swagger, HTTP/3, TLS выключены |
-| `connections/postgres` | пул pgx, проверка здоровья, лог медленных запросов | трейсинг и метрики выключены; пул 2–5 соединений; `application_name=messenger-stream` и `connect_timeout=5` выставляются хуком `WithBeforeConnect`, если их нет в DSN (при заданном DSN infrastructure свои поля `ApplicationName` и `ConnectTimeout` не применяет) |
+| `connections/postgres` | пул pgx, проверка здоровья, лог медленных запросов | трейсинг и метрики выключены; пул 2–5 соединений; `application_name=messenger-stream` и `connect_timeout=5` выставляются хуком `WithBeforeConnect`, если их нет в DSN (при заданном DSN infrastructure свои поля `ApplicationName` и `ConnectTimeout` не применяет); задан ли таймаут, решается по исходному DSN и `PGCONNECT_TIMEOUT`, потому что pgxpool до вызова хука подставляет свои 2 минуты |
 | `connections/postgres/migrate` | миграции goose под advisory-блокировкой | вызывается в `app.Run` до старта HTTP с таймаутом 60 с. Блокировка берётся **без ожидания**: если её держит другой экземпляр, `Up` сразу возвращает `ErrLockNotAcquired`. Пока блокировка удерживается, goose берёт второе соединение из пула — поэтому `POSTGRES_MAX_CONNS` ≥ 2 |
 | `observability/logger` | глобальный zerolog с маскированием | в dev — читаемый вывод, в prod — JSON |
 | `observability/health` | реестр проверок для `/ready` | проверка `postgres` критичная |

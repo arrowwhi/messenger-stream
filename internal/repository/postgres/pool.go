@@ -41,6 +41,14 @@ type Pool = infrapg.Pool
 // подключением: при заданном DSN infrastructure передаёт его в pgx как есть
 // и свои поля ApplicationName/ConnectTimeout не применяет.
 func NewPool(ctx context.Context, cfg config.Postgres) (*Pool, error) {
+	// Есть ли явный таймаут, решаем по исходному DSN, а не внутри хука:
+	// pgxpool (v5.10) до вызова BeforeConnect сам подставляет 2 минуты, если
+	// таймаут не задан, и хук уже не может отличить «не задан» от «задан».
+	explicitTimeout, err := hasExplicitConnectTimeout(cfg.DSN)
+	if err != nil {
+		return nil, err
+	}
+
 	poolCfg := infrapg.DefaultConfig()
 	poolCfg.DSN = cfg.DSN
 	poolCfg.MaxConns = cfg.MaxConns
@@ -52,7 +60,7 @@ func NewPool(ctx context.Context, cfg config.Postgres) (*Pool, error) {
 
 	pool, err := infrapg.New(ctx, poolCfg,
 		infrapg.WithServiceName(applicationName),
-		infrapg.WithBeforeConnect(applyConnDefaults),
+		infrapg.WithBeforeConnect(connDefaults(!explicitTimeout)),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("connect postgres: %w", err)
@@ -61,20 +69,35 @@ func NewPool(ctx context.Context, cfg config.Postgres) (*Pool, error) {
 	return pool, nil
 }
 
-// applyConnDefaults дополняет настройки соединения значениями сервиса, если
-// их не задали явно в DSN (в URL-форме или в форме key=value — pgx разбирает
-// обе в один ConnConfig). pgxpool передаёт сюда копию конфига, общий не меняется.
-func applyConnDefaults(_ context.Context, cc *pgx.ConnConfig) error {
-	if cc.RuntimeParams == nil {
-		cc.RuntimeParams = make(map[string]string)
+// hasExplicitConnectTimeout сообщает, задан ли таймаут подключения в DSN
+// (connect_timeout в URL-форме или в форме key=value) или в PGCONNECT_TIMEOUT.
+// Ошибки pgx при разборе не содержат пароля.
+func hasExplicitConnectTimeout(dsn string) (bool, error) {
+	cc, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		return false, fmt.Errorf("parse POSTGRES_DSN: %w", err)
 	}
-	if _, ok := cc.RuntimeParams["application_name"]; !ok {
-		cc.RuntimeParams["application_name"] = applicationName
+	return cc.ConnectTimeout > 0, nil
+}
+
+// connDefaults возвращает хук BeforeConnect, который дополняет настройки
+// соединения значениями сервиса. pgxpool передаёт в хук копию конфига, уже
+// с подставленным им таймаутом по умолчанию (2 минуты), поэтому таймаут
+// перезаписывается безусловно, когда в DSN его не задали (setTimeout).
+// application_name ставится, только если его нет в DSN.
+func connDefaults(setTimeout bool) func(context.Context, *pgx.ConnConfig) error {
+	return func(_ context.Context, cc *pgx.ConnConfig) error {
+		if cc.RuntimeParams == nil {
+			cc.RuntimeParams = make(map[string]string)
+		}
+		if _, ok := cc.RuntimeParams["application_name"]; !ok {
+			cc.RuntimeParams["application_name"] = applicationName
+		}
+		if setTimeout {
+			cc.ConnectTimeout = connectTimeout
+		}
+		return nil
 	}
-	if cc.ConnectTimeout == 0 {
-		cc.ConnectTimeout = connectTimeout
-	}
-	return nil
 }
 
 // Migrate применяет встроенные миграции под advisory-блокировкой.
