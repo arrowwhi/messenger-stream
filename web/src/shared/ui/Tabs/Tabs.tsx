@@ -1,4 +1,12 @@
-import { createContext, useContext, useId, useRef, type KeyboardEvent, type ReactNode } from 'react'
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useId,
+  useRef,
+  type KeyboardEvent,
+  type ReactNode,
+} from 'react'
 import { cx } from '@/shared/lib/cx'
 import { CountBadge } from '../CountBadge'
 import type { PreviewState } from '../types'
@@ -124,6 +132,17 @@ export function TabPanel({ id, value, idPrefix, className, children }: TabPanelP
   const context = useContext(TabsContext)
   const prefix = idPrefix ?? context?.prefix ?? 'tabs'
   const selected = value ?? context?.value
+  const unlinked = !idPrefix && !context
+
+  // Только в разработке: без Tabs вокруг и без idPrefix панель не связана со своей вкладкой
+  useEffect(() => {
+    if (import.meta.env.DEV && unlinked) {
+      console.warn(
+        `TabPanel «${id}»: связь с вкладкой потеряна — панель отрисована вне Tabs и без idPrefix. ` +
+          'Положите TabPanel внутрь Tabs (children) или задайте одинаковый idPrefix у Tabs и TabPanel.',
+      )
+    }
+  }, [unlinked, id])
   return (
     <div
       role="tabpanel"
