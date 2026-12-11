@@ -41,30 +41,44 @@
   color: var(--text-on-accent);
 }
 
-.button:hover:not(:disabled, [data-loading]),
-.button[data-preview='hover'] {
-  --state-layer: var(--state-hover);
+/*
+ * Наведение и нажатие — как у Button: прозрачная как текстовая (bg/subtle,
+ * bg/subtle + state/pressed), вторичная как вторичная (bg/selected,
+ * bg/selected + state/pressed), главная — accent/solid-hover.
+ */
+.button[data-variant='ghost']:hover:not(:disabled, [data-loading]),
+.button[data-variant='ghost'][data-preview='hover'] {
+  background-color: var(--bg-subtle);
   color: var(--text-primary);
 }
 
-.button:active:not(:disabled, [data-loading]),
-.button[data-preview='pressed'] {
+.button[data-variant='ghost']:active:not(:disabled, [data-loading]),
+.button[data-variant='ghost'][data-preview='pressed'] {
   --state-layer: var(--state-pressed);
+  background-color: var(--bg-subtle);
   color: var(--text-primary);
+}
+
+.button[data-variant='secondary']:hover:not(:disabled, [data-loading]),
+.button[data-variant='secondary'][data-preview='hover'] {
+  background-color: var(--bg-selected);
+}
+
+.button[data-variant='secondary']:active:not(:disabled, [data-loading]),
+.button[data-variant='secondary'][data-preview='pressed'] {
+  --state-layer: var(--state-pressed);
+  background-color: var(--bg-selected);
 }
 
 .button[data-variant='primary']:hover:not(:disabled, [data-loading]),
 .button[data-variant='primary'][data-preview='hover'] {
-  --state-layer: transparent;
   background-color: var(--accent-solid-hover);
-  color: var(--text-on-accent);
 }
 
 .button[data-variant='primary']:active:not(:disabled, [data-loading]),
 .button[data-variant='primary'][data-preview='pressed'] {
   --state-layer: var(--state-hover);
   background-color: var(--accent-solid-hover);
-  color: var(--text-on-accent);
 }
 
 .button:disabled {

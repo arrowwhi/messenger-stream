@@ -2,6 +2,7 @@
   display: inline-flex;
   gap: var(--space-0-5);
   max-width: 100%;
+  height: var(--control-m);
   padding: var(--space-0-5);
   border-radius: var(--radius-md);
   background: var(--bg-subtle);
@@ -12,6 +13,10 @@
   width: 100%;
 }
 
+.root[data-size='s'] {
+  height: var(--control-s);
+}
+
 .option {
   display: inline-flex;
   flex: 1 1 auto;
@@ -19,10 +24,10 @@
   justify-content: center;
   gap: var(--space-1);
   min-width: 0;
-  height: calc(var(--control-m) - 4px);
+  height: 100%;
   padding: 0 var(--space-3);
   border: 0;
-  border-radius: calc(var(--radius-md) - 2px);
+  border-radius: var(--radius-sm);
   background-color: transparent;
   background-image: linear-gradient(
     var(--state-layer, transparent),
@@ -37,8 +42,8 @@
     color var(--duration-fast) ease;
 }
 
-.root[data-size='s'] .option {
-  height: calc(var(--control-s) - 4px);
+.option svg {
+  flex: none;
 }
 
 .label {
@@ -59,20 +64,34 @@
 }
 
 /*
- * Выбранный пункт — токены «выбранного» из DESIGN.md §1.1: bg/selected и
- * accent/text (контраст 5,5:1 и 5,6:1). bg/raised не годится: в тёмной теме он
- * темнее подложки bg/subtle, и сегмент выглядит утопленным.
+ * Выбранный сегмент — «приподнятая» плашка bg/surface с тенью S. В тёмной теме тень
+ * не видна, а bg/surface темнее подложки bg/subtle, поэтому у плашки граница
+ * --border-raised (в тёмной — border/default, в светлой — прозрачная).
  */
 .option[aria-checked='true'] {
   --state-layer: transparent;
-  background-color: var(--bg-selected);
-  color: var(--accent-text);
+  background-color: var(--bg-surface);
+  color: var(--text-primary);
+  box-shadow:
+    inset 0 0 0 1px var(--border-raised),
+    var(--shadow-s);
 }
 
 /* Сенсорный экран: область нажатия не меньше 44 px */
 @media (pointer: coarse) {
-  .option,
-  .root[data-size='s'] .option {
-    height: var(--touch-target);
+  .root,
+  .root[data-size='s'] {
+    height: calc(var(--touch-target) + 4px);
+  }
+}
+
+/* Узкий телефон: три подписи («Светлая / Тёмная / Как в системе») помещаются без обрезки */
+@media (max-width: 359px) {
+  .option {
+    padding: 0 calc(var(--space-1) + var(--space-0-5));
+  }
+
+  .option svg {
+    display: none;
   }
 }

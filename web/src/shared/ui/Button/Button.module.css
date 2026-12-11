@@ -96,21 +96,63 @@
   color: var(--text-on-accent);
 }
 
-/* Наведение и нажатие. data-preview — статичный показ состояния на витрине. */
-.button:hover:not(:disabled, [data-loading]),
-.button[data-preview='hover'] {
+/*
+ * Наведение и нажатие (data-preview — статичный показ на витрине).
+ * Вторичная: наведение bg/selected, нажатие bg/selected + state/pressed.
+ * Текстовая: bg/subtle и bg/subtle + state/pressed; разрушительная текстовая —
+ * danger/bg и danger/bg + state/pressed. Сплошные разрушительная и «успех» —
+ * слоем state/hover и state/pressed поверх своей заливки.
+ */
+.button[data-variant='secondary']:hover:not(:disabled, [data-loading]),
+.button[data-variant='secondary'][data-preview='hover'] {
+  background-color: var(--bg-selected);
+}
+
+.button[data-variant='secondary']:active:not(:disabled, [data-loading]),
+.button[data-variant='secondary'][data-preview='pressed'] {
+  --state-layer: var(--state-pressed);
+  background-color: var(--bg-selected);
+}
+
+.button[data-variant='text']:hover:not(:disabled, [data-loading]),
+.button[data-variant='text'][data-preview='hover'] {
+  background-color: var(--bg-subtle);
+}
+
+.button[data-variant='text']:active:not(:disabled, [data-loading]),
+.button[data-variant='text'][data-preview='pressed'] {
+  --state-layer: var(--state-pressed);
+  background-color: var(--bg-subtle);
+}
+
+.button[data-variant='dangerText']:hover:not(:disabled, [data-loading]),
+.button[data-variant='dangerText'][data-preview='hover'] {
+  background-color: var(--danger-bg);
+}
+
+.button[data-variant='dangerText']:active:not(:disabled, [data-loading]),
+.button[data-variant='dangerText'][data-preview='pressed'] {
+  --state-layer: var(--state-pressed);
+  background-color: var(--danger-bg);
+}
+
+.button[data-variant='danger']:hover:not(:disabled, [data-loading]),
+.button[data-variant='danger'][data-preview='hover'],
+.button[data-variant='success']:hover:not(:disabled, [data-loading]),
+.button[data-variant='success'][data-preview='hover'] {
   --state-layer: var(--state-hover);
 }
 
-.button:active:not(:disabled, [data-loading]),
-.button[data-preview='pressed'] {
+.button[data-variant='danger']:active:not(:disabled, [data-loading]),
+.button[data-variant='danger'][data-preview='pressed'],
+.button[data-variant='success']:active:not(:disabled, [data-loading]),
+.button[data-variant='success'][data-preview='pressed'] {
   --state-layer: var(--state-pressed);
 }
 
 /* У главной кнопки наведение и нажатие — свой токен accent/solid-hover */
 .button[data-variant='primary']:hover:not(:disabled, [data-loading]),
 .button[data-variant='primary'][data-preview='hover'] {
-  --state-layer: transparent;
   background-color: var(--accent-solid-hover);
 }
 

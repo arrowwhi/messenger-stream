@@ -304,3 +304,9 @@
   margin: auto;
   padding: var(--space-4);
 }
+
+@media (max-width: 359px) {
+  .demo {
+    padding: var(--space-3);
+  }
+}
