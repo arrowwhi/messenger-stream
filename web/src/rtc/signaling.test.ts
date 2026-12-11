@@ -1,35 +1,24 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { AckPayload, ClientMessage, ReadyPayload, ServerMessage } from '@/api/generated/ws'
+import type { CallChannel, WsStatus } from '@/ws'
 import { DevSignalingChannel } from './dev/clientChannel'
 import { connectToRoom } from './dev/memory'
 import { MockRoom } from './dev/room'
 import { type SignalingChannel, isOpenStatus } from './signaling'
 
-// Форма `callChannel` Ф2 по заметке стыков (сам `@/ws` движок не импортирует). Проверка
-// на уровне типов: такой объект подставляется в движок без адаптера.
-type ServerType = ServerMessage['type']
-type ClientType = ClientMessage['type']
-type PayloadOf<T extends ServerType> = Extract<ServerMessage, { type: T }>['payload']
-type ClientPayloadOf<T extends ClientType> = Extract<ClientMessage, { type: T }>['payload']
-type WsStatus =
-  | { kind: 'idle' | 'connecting' | 'open' | 'offline' }
-  | { kind: 'reconnecting'; attempt: number; nextAt: number }
-  | { kind: 'closed'; reason: string }
-interface F2CallChannel {
-  on<T extends ServerType>(type: T, h: (p: PayloadOf<T>) => void): () => void
-  onReady(h: (ready: ReadyPayload, info: { recovered: boolean }) => void): () => void
-  send(frame: ClientMessage): boolean
-  request<T extends ClientType>(
-    type: T,
-    payload: ClientPayloadOf<T>,
-    opts?: { timeoutMs?: number },
-  ): Promise<AckPayload>
-  status(): WsStatus
-  subscribeStatus(h: (s: WsStatus) => void): () => void
-}
-// Если форма разойдётся, сломается typecheck (во время выполнения проверять нечего).
+// Настоящий `callChannel` из `@/ws` подставляется в движок без адаптера (сам движок `@/ws` не
+// импортирует — только этот тест, и только типы). Если формы разойдутся, сломается typecheck.
 type Assert<T extends true> = T
-export type F2FitsEngine = Assert<F2CallChannel extends SignalingChannel ? true : false>
+export type CallChannelFitsEngine = Assert<CallChannel extends SignalingChannel ? true : false>
+
+/** Все формы настоящего статуса `@/ws`: открыт только `{ kind: 'open' }`. */
+const wsStatuses: WsStatus[] = [
+  { kind: 'idle' },
+  { kind: 'connecting' },
+  { kind: 'open' },
+  { kind: 'reconnecting', attempt: 1, nextAt: null },
+  { kind: 'offline' },
+  { kind: 'closed', reason: 'auth' },
+]
 
 describe('сигнальный канал', () => {
   beforeEach(() => vi.useFakeTimers())
@@ -42,6 +31,7 @@ describe('сигнальный канал', () => {
     expect(isOpenStatus({ kind: 'reconnecting', attempt: 1 })).toBe(false)
     expect(isOpenStatus('reconnecting')).toBe(false)
     expect(isOpenStatus(null)).toBe(false)
+    expect(wsStatuses.filter(isOpenStatus)).toEqual([{ kind: 'open' }])
   })
 
   it('подставной канал: send без соединения — false, ready несёт calls, ошибка — { code }', async () => {
