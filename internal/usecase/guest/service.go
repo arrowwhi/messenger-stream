@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/arrowwhi/messenger-stream/internal/domain/call"
@@ -45,7 +46,7 @@ var ErrLinkNotFound = errors.New("guest link not found")
 // Link — гостевая ссылка с полным адресом страницы гостя.
 type Link struct {
 	Token string
-	// URL — <PUBLIC_URL>/g/<token>; без PUBLIC_URL (dev) — относительный /g/<token>.
+	// URL — абсолютный адрес <PublicURL>/g/<token>.
 	URL string
 }
 
@@ -79,7 +80,8 @@ type Deps struct {
 	Members call.MemberReader
 	// Events — рассылка call.guest_link (хаб WebSocket).
 	Events realtime.Publisher
-	// PublicURL — внешний адрес сервиса для полного адреса ссылки.
+	// PublicURL — абсолютный внешний адрес сервиса (http(s)://…) для полного
+	// адреса ссылки; обязателен (config.HTTP.BaseURL).
 	PublicURL string
 	Now       func() time.Time
 	Random    io.Reader
@@ -97,12 +99,22 @@ type Service struct {
 	now       func() time.Time
 	random    io.Reader
 	ttl       time.Duration
+
+	// publishMu упорядочивает рассылку call.guest_link: «перечитать снимок и
+	// поставить кадр в очереди» выполняется целиком, поэтому последний
+	// поставленный кадр всегда соответствует текущей ссылке комнаты. Под ним
+	// нет ввода-вывода: хранилище — память, Publisher только ставит кадр в
+	// очереди соединений и не блокируется.
+	publishMu sync.Mutex
 }
 
 // NewService собирает сервис.
 func NewService(d Deps) (*Service, error) {
 	if d.Rooms == nil || d.Tokens == nil || d.Chats == nil || d.Members == nil || d.Events == nil {
 		return nil, errors.New("guest: rooms, tokens, chats, members and events are required")
+	}
+	if !strings.HasPrefix(d.PublicURL, "http://") && !strings.HasPrefix(d.PublicURL, "https://") {
+		return nil, errors.New("guest: public url must be an absolute http(s) url")
 	}
 	s := &Service{
 		rooms:     d.Rooms,
@@ -163,7 +175,7 @@ func (s *Service) CreateLink(ctx context.Context, chatID, userID int64) (link Li
 		return Link{}, false, err
 	}
 	if created {
-		s.publishLink(ctx, snap)
+		s.publishLink(ctx, snap.ID)
 	}
 	return s.link(snap.GuestLink.Token), created, nil
 }
@@ -180,7 +192,7 @@ func (s *Service) RevokeLink(ctx context.Context, chatID, userID int64) error {
 		return err
 	}
 	if revoked {
-		s.publishLink(ctx, snap)
+		s.publishLink(ctx, snap.ID)
 	}
 	return nil
 }
@@ -253,9 +265,19 @@ func (s *Service) roomByLink(token string) (call.Snapshot, error) {
 	return snap, nil
 }
 
-// publishLink рассылает текущую ссылку комнаты соединениям пользователей в
-// звонке; гостям ссылка не видна.
-func (s *Service) publishLink(ctx context.Context, snap call.Snapshot) {
+// publishLink рассылает текущую ссылку комнаты callID соединениям
+// пользователей в звонке; гостям ссылка не видна. Снимок перечитывается под
+// publishMu: при одновременных создании и отзыве кадры могут прийти в любом
+// порядке, но последний из них несёт актуальную ссылку (или null). Комната
+// закрылась — рассылать нечего (её конец сообщит call.ended).
+func (s *Service) publishLink(ctx context.Context, callID call.ID) {
+	s.publishMu.Lock()
+	defer s.publishMu.Unlock()
+
+	snap, ok := s.rooms.Snapshot(callID)
+	if !ok {
+		return
+	}
 	conns := make([]realtime.ConnID, 0, len(snap.Peers))
 	for _, p := range snap.Peers {
 		if !p.IsGuest && p.ConnID != "" {

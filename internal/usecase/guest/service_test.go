@@ -98,6 +98,17 @@ func TestNewServiceRequiresDeps(t *testing.T) {
 	if _, err := guest.NewService(guest.Deps{}); err == nil {
 		t.Error("NewService without deps must fail")
 	}
+	ctrl := gomock.NewController(t)
+	for _, url := range []string{"", "/", "stream.local", "ftp://stream.local"} {
+		_, err := guest.NewService(guest.Deps{
+			Rooms: mocks.NewMockGuestRooms(ctrl), Tokens: mocks.NewMockGuestTokenStore(ctrl),
+			Chats: mocks.NewMockChatReader(ctrl), Members: mocks.NewMockMemberReader(ctrl),
+			Events: mocks.NewMockPublisher(ctrl), PublicURL: url,
+		})
+		if err == nil {
+			t.Errorf("NewService with public url %q must fail", url)
+		}
+	}
 	if _, err := guest.NewSessions(guest.SessionsDeps{}); err == nil {
 		t.Error("NewSessions without deps must fail")
 	}
@@ -149,6 +160,11 @@ func TestCreateLinkPublishesToUsersOnly(t *testing.T) {
 			l.CallID = callA
 			return groupRoom(&l), true, nil
 		})
+	e.rooms.EXPECT().Snapshot(callA).DoAndReturn(func(call.ID) (call.Snapshot, bool) {
+		l := stored
+		l.CallID = callA
+		return groupRoom(&l), true
+	})
 	e.events.EXPECT().ToConns(gomock.Any(), []realtime.ConnID{"a"}, gomock.Any()).
 		Do(func(_ context.Context, _ []realtime.ConnID, ev realtime.Event) {
 			changed, ok := ev.(call.GuestLinkChanged)
@@ -204,7 +220,7 @@ func TestCreateLinkErrors(t *testing.T) {
 	svc, err := guest.NewService(guest.Deps{
 		Rooms: mocks.NewMockGuestRooms(ctrl), Tokens: mocks.NewMockGuestTokenStore(ctrl),
 		Chats: mocks.NewMockChatReader(ctrl), Members: members, Events: mocks.NewMockPublisher(ctrl),
-		Random: iotest.ErrReader(errDB),
+		PublicURL: "http://localhost:8080", Random: iotest.ErrReader(errDB),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -218,6 +234,7 @@ func TestRevokeLink(t *testing.T) {
 	e := newEnv(t)
 	e.member(borisID, nil)
 	e.rooms.EXPECT().RevokeGuestLink(chatID, borisID).Return(groupRoom(nil), true, nil)
+	e.rooms.EXPECT().Snapshot(callA).Return(groupRoom(nil), true)
 	e.events.EXPECT().ToConns(gomock.Any(), []realtime.ConnID{"a"}, call.GuestLinkChanged{CallID: callA, BaseURL: "https://stream.local"})
 	if err := e.svc.RevokeLink(ctxTest, chatID, borisID); err != nil {
 		t.Fatal(err)
@@ -434,5 +451,28 @@ func TestSessionsRevokeAndCleanup(t *testing.T) {
 	e.tokens.EXPECT().RevokeCall(closed).Return(3)
 	if n := e.sessions.Cleanup(ctxTest); n != 4 {
 		t.Errorf("Cleanup = %d, want 4", n)
+	}
+}
+
+// Рассылка берёт ссылку из перечитанного снимка: если между отзывом и
+// рассылкой ссылку создали заново, уходит новая ссылка, а не устаревший null;
+// закрылась комната — ничего не уходит.
+func TestPublishSendsCurrentLink(t *testing.T) {
+	e := newEnv(t)
+	fresh := &call.GuestLink{Token: "bmV3TGlua1Rva2VuMDAwMDAx", CallID: callA}
+	e.member(borisID, nil)
+	e.rooms.EXPECT().RevokeGuestLink(chatID, borisID).Return(groupRoom(nil), true, nil)
+	e.rooms.EXPECT().Snapshot(callA).Return(groupRoom(fresh), true)
+	e.events.EXPECT().ToConns(gomock.Any(), []realtime.ConnID{"a"},
+		call.GuestLinkChanged{CallID: callA, Link: fresh, BaseURL: "https://stream.local"})
+	if err := e.svc.RevokeLink(ctxTest, chatID, borisID); err != nil {
+		t.Fatal(err)
+	}
+
+	e.member(annaID, nil)
+	e.rooms.EXPECT().CreateGuestLink(chatID, annaID, gomock.Any()).Return(groupRoom(fresh), true, nil)
+	e.rooms.EXPECT().Snapshot(callA).Return(call.Snapshot{}, false)
+	if _, _, err := e.svc.CreateLink(ctxTest, chatID, annaID); err != nil {
+		t.Fatal(err)
 	}
 }
