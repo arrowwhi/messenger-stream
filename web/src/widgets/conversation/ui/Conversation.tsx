@@ -4,6 +4,7 @@ import { chatTitle, getChat } from '@/entities/chat'
 import { useConversationStore } from '@/entities/message'
 import { Composer } from '@/features/send-message'
 import { useRealtimeStatus } from '@/shared/realtime'
+import { useBrowserOffline } from '../lib/useBrowserOffline'
 import { useConversationLive } from '../model/useConversationLive'
 import { ChatUnavailable } from './ChatUnavailable'
 import { ConnectionBanner } from './ConnectionBanner'
@@ -25,11 +26,12 @@ export function Conversation({ chat, meId }: ConversationProps) {
   const status = useConversationStore((s) => s.status)
   const networkDown = useConversationStore((s) => s.networkDown)
   const live = useRealtimeStatus()
+  const browserOffline = useBrowserOffline()
   const feedRef = useRef<MessageFeedHandle>(null)
   // Начальное `connecting` (источник WS ещё не подключён) обрывом не считается: иначе в
-  // сборке без WebSocket баннер висел бы всегда. Обрыв — `reconnecting` / `offline`
-  // или запрос, не дошедший до сервера.
-  const showBanner = live === 'reconnecting' || live === 'offline' || networkDown
+  // сборке без WebSocket баннер висел бы всегда. Обрыв — `reconnecting` / `offline`,
+  // браузер без сети или запрос, не дошедший до сервера.
+  const showBanner = live === 'reconnecting' || live === 'offline' || browserOffline || networkDown
 
   useConversationLive(meId)
 

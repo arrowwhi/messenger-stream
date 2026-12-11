@@ -108,6 +108,7 @@ export const useConversationStore = create<ConversationState & ConversationActio
     controller = new AbortController()
     loadingWindow = false
     buffered = []
+    lastFailed = null
     return controller.signal
   }
 
@@ -171,20 +172,37 @@ export const useConversationStore = create<ConversationState & ConversationActio
         if (!page.has_more_after || page.items.length === 0) return
       } catch (e) {
         if (isAborted(e) || signal.aborted) return
-        noteError(e)
+        noteError(e, () => (get().hasMoreAfter ? get().loadNewer() : get().catchUp()))
         if (isUnavailableError(e)) get().markUnavailable(chatId)
         return
       }
     }
   }
 
-  /** Ошибка запроса окна: отмена — тишина, network — флаг «нет связи». */
-  const noteError = (e: unknown) => {
-    if (isApiError(e, 'network')) set({ networkDown: true })
+  /** Последний запрос окна, не дошедший до сервера: повторяется, когда сеть вернулась. */
+  let lastFailed: (() => Promise<void>) | null = null
+
+  /** Ошибка запроса окна: отмена — тишина, network — флаг «нет связи» и запомнить повтор. */
+  const noteError = (e: unknown, retry: () => Promise<void>) => {
+    if (!isApiError(e, 'network')) return
+    lastFailed = retry
+    set({ networkDown: true })
   }
 
   const noteSuccess = () => {
+    lastFailed = null
     if (get().networkDown) set({ networkDown: false })
+  }
+
+  // Браузер сообщил, что сеть вернулась: снять «нет связи» и повторить упавший запрос окна.
+  // Иначе баннер висел бы до следующего запроса, которого может и не быть.
+  if (typeof window !== 'undefined') {
+    window.addEventListener('online', () => {
+      const retry = lastFailed
+      lastFailed = null
+      if (get().networkDown) set({ networkDown: false })
+      if (retry) void retry()
+    })
   }
 
   return {
@@ -222,7 +240,7 @@ export const useConversationStore = create<ConversationState & ConversationActio
         if (isAborted(e) || signal.aborted) return
         loadingWindow = false
         buffered = []
-        noteError(e)
+        noteError(e, () => get().retryOpen())
         if (isUnavailableError(e)) set({ status: 'unavailable', error: e })
         else set({ status: 'error', error: e })
       }
@@ -259,7 +277,7 @@ export const useConversationStore = create<ConversationState & ConversationActio
         }))
       } catch (e) {
         if (isAborted(e) || signal.aborted) return
-        noteError(e)
+        noteError(e, () => get().loadOlder())
         set({ olderStatus: 'error' })
       }
     },
@@ -286,7 +304,7 @@ export const useConversationStore = create<ConversationState & ConversationActio
         pruneDelivered()
       } catch (e) {
         if (isAborted(e) || signal.aborted) return
-        noteError(e)
+        noteError(e, () => get().loadNewer())
         set({ newerStatus: 'error' })
       }
     },
@@ -314,7 +332,7 @@ export const useConversationStore = create<ConversationState & ConversationActio
         if (isAborted(e) || signal.aborted) return
         loadingWindow = false
         buffered = []
-        noteError(e)
+        noteError(e, () => get().jumpToLatest())
         set({ newerStatus: 'error' })
       }
     },
@@ -327,7 +345,14 @@ export const useConversationStore = create<ConversationState & ConversationActio
         return
       }
       if (status !== 'ready' || get().hasMoreAfter || loadingWindow) return
-      await loadTail(chatId, controller.signal)
+      // Пока хвост догружается страницами, `hasMoreAfter` может быть true, и `receive`
+      // не вставил бы пришедшее по WS — копим его и вливаем в конце, как при открытии.
+      const signal = controller.signal
+      loadingWindow = true
+      buffered = []
+      await loadTail(chatId, signal)
+      if (signal.aborted) return
+      await settleWindow(chatId, signal, false)
     },
 
     receive(message, meId) {
