@@ -3,10 +3,13 @@ package converter_test
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/arrowwhi/messenger-stream/internal/domain/call"
+	"github.com/arrowwhi/messenger-stream/internal/domain/chat"
+	"github.com/arrowwhi/messenger-stream/internal/domain/realtime"
 	"github.com/arrowwhi/messenger-stream/internal/domain/user"
 	"github.com/arrowwhi/messenger-stream/internal/transport/ws/converter"
 	"github.com/arrowwhi/messenger-stream/internal/transport/ws/dto"
@@ -125,15 +128,35 @@ func TestReadyAndSmallPayloads(t *testing.T) {
 
 func TestErrorCode(t *testing.T) {
 	cases := map[error]dto.ErrorCode{
-		call.ErrRoomFull:         dto.ErrRoomFull,
-		call.ErrScreenBusy:       dto.ErrScreenBusy,
-		call.ErrGuestScreen:      dto.ErrForbidden,
-		call.ErrNotInCall:        dto.ErrNotInCall,
-		errors.New("db is down"): dto.ErrInternal,
+		call.ErrRoomFull:     dto.ErrRoomFull,
+		call.ErrScreenBusy:   dto.ErrScreenBusy,
+		call.ErrGuestScreen:  dto.ErrForbidden,
+		call.ErrNotInCall:    dto.ErrNotInCall,
+		chat.ErrNotMember:    dto.ErrForbidden,
+		chat.ErrChatNotFound: dto.ErrNotFound,
+		user.ErrUnauthorized: dto.ErrUnauthorized,
+		fmt.Errorf("decode: %w", converter.ErrBadRequest): dto.ErrBadRequest,
+		errors.New("db is down"):                          dto.ErrInternal,
 	}
 	for err, want := range cases {
 		if got := converter.ErrorCode(err); got != want {
 			t.Errorf("ErrorCode(%v) = %q, want %q", err, got, want)
+		}
+		if converter.ErrorMessage(want) == "" {
+			t.Errorf("ErrorMessage(%q) is empty", want)
+		}
+	}
+}
+
+// unknownEvent — событие без ветки в converter.Event.
+type unknownEvent struct{}
+
+func (unknownEvent) RealtimeEvent() {}
+
+func TestEventUnknown(t *testing.T) {
+	for _, e := range []realtime.Event{nil, unknownEvent{}} {
+		if _, _, err := converter.Event(e); !errors.Is(err, converter.ErrUnknownEvent) {
+			t.Errorf("Event(%T) error = %v, want ErrUnknownEvent", e, err)
 		}
 	}
 }

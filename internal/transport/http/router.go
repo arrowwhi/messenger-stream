@@ -6,14 +6,20 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/arrowwhi/messenger-stream/internal/transport/http/handler"
+	"github.com/arrowwhi/messenger-stream/internal/transport/http/middleware"
 )
 
 // RouterDeps — всё, что нужно маршрутам. Собирается в internal/app.
 type RouterDeps struct {
 	// SPA отдаёт встроенный фронтенд на всех путях, не занятых API.
 	SPA http.Handler
-	// WS обслуживает WebSocket на /ws (сейчас — временный эхо-обработчик).
+	// WS обслуживает WebSocket пользователя на /ws (хаб transport/ws).
 	WS http.Handler
+	// WSGuest обслуживает WebSocket гостя на /ws/guest; nil — маршрута нет.
+	WSGuest http.Handler
+	// PublicOrigin — origin PUBLIC_URL для проверки Origin при открытии
+	// WebSocket; пусто — dev, сверка с Host запроса.
+	PublicOrigin string
 	// API — зависимости REST API; nil — только /api/* → 404 (тесты без базы).
 	API *APIDeps
 }
@@ -33,7 +39,12 @@ func RegisterRoutes(r chi.Router, d RouterDeps) {
 	registerAPI(r, d.API) // операции контракта: api_routes.go
 
 	// Апгрейд до WebSocket — только GET; другие методы получат 405, а не SPA.
-	r.Method(http.MethodGet, "/ws", d.WS)
+	// Origin проверяется до апгрейда: чужой — 403 без WebSocket.
+	requireOrigin := middleware.RequireOrigin(d.PublicOrigin)
+	r.Method(http.MethodGet, "/ws", requireOrigin(d.WS))
+	if d.WSGuest != nil {
+		r.Method(http.MethodGet, "/ws/guest", requireOrigin(d.WSGuest))
+	}
 
 	r.Handle("/*", d.SPA)
 }

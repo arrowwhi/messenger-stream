@@ -18,8 +18,8 @@ export interface FrameInfo {
 }
 
 /**
- * Источник кадров сервера. Его реализует клиент WebSocket (Ф2), в подставном режиме —
- * `mocks/live/setup.ts`. Кадры отдаются синхронно, в порядке поступления.
+ * Источник кадров сервера. Его реализует клиент WebSocket (`wsRealtimeSource` из `@/ws`).
+ * Кадры отдаются синхронно, в порядке поступления.
  */
 export interface RealtimeSource {
   subscribe(fn: (frame: ServerMessage, info: FrameInfo) => void): () => void
