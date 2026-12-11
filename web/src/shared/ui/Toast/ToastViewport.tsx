@@ -1,33 +1,73 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { createPortal } from 'react-dom'
 import { Button } from '../Button'
 import { Icon } from '../Icon'
 import { IconButton } from '../IconButton'
+import { subscribeModals, topModal } from '../Modal/modalStack'
 import { getToasts, subscribeToasts, toast, type ToastItem } from './toastStore'
 import styles from './Toast.module.css'
 
 const supportsPopover = typeof HTMLElement !== 'undefined' && 'showPopover' in HTMLElement.prototype
 
+/** Узел, в который рендерятся тосты. Сам узел переносится между body и модальными окнами. */
+let host: HTMLDivElement | null = null
+function getHost(): HTMLDivElement {
+  if (!host) {
+    host = document.createElement('div')
+    host.dataset.toastHost = ''
+  }
+  return host
+}
+
 /**
  * Место показа тостов: десктоп — снизу слева, мобильный — сверху. Ставится один раз
  * в корне приложения. Ошибки озвучиваются сразу (assertive), остальное — вежливо.
+ *
+ * Модальное окно (showModal) делает инертным всё вне себя: тост был бы виден, но
+ * не нажимался и не зачитывался. Поэтому узел с тостами живёт внутри верхнего
+ * открытого <dialog>, а когда окон нет — в body. Узел переносится целиком, без
+ * перемонтирования: таймеры и live-регионы сохраняются.
  */
 export function ToastViewport() {
   const items = useSyncExternalStore(subscribeToasts, getToasts)
   const ref = useRef<HTMLDivElement>(null)
+  const target = getHost()
 
-  // Через Popover API поднимаем область в верхний слой, чтобы тосты были видны и
-  // поверх открытого модального окна; при каждом новом тосте — снова наверх.
-  useLayoutEffect(() => {
+  // Через Popover API область поднимается в верхний слой: поверх окна и его overflow.
+  // После переноса узла и при каждом новом тосте — снова наверх.
+  const raise = () => {
     const el = ref.current
-    if (!el || !supportsPopover) return
+    if (!el || !supportsPopover || !el.isConnected) return
     if (el.matches(':popover-open')) el.hidePopover()
-    if (items.length > 0) el.showPopover()
+    if (getToasts().length > 0) el.showPopover()
+  }
+  const raiseRef = useRef(raise)
+  useLayoutEffect(() => {
+    raiseRef.current = raise
+  })
+
+  useLayoutEffect(() => {
+    const place = () => {
+      const parent = topModal() ?? document.body
+      if (target.parentNode !== parent) parent.appendChild(target)
+      raiseRef.current()
+    }
+    place()
+    const unsubscribe = subscribeModals(place)
+    return () => {
+      unsubscribe()
+      target.remove()
+    }
+  }, [target])
+
+  useLayoutEffect(() => {
+    raiseRef.current()
   }, [items])
 
   const polite = items.filter((item) => item.tone !== 'error')
   const assertive = items.filter((item) => item.tone === 'error')
 
-  return (
+  return createPortal(
     <div
       ref={ref}
       className={styles.viewport}
@@ -44,7 +84,8 @@ export function ToastViewport() {
           <ToastView key={item.id} item={item} />
         ))}
       </div>
-    </div>
+    </div>,
+    target,
   )
 }
 
