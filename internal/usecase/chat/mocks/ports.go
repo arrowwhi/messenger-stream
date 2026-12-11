@@ -343,6 +343,21 @@ func (mr *MockMessageStoreMockRecorder) Get(ctx, messageID any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Get", reflect.TypeOf((*MockMessageStore)(nil).Get), ctx, messageID)
 }
 
+// GetForUpdate mocks base method.
+func (m *MockMessageStore) GetForUpdate(ctx context.Context, messageID int64) (chat.Message, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetForUpdate", ctx, messageID)
+	ret0, _ := ret[0].(chat.Message)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// GetForUpdate indicates an expected call of GetForUpdate.
+func (mr *MockMessageStoreMockRecorder) GetForUpdate(ctx, messageID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetForUpdate", reflect.TypeOf((*MockMessageStore)(nil).GetForUpdate), ctx, messageID)
+}
+
 // History mocks base method.
 func (m *MockMessageStore) History(ctx context.Context, chatID int64, q chat.HistoryQuery) (chat.HistoryPage, error) {
 	m.ctrl.T.Helper()

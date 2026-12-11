@@ -737,14 +737,14 @@ func TestSetReaction(t *testing.T) {
 	})
 	t.Run("no message", func(t *testing.T) {
 		e := newEnv(t)
-		e.messages.EXPECT().Get(gomock.Any(), int64(101)).Return(chat.Message{}, chat.ErrMessageNotFound)
+		e.messages.EXPECT().GetForUpdate(gomock.Any(), int64(101)).Return(chat.Message{}, chat.ErrMessageNotFound)
 		if _, err := e.svc.SetReaction(ctxTest, boris, 101, chat.EmojiFire); !errors.Is(err, chat.ErrMessageNotFound) {
 			t.Fatalf("err = %v", err)
 		}
 	})
 	t.Run("not a member of its chat", func(t *testing.T) {
 		e := newEnv(t)
-		e.messages.EXPECT().Get(gomock.Any(), int64(101)).Return(msg, nil)
+		e.messages.EXPECT().GetForUpdate(gomock.Any(), int64(101)).Return(msg, nil)
 		e.members.EXPECT().IDs(gomock.Any(), chatID).Return([]int64{anna, boris}, nil)
 		if _, err := e.svc.SetReaction(ctxTest, gleb, 101, chat.EmojiFire); !errors.Is(err, chat.ErrMessageNotFound) {
 			t.Fatalf("err = %v, want ErrMessageNotFound", err)
@@ -753,7 +753,7 @@ func TestSetReaction(t *testing.T) {
 	t.Run("system message", func(t *testing.T) {
 		e := newEnv(t)
 		sys := chat.Message{ID: 101, ChatID: chatID, Kind: chat.KindSystem, System: &chat.SystemEvent{Type: chat.EventGroupCreated}}
-		e.messages.EXPECT().Get(gomock.Any(), int64(101)).Return(sys, nil)
+		e.messages.EXPECT().GetForUpdate(gomock.Any(), int64(101)).Return(sys, nil)
 		e.members.EXPECT().IDs(gomock.Any(), chatID).Return([]int64{anna, boris}, nil)
 		if _, err := e.svc.SetReaction(ctxTest, boris, 101, chat.EmojiFire); !errors.Is(err, chatuc.ErrMessageIsSystem) {
 			t.Fatalf("err = %v, want ErrMessageIsSystem", err)
@@ -761,7 +761,7 @@ func TestSetReaction(t *testing.T) {
 	})
 	t.Run("set: message.reaction to each member with own viewer", func(t *testing.T) {
 		e := newEnv(t)
-		e.messages.EXPECT().Get(gomock.Any(), int64(101)).Return(msg, nil)
+		e.messages.EXPECT().GetForUpdate(gomock.Any(), int64(101)).Return(msg, nil)
 		e.members.EXPECT().IDs(gomock.Any(), chatID).Return([]int64{anna, boris}, nil)
 		e.reactions.EXPECT().Set(gomock.Any(), int64(101), boris, chat.EmojiFire).Return(true, nil)
 		e.reactions.EXPECT().ListByMessage(gomock.Any(), int64(101)).Return(groups, nil)
@@ -776,7 +776,7 @@ func TestSetReaction(t *testing.T) {
 	})
 	t.Run("same reaction again: no events", func(t *testing.T) {
 		e := newEnv(t)
-		e.messages.EXPECT().Get(gomock.Any(), int64(101)).Return(msg, nil)
+		e.messages.EXPECT().GetForUpdate(gomock.Any(), int64(101)).Return(msg, nil)
 		e.members.EXPECT().IDs(gomock.Any(), chatID).Return([]int64{anna, boris}, nil)
 		e.reactions.EXPECT().Set(gomock.Any(), int64(101), boris, chat.EmojiFire).Return(false, nil)
 		e.reactions.EXPECT().ListByMessage(gomock.Any(), int64(101)).Return(groups, nil)
@@ -791,7 +791,7 @@ func TestRemoveReaction(t *testing.T) {
 	msg := textMsg(101)
 	t.Run("nothing to remove: current reactions, no events", func(t *testing.T) {
 		e := newEnv(t)
-		e.messages.EXPECT().Get(gomock.Any(), int64(101)).Return(msg, nil)
+		e.messages.EXPECT().GetForUpdate(gomock.Any(), int64(101)).Return(msg, nil)
 		e.members.EXPECT().IDs(gomock.Any(), chatID).Return([]int64{anna, boris}, nil)
 		e.reactions.EXPECT().Remove(gomock.Any(), int64(101), boris).Return(false, nil)
 		e.reactions.EXPECT().ListByMessage(gomock.Any(), int64(101)).Return(nil, nil)
@@ -803,7 +803,7 @@ func TestRemoveReaction(t *testing.T) {
 	})
 	t.Run("removed: events", func(t *testing.T) {
 		e := newEnv(t)
-		e.messages.EXPECT().Get(gomock.Any(), int64(101)).Return(msg, nil)
+		e.messages.EXPECT().GetForUpdate(gomock.Any(), int64(101)).Return(msg, nil)
 		e.members.EXPECT().IDs(gomock.Any(), chatID).Return([]int64{anna, boris}, nil)
 		e.reactions.EXPECT().Remove(gomock.Any(), int64(101), boris).Return(true, nil)
 		e.reactions.EXPECT().ListByMessage(gomock.Any(), int64(101)).Return([]chat.ReactionGroup{}, nil)

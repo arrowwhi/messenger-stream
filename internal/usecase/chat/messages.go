@@ -178,7 +178,9 @@ func (s *Service) react(ctx context.Context, me, messageID int64,
 	var res MessageReactions
 	err := s.inTx(ctx, func(ctx context.Context, out *outbox) error {
 		res = MessageReactions{}
-		m, err := s.messages.Get(ctx, messageID)
+		// Блокировка строки сообщения: параллельные изменения реакций идут по
+		// очереди, снимок ListByMessage содержит все зафиксированные до нас.
+		m, err := s.messages.GetForUpdate(ctx, messageID)
 		if err != nil {
 			return err
 		}
