@@ -1,5 +1,5 @@
-import { useEffect, useId, useState, type ReactNode } from 'react'
-import { useLocation, useNavigate } from 'react-router'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useNavigate } from 'react-router'
 import { useLogout } from '@/features/auth'
 import { ProfileForm } from '@/features/profile'
 import { useIsMobile } from '@/shared/hooks/useBreakpoint'
@@ -9,15 +9,15 @@ import { Button, ConfirmDialog, Modal, Segmented, SettingsRow } from '@/shared/u
 import { NotificationsSettings } from './NotificationsSettings'
 import styles from './SettingsPage.module.css'
 
-/** Раздел настроек с заголовком h2; без содержимого раздел не показывается. */
+/** Раздел настроек с заголовком h3 (h2 — заголовок окна); без содержимого раздел не показывается. */
 function Section({ title, children }: { title: string; children?: ReactNode }) {
   const id = useId()
   if (children === undefined || children === null || children === false) return null
   return (
     <section className={styles.section} aria-labelledby={id}>
-      <h2 id={id} className={styles.sectionTitle}>
+      <h3 id={id} className={styles.sectionTitle}>
         {title}
-      </h2>
+      </h3>
       {children}
     </section>
   )
@@ -30,7 +30,6 @@ function Section({ title, children }: { title: string; children?: ReactNode }) {
  */
 export function SettingsPage() {
   const navigate = useNavigate()
-  const location = useLocation()
   const isMobile = useIsMobile()
   const { preference, setPreference } = useTheme()
   const { logout, pending } = useLogout()
@@ -44,9 +43,17 @@ export function SettingsPage() {
     return () => window.clearTimeout(timer)
   }, [])
 
-  // key 'default' — первая запись истории SPA: пришли по прямой ссылке, назад некуда.
+  // Окно закрывается одним переходом: Esc, крестик и «назад» могут прийти подряд.
+  const closingRef = useRef(false)
   const close = () => {
-    if (location.key !== 'default') void navigate(-1)
+    if (closingRef.current) return
+    closingRef.current = true
+    // idx — номер записи истории, который ведёт роутер (createBrowserRouter): > 0 — до
+    // настроек в этой вкладке была страница приложения. location.key для этого не
+    // годится: после <Navigate replace> (вход по ссылке /settings) ключ уже не 'default',
+    // а запись истории одна — navigate(-1) не сработал бы или увёл с сайта.
+    const idx: unknown = (window.history.state as { idx?: unknown } | null)?.idx
+    if (typeof idx === 'number' && idx > 0) void navigate(-1)
     else void navigate('/chats', { replace: true })
   }
 

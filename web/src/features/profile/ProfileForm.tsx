@@ -60,6 +60,7 @@ function ProfileFormInner({ user }: { user: S['Me'] }) {
   // Когда показывать клиентскую ошибку: имя — сразу после правки, email — после ухода
   // из поля (чтобы не ругать недописанный адрес) или попытки сохранить.
   const [shown, setShown] = useState<Partial<Record<ProfileField, boolean>>>({})
+  // Пока идёт сохранение, поля только для чтения: ответ сервера перезапишет значения.
   const [pending, setPending] = useState(false)
   const pendingRef = useRef(false)
   const inputs = useRef<Partial<Record<ProfileField, HTMLInputElement | null>>>({})
@@ -162,6 +163,7 @@ function ProfileFormInner({ user }: { user: S['Me'] }) {
         autoComplete="name"
         onChange={handleChange('name')}
         onBlur={handleBlur('name')}
+        readOnly={pending}
       />
       <dl className={styles.readonly}>
         <dt className={styles.readonlyLabel}>Логин</dt>
@@ -182,6 +184,7 @@ function ProfileFormInner({ user }: { user: S['Me'] }) {
         spellCheck={false}
         onChange={handleChange('email')}
         onBlur={handleBlur('email')}
+        readOnly={pending}
       />
       <div className={styles.actions}>
         <Button
