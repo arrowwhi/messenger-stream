@@ -114,6 +114,8 @@ web/src/
 
 **Чаты (`entities/chat`).** `useChatsStore` (`byId`, `order` — как у `GET /api/chats`, статусы первой загрузки и подгрузки), действия `loadFirst`, `loadMore`, `upsertChat`, `removeChat`, `ensureChat`, `applyMessage`, `applyRead`, `applyCall`, селекторы `getChat`, `useChat`, `useChatIds`. Хранилище само подписано на `message.new`, `chat.read`, `chat.created|updated|removed`, `call.summary` и `ready` (`startChatsSync()` из `sessionEffects.ts`; при выходе — `resetChats()`); все действия идемпотентны, поэтому после своих REST-вызовов экраны просто зовут `upsertChat` / `removeChat`. Тексты системных сообщений — `entities/chat/lib/systemEventText.ts`, время в списке — `shared/lib/formatChatTime.ts`. Имена пользователей — `entities/user`: `useUserName(id)`, `ensureUsers(ids)` (пакетно через `GET /api/users?ids=…`).
 
+**Чаты и участники глазами Ф6 (`features/chat-members/chatSync.ts`).** «Новый чат», «Создание группы», сведения о чате и хранилище участников (`features/chat-members/membersStore.ts`) обращаются к `entities/chat` и `shared/realtime` только через этот модуль: `upsertChat`, `removeChat`, `getCachedChat`, `onChatUpdated` (`chat.updated`), `onChatRemoved` (`chat.removed`), `onRecovered` (`ready` с `recovered`). Участники групп загружаются по требованию (`loadMembers`) и перечитываются по `chat.updated` и после обрыва; смена имён у слоя событий или хранилища чатов правится в одном этом файле.
+
 WebRTC и состояние звонка — в `features/call`.
 
 ## 3. Поток запроса
