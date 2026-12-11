@@ -162,3 +162,56 @@ func (r *Room) Summary() Summary {
 		StartedAt:    r.ConversationStart(),
 	}
 }
+
+// ShouldClose — правило конца звонка, проверяется после ухода участника
+// (замена места — уход и вход одной операцией, проверка после неё):
+//   - группа закрывается, когда не осталось пользователей: гости одни комнату
+//     не удерживают;
+//   - личный звонок в active заканчивается, когда в нём меньше двух мест
+//     (ушёл любой из двоих);
+//   - неотвеченный личный вызов (ringing) — когда комната опустела.
+func (r *Room) ShouldClose() bool {
+	switch {
+	case r.Kind == KindGroup:
+		return !r.HasUsers()
+	case r.State == StateActive:
+		return r.Count() < 2
+	default:
+		return r.Count() == 0
+	}
+}
+
+// LeaveEndReason — причина call.ended, если комната закрылась после
+// добровольного ухода (call.leave, удаление из группы): у группы — ended, у
+// личного звонка в active — hangup, у неотвеченного вызова — cancelled.
+// Потеря связи (lost) всегда закрывает с ended.
+func (r *Room) LeaveEndReason() EndReason {
+	switch {
+	case r.Kind == KindGroup:
+		return EndEnded
+	case r.State == StateActive:
+		return EndHangup
+	default:
+		return EndCancelled
+	}
+}
+
+// Snapshot — копия комнаты без чата: срез мест и гостевая ссылка не делят
+// память с комнатой.
+func (r *Room) Snapshot() Snapshot {
+	s := Snapshot{
+		ID:           r.ID,
+		ChatID:       r.ChatID,
+		Kind:         r.Kind,
+		State:        r.State,
+		Title:        r.Title,
+		StartedAt:    r.ConversationStart(),
+		Peers:        append([]Peer(nil), r.Peers...),
+		ScreenPeerID: r.ScreenPeerID,
+	}
+	if r.GuestLink != nil {
+		link := *r.GuestLink
+		s.GuestLink = &link
+	}
+	return s
+}
