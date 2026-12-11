@@ -50,27 +50,6 @@ function useToday(): number {
   return today
 }
 
-/** Через сколько показать баннер, если связь так и не установилась с открытия экрана, мс. */
-const FIRST_CONNECT_GRACE_MS = 5000
-
-/**
- * Показывать ли баннер «Нет соединения» (B5). Первое подключение после входа — это ещё не
- * обрыв: пока источник ни разу не был `online`, баннер ждёт FIRST_CONNECT_GRACE_MS.
- * `offline` (браузер без сети) показывается сразу.
- */
-function useConnectionBanner(): boolean {
-  const status = useRealtimeStatus()
-  const [wasOnline, setWasOnline] = useState(status === 'online')
-  const [graceOver, setGraceOver] = useState(false)
-  if (status === 'online' && !wasOnline) setWasOnline(true)
-  useEffect(() => {
-    const timer = setTimeout(() => setGraceOver(true), FIRST_CONNECT_GRACE_MS)
-    return () => clearTimeout(timer)
-  }, [])
-  if (status === 'offline') return true
-  return status === 'reconnecting' && (wasOnline || graceOver)
-}
-
 /**
  * Левая колонка: шапка списка, баннеры состояния, список чатов (DESIGN.md §2.2, B1–B5).
  *
@@ -84,7 +63,7 @@ export function ChatList() {
   const loadingMore = useChatsStore((s) => s.loadingMore)
   const moreError = useChatsStore((s) => s.moreError)
   const ids = useChatIds()
-  const connection = useConnectionBanner()
+  const connection = useRealtimeStatus()
   const breakpoint = useBreakpoint()
   const me = useSessionStore((s) => s.user)
   const today = useToday()
@@ -156,7 +135,8 @@ export function ChatList() {
   }
 
   const avatarSize = breakpoint === 'xs' ? 40 : 48
-  const disconnected = connection
+  // Первое подключение (`connecting`) — не обрыв, баннер только при потере связи.
+  const disconnected = connection === 'reconnecting' || connection === 'offline'
   const retry = () => void loadFirst()
 
   let body
