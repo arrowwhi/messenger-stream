@@ -1,9 +1,8 @@
-// Когда предлагать включить уведомления (DESIGN.md C3): разрешение ещё не спрашивали,
-// баннер не закрывали и пользователь уже отправил сообщение в этой вкладке — значит,
-// пользуется перепиской и просьба уместна.
+// Когда предлагать включить уведомления (DESIGN.md C3: над списком чатов при первом
+// входе): разрешение ещё не спрашивали и баннер не закрывали. Само разрешение
+// запрашивается только по нажатию «Включить».
 
 import { useSyncExternalStore } from 'react'
-import { useConversationStore } from '@/entities/message'
 
 export const PROMPT_DISMISSED_KEY = 'stream.notifications.prompt-dismissed'
 
@@ -19,23 +18,6 @@ function readDismissed(): boolean {
 }
 
 let dismissed = typeof window === 'undefined' ? false : readDismissed()
-let sentInThisTab = false
-
-function pendingCount(pending: Record<number, unknown[]>): number {
-  let n = 0
-  for (const list of Object.values(pending)) n += list.length
-  return n
-}
-
-// Своё сообщение появляется в сторе окна неотправленным (`addPending`) — это и есть
-// «отправил». Подписка одна на вкладку; после первого срабатывания снимается.
-const unsubscribe = useConversationStore.subscribe((next, prev) => {
-  if (next.pending === prev.pending) return
-  if (pendingCount(next.pending) <= pendingCount(prev.pending)) return
-  sentInThisTab = true
-  unsubscribe()
-  emit()
-})
 
 /** Закрыть баннер крестиком — больше не показывать в этом браузере. */
 export function dismissPrompt(): void {
@@ -55,11 +37,11 @@ function subscribe(fn: () => void): () => void {
   }
 }
 
-/** Подходящий момент для баннера: отправил сообщение и баннер не закрывали. */
-export function usePromptMoment(): boolean {
+/** Баннер ещё не закрывали в этом браузере. */
+export function usePromptAllowed(): boolean {
   return useSyncExternalStore(
     subscribe,
-    () => sentInThisTab && !dismissed,
+    () => !dismissed,
     () => false,
   )
 }

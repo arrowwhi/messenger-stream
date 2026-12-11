@@ -7,5 +7,5 @@ export {
   shouldNotify,
   truncate,
 } from './lib/notificationContent'
-export { useMessageNotifications } from './model/useMessageNotifications'
+export { MessageNotifications, useMessageNotifications } from './model/useMessageNotifications'
 export { NotificationPrompt } from './ui/NotificationPrompt'

@@ -1,6 +1,5 @@
 import type { ReactNode } from 'react'
 import { Outlet, useLocation, useMatch, useMatches, useNavigate } from 'react-router'
-import { useMessageNotifications } from '@/features/message-notifications'
 import styles from './AppShell.module.css'
 
 /** Данные маршрута (route.handle), которые читает каркас. */
@@ -46,8 +45,6 @@ export function AppShell({
   mobileView,
   onAsideClose,
 }: AppShellProps) {
-  // Уведомления браузера о новых сообщениях: каркас живёт только при входе.
-  useMessageNotifications()
   const matches = useMatches()
   const atChatList = useMatch('/chats') !== null
   const navigate = useNavigate()
