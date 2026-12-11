@@ -312,6 +312,38 @@ describe('call.join, отклонённый без кода, а сервером
     expect(devices.mics[0]!.track.readyState).toBe('ended')
   })
 
+  it('call.state звонка в другом чате — вход мимо движка: подхватывается, call.leave не уходит', async () => {
+    const { room, engine, channel, devices } = setup()
+    loseFirstJoin(channel)
+    const leaves: string[] = []
+    const handle = room.handle.bind(room)
+    room.handle = (conn, frame) => {
+      if (frame.type === 'call.leave') leaves.push(frame.payload.call_id)
+      handle(conn, frame)
+    }
+    await engine.join({ chatId: 10 })
+    expect(engine.store.getState().phase).toBe('failed')
+    await settle(30) // запоздалый call.state чата 10 отброшен, место там освобождено
+    expect(room.peers()).toHaveLength(0)
+    const leavesBefore = leaves.length
+
+    // Личный вызов в чате 20 (Ф11) — его call.state приходит в тот же канал.
+    const other = new MockRoom({
+      chatId: 20,
+      peerId: () => `peer${String(++pid).padStart(14, '0')}`,
+    })
+    const conn: RoomConn = { id: 'b', identity: user(1), deliver: (f) => channel.receive(f) }
+    other.handle(conn, { type: 'call.join', payload: { chat_id: 20 } })
+    await until(() => engine.store.getState().phase === 'active')
+    await settle(30)
+    const st = engine.store.getState()
+    expect(st.callId).toBe(other.summaries()[0]!.call_id)
+    expect(st.selfPeerId).toBe(other.peers()[0]!.peer_id)
+    expect(leaves.length).toBe(leavesBefore)
+    expect(other.peers()).toHaveLength(1)
+    expect(devices.mics).toHaveLength(2) // подхват берёт микрофон заново, как при любом входе Ф11
+  })
+
   it('вне окна ожидания call.state считается входом Ф11', async () => {
     const { room, engine, channel } = setup()
     channel.latencyMs = 20

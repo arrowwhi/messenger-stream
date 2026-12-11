@@ -152,6 +152,19 @@ function targetKey(t: JoinTarget): string {
   return 'chatId' in t ? `chat:${t.chatId}` : 'guest'
 }
 
+/**
+ * Может ли `call.state` быть запоздалым ответом на `call.join`, отклонённый без кода. Вход в
+ * чат — только `call.state` того же чата: звонок из другого чата (личный вызов Ф11) — не наш.
+ * Гостевой вход — только `call.state`, где мы гость: гость не может войти мимо движка (личные
+ * вызовы ему недоступны), а пользователь гостем не бывает.
+ */
+function lostJoinMatches(rec: JoinRecord, st: CallState): boolean {
+  if (rec.key === 'guest') {
+    return st.peers.find((p) => p.peer_id === st.self_peer_id)?.is_guest === true
+  }
+  return rec.key === `chat:${st.chat_id}`
+}
+
 export function createCallEngine(deps: CallEngineDeps): CallEngine {
   return new Engine(deps)
 }
@@ -505,16 +518,17 @@ class Engine implements CallEngine {
 
   /**
    * `call.state`, пришедший в ответ на наш `call.join`: самый ранний вход с ack, иначе —
-   * самый ранний отклонённый без кода в пределах окна. `null` — вход сделал не движок (Ф11).
+   * самый ранний отклонённый без кода в пределах окна и в тот же звонок. `null` — вход сделал
+   * не движок (Ф11).
    */
-  private takeJoinFor(): JoinRecord | null {
+  private takeJoinFor(st: CallState): JoinRecord | null {
     const now = Date.now()
     this.joins = this.joins.filter(
       (r) => r.status !== 'lost' || now - r.lostAt < LOST_JOIN_WINDOW_MS,
     )
     const rec =
       this.joins.find((r) => r.status === 'acked') ??
-      this.joins.find((r) => r.status === 'lost') ??
+      this.joins.find((r) => r.status === 'lost' && lostJoinMatches(r, st)) ??
       null
     if (rec) this.forgetJoin(rec)
     return rec
@@ -566,7 +580,7 @@ class Engine implements CallEngine {
 
   private async onState(st: CallState): Promise<void> {
     const phase = this.state().phase
-    const rec = this.takeJoinFor()
+    const rec = this.takeJoinFor(st)
     if (rec) {
       const abandoned = rec.gen !== this.gen
       // Отклонённый без кода первый вход: пользователь уже видит `failed` — молча не входим.
@@ -595,7 +609,8 @@ class Engine implements CallEngine {
       this.peers.clear()
       this.replacements.clear()
     }
-    const adopted = phase === 'idle' || phase === 'ended'
+    // `failed` без своего входа: первый вход не удался, а в звонок нас ввели мимо движка.
+    const adopted = phase === 'idle' || phase === 'ended' || (phase === 'failed' && !rec)
     if (adopted) {
       // Вход сделал не движок (call.invite / call.accept из Ф11) — подхватываем.
       this.resetCall()
