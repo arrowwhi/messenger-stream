@@ -83,6 +83,8 @@ web/src/
   pages/          по папке на раздел: auth/ chats/ settings/ guest/ not-found/; dev-ui/ — витрина /__ui
   widgets/        крупные блоки страниц: список чатов, переписка, панель звонка
   features/       действия пользователя: отправить сообщение, войти в звонок (features/call — WebRTC)
+    profile/      форма профиля в настройках: имя и email (PATCH /api/me), инициалы аватара на лету
+    notifications/ уведомления в браузере: желание и звук в localStorage, разрешение браузера, canNotify()
   entities/       сущности и их отображение: пользователь, чат, сообщение
   shared/
     ui/<Name>/    Name.tsx, Name.module.css, index.ts; ui/index.ts — публичный вход
