@@ -23,6 +23,12 @@ var _ AuthService = (*auth.Service)(nil)
 // APIDeps — зависимости REST API (операции api/openapi.yaml).
 type APIDeps struct {
 	Auth AuthService
+	// ICE — выдача конфигурации ICE (GET /api/calls/ice); nil — операция
+	// отвечает 501.
+	ICE handler.ICEService
+	// Guests — проверка токена гостя для GuestOperations; nil — гостевой вход
+	// выключен (до этапа 7), гость получает 401.
+	Guests middleware.GuestAuthenticator
 	// PublicOrigin — origin PUBLIC_URL для проверки Origin; пусто — dev,
 	// сверка с Host запроса.
 	PublicOrigin string
@@ -48,6 +54,9 @@ func registerAPI(r chi.Router, d *APIDeps) {
 		Auth:    handler.NewAuth(d.Auth, cookies),
 		Invites: handler.NewInvites(d.Auth),
 		Users:   handler.NewUsers(d.Auth),
+		// С nil-сервисом группа отвечает 501 сама: nil-указатель на группу
+		// оставлять нельзя — её метод на первом уровне перекрывает заглушку.
+		ICE: handler.NewICE(d.ICE),
 	}
 
 	strict := dto.NewStrictHandlerWithOptions(api, nil, dto.StrictHTTPServerOptions{
@@ -56,7 +65,7 @@ func registerAPI(r chi.Router, d *APIDeps) {
 	})
 
 	r.Group(func(g chi.Router) {
-		g.Use(middleware.Origin(d.PublicOrigin), middleware.Session(d.Auth, cookies))
+		g.Use(middleware.Origin(d.PublicOrigin), middleware.Session(d.Auth, d.Guests, cookies))
 		dto.HandlerWithOptions(strict, dto.ChiServerOptions{
 			BaseRouter:       g,
 			ErrorHandlerFunc: handler.ParamErrorHandler,

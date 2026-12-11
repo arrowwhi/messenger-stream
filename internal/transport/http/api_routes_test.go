@@ -124,6 +124,7 @@ func newAPIHandler(t *testing.T, f *fakeAuth, deps APIDeps) http.Handler {
 type call struct {
 	method, target, body string
 	token                string // cookie stream_session; пусто — без cookie
+	bearer               string // Authorization: Bearer; пусто — без заголовка
 	origin               string // заголовок Origin; "-" — без заголовка
 }
 
@@ -138,6 +139,9 @@ func do(h http.Handler, c call) *httptest.ResponseRecorder {
 	}
 	if c.token != "" {
 		req.AddCookie(&http.Cookie{Name: "stream_session", Value: c.token})
+	}
+	if c.bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+c.bearer)
 	}
 	switch c.origin {
 	case "":
@@ -321,7 +325,7 @@ func TestAPI_SessionRequired(t *testing.T) {
 	expectError(t, do(h, call{method: http.MethodGet, target: "/api/users?limit=abc", token: goodToken}), http.StatusBadRequest, "bad_request")
 	expectError(t, do(h, call{method: http.MethodPatch, target: "/api/me", body: `{}`, token: goodToken}), http.StatusBadRequest, "bad_request")
 
-	// ICE пока требует сессию (гостевой вход подключит задача звонков).
+	// ICE без сессии и без гостя — 401 (подробно — TestAPI_IceServers).
 	expectError(t, do(h, call{method: http.MethodGet, target: "/api/calls/ice"}), http.StatusUnauthorized, "unauthorized")
 
 	rec := do(h, call{method: http.MethodGet, target: "/api/me", token: goodToken})
@@ -480,6 +484,7 @@ func TestAPI_UnimplementedAndUnknown(t *testing.T) {
 	h := newAPIHandler(t, &fakeAuth{}, APIDeps{})
 
 	expectError(t, do(h, call{method: http.MethodGet, target: "/api/chats", token: goodToken}), http.StatusNotImplemented, "internal")
+	// Сервис ICE не передан (APIDeps.ICE nil) — 501, а не паника.
 	expectError(t, do(h, call{method: http.MethodGet, target: "/api/calls/ice", token: goodToken}), http.StatusNotImplemented, "internal")
 	// Публичные гостевые операции не требуют сессии и пока не реализованы.
 	expectError(t, do(h, call{method: http.MethodGet, target: "/api/guest/aW52aXRlQ29kZTAwMDAx"}), http.StatusNotImplemented, "internal")
