@@ -1,0 +1,87 @@
+title: Chat
+description: |
+  Чат глазами конкретного пользователя: часть полей (`peer`, `unread_count`,
+  `my_last_read_message_id`, `others_last_read_message_id`) вычисляется для
+  получателя ответа или события.
+type: object
+additionalProperties: false
+required:
+  - id
+  - type
+  - title
+  - peer
+  - owner_id
+  - member_count
+  - last_message
+  - unread_count
+  - my_last_read_message_id
+  - others_last_read_message_id
+  - call
+  - created_at
+properties:
+  id:
+    type: integer
+    format: int64
+    minimum: 1
+  type:
+    type: string
+    enum: [direct, group]
+  title:
+    description: Название группы; у личного чата null (клиент показывает имя `peer`).
+    type: [string, 'null']
+    minLength: 1
+    maxLength: 64
+  peer:
+    description: Собеседник в личном чате; у группы null.
+    oneOf:
+      - $ref: './User.yaml'
+      - type: 'null'
+  owner_id:
+    description: Владелец группы (создатель, пока не передал). У личного чата — кто его создал.
+    type: integer
+    format: int64
+  member_count:
+    type: integer
+    minimum: 1
+  last_message:
+    description: Последнее сообщение или null, если сообщений нет.
+    oneOf:
+      - $ref: './Message.yaml'
+      - type: 'null'
+  unread_count:
+    description: Чужие сообщения (включая системные, например пропущенный звонок) с id больше `my_last_read_message_id`.
+    type: integer
+    minimum: 0
+  my_last_read_message_id:
+    description: Мой указатель прочтения; 0 — ничего не прочитано.
+    type: integer
+    format: int64
+    minimum: 0
+  others_last_read_message_id:
+    description: |
+      Максимум указателей прочтения остальных участников: своё сообщение с
+      id ≤ этого значения показывается «прочитанным» (в группе — прочёл хотя бы один).
+    type: integer
+    format: int64
+    minimum: 0
+  call:
+    description: Идущий звонок в этом чате или null.
+    oneOf:
+      - $ref: './CallSummary.yaml'
+      - type: 'null'
+  created_at:
+    type: string
+    format: date-time
+examples:
+  - id: 10
+    type: group
+    title: Поход на выходных
+    peer: null
+    owner_id: 1
+    member_count: 4
+    last_message: null
+    unread_count: 3
+    my_last_read_message_id: 498
+    others_last_read_message_id: 501
+    call: null
+    created_at: '2026-12-01T09:00:00Z'

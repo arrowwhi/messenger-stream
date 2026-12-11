@@ -1,0 +1,1853 @@
+openapi: 3.1.0
+info:
+  title: Stream REST API
+  version: 0.1.0
+  license:
+    name: Proprietary
+    identifier: LicenseRef-Proprietary
+  description: |
+    REST API закрытого мессенджера Stream. Все изменения долговечных данных
+    (аккаунт, инвайты, чаты, сообщения, реакции, «прочитано», гостевая ссылка)
+    идут через REST; события о случившемся сервер рассылает по WebSocket
+    (`api/asyncapi.yaml`). Общие модели лежат в `api/schemas/*.yaml` и
+    используются обеими спецификациями.
+
+    ## Аутентификация
+
+    - **Пользователь** — cookie сессии `stream_session` (`HttpOnly`, `Secure`,
+      `SameSite=Lax`, `Path=/`, срок 30 дней, продлевается при использовании).
+      Её ставят `register` и `login`, снимает `logout`. В базе хранится только
+      SHA-256 токена.
+    - **Гость** — заголовок `Authorization: Bearer <guest_token>`; гостю
+      доступен только `GET /api/calls/ice`. Остальное он делает по WebSocket.
+    - **Проверка Origin.** На всех изменяющих запросах (POST, PUT, PATCH,
+      DELETE) заголовок `Origin` должен совпадать с origin `PUBLIC_URL`, иначе
+      `403 origin_invalid`. CORS не нужен: фронтенд и API на одном origin.
+
+    ## Ошибки
+
+    Любая ошибка — `{"error": {"code", "message", "fields"?, "retry_after"?}}`.
+    `code` — машинный код (snake_case, перечень в `ErrorCode`), `message` —
+    текст на русском для человека, `fields` — коды ошибок по полям запроса
+    (`FieldErrorCode`), `retry_after` — через сколько секунд повторить (вместе
+    с заголовком `Retry-After` у 429).
+
+    | Статус | Когда |
+    |---|---|
+    | 400 `bad_request` | тело не JSON, неверные типы, взаимоисключающие параметры |
+    | 401 `unauthorized` / `invalid_credentials` | нет сессии или неверный логин/пароль |
+    | 403 | нет прав (не владелец, не в звонке, чужой Origin) |
+    | 404 | объекта нет **или** он недоступен (чужой чат неотличим от несуществующего) |
+    | 409 | конфликт состояния (логин занят, инвайт использован, комната заполнена…) |
+    | 422 `validation_failed` и др. | запрос понятен, но нарушает правила (длины, набор реакций…) |
+    | 429 `rate_limited` | превышен лимит частоты |
+    | 500 `internal` | ошибка сервера |
+
+    ## Лимиты длины
+
+    Сообщение 1–4000 символов; имя 1–64; логин 3–32 из `[a-z0-9_]` (регистр
+    приводится к нижнему); название группы 1–64; имя гостя 1–32; пароль 8–72
+    байта (предел bcrypt); email ≤ 254. Строки длиной считаются в символах
+    Unicode; крайние пробелы обрезаются, строка только из пробелов — пустая.
+
+    ## Лимиты частоты (429 + `Retry-After`)
+
+    - вход: 5 неудачных попыток в минуту на пару «логин + IP»;
+    - отправка сообщений: 30 за 10 секунд на пользователя;
+    - вход гостя (`POST /api/guest/{token}/session`): 10 в минуту на IP;
+    - активных инвайтов у пользователя не больше 20 (`409 invite_limit`).
+
+    ## Пагинация
+
+    Списки (`/users`, `/chats`, `/invites`) — `limit` и непрозрачный `cursor`;
+    в ответе `next_cursor` (null — дальше пусто). История сообщений — по id:
+    один из `before` | `after` | `around`, `limit` по умолчанию 50, максимум 100;
+    `items` всегда по возрастанию id.
+
+    ## Идемпотентность
+
+    `POST /api/chats/{chat_id}/messages` принимает `client_id` (UUID). Повтор с
+    тем же `client_id` от того же автора возвращает `200` и уже созданное
+    сообщение (первый раз — `201`), событие `message.new` повторно не рассылается.
+servers:
+  - url: /
+    description: Тот же origin, что и фронтенд (`PUBLIC_URL`).
+security:
+  - cookieAuth: []
+tags:
+  - name: auth
+    description: Регистрация по инвайту, вход, выход.
+  - name: me
+    description: Профиль текущего пользователя.
+  - name: invites
+    description: Одноразовые приглашения.
+  - name: users
+    description: Общий список пользователей.
+  - name: chats
+    description: Личные чаты и группы.
+  - name: members
+    description: Участники группы и управление ею.
+  - name: messages
+    description: История, отправка, реакции, «прочитано».
+  - name: calls
+    description: Настройки ICE и гостевая ссылка звонка.
+  - name: guest
+    description: Вход гостя по ссылке (без аккаунта).
+
+paths:
+  /api/auth/register:
+    post:
+      tags: [auth]
+      operationId: register
+      summary: Зарегистрироваться по инвайту
+      description: |
+        Создаёт аккаунт по одноразовому инвайту и сразу входит (ставит cookie).
+        Логин приводится к нижнему регистру. Использованный, отозванный и
+        несуществующий инвайт неразличимы — `404 invite_invalid`.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterRequest'
+            example:
+              invite_code: aW52aXRlQ29kZTAwMDAx
+              name: Маша Петрова
+              login: masha
+              password: correct-horse-battery
+              email: null
+      responses:
+        '201':
+          description: Аккаунт создан, сессия открыта.
+          headers:
+            Set-Cookie:
+              $ref: '#/components/headers/SetSessionCookie'
+          content:
+            application/json:
+              schema:
+                $ref: './schemas/Me.yaml'
+              example:
+                id: 3
+                login: masha
+                name: Маша Петрова
+                email: null
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/InviteInvalid'
+        '409':
+          $ref: '#/components/responses/LoginTaken'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/auth/login:
+    post:
+      tags: [auth]
+      operationId: login
+      summary: Войти по логину и паролю
+      description: |
+        Логин сравнивается без учёта регистра. После 5 неудачных попыток за
+        минуту для пары «логин + IP» — `429` с `Retry-After`.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+            example:
+              login: anna
+              password: correct-horse-battery
+      responses:
+        '200':
+          description: Сессия открыта.
+          headers:
+            Set-Cookie:
+              $ref: '#/components/headers/SetSessionCookie'
+          content:
+            application/json:
+              schema:
+                $ref: './schemas/Me.yaml'
+              example:
+                id: 1
+                login: anna
+                name: Анна Смирнова
+                email: anna@example.org
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/InvalidCredentials'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/auth/logout:
+    post:
+      tags: [auth]
+      operationId: logout
+      summary: Выйти
+      description: Удаляет текущую сессию и стирает cookie. Другие сессии пользователя не трогает.
+      responses:
+        '204':
+          description: Сессия закрыта.
+          headers:
+            Set-Cookie:
+              $ref: '#/components/headers/ClearSessionCookie'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/me:
+    get:
+      tags: [me]
+      operationId: getMe
+      summary: Мой профиль
+      description: Заодно проверка сессии при загрузке приложения.
+      responses:
+        '200':
+          description: Профиль.
+          content:
+            application/json:
+              schema:
+                $ref: './schemas/Me.yaml'
+              example:
+                id: 1
+                login: anna
+                name: Анна Смирнова
+                email: anna@example.org
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    patch:
+      tags: [me]
+      operationId: updateMe
+      summary: Изменить имя или email
+      description: |
+        Меняет только переданные поля. Пустая строка в `email` удаляет email.
+        Логин и пароль здесь не меняются (пароль сбрасывает администратор).
+        Новое имя видят остальные при следующей загрузке списков.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateMeRequest'
+            example:
+              name: Аня Смирнова
+      responses:
+        '200':
+          description: Обновлённый профиль.
+          content:
+            application/json:
+              schema:
+                $ref: './schemas/Me.yaml'
+              example:
+                id: 1
+                login: anna
+                name: Аня Смирнова
+                email: anna@example.org
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/invites:
+    get:
+      tags: [invites]
+      operationId: listInvites
+      summary: Мои инвайты
+      description: Активные и использованные инвайты текущего пользователя, новые первыми. Отозванные не показываются.
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: Страница инвайтов.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InviteList'
+              example:
+                items:
+                  - id: 7
+                    code: aW52aXRlQ29kZTAwMDAx
+                    status: used
+                    used_by:
+                      id: 3
+                      login: masha
+                      name: Маша Петрова
+                    created_at: '2026-12-01T10:00:00Z'
+                    used_at: '2026-12-01T12:00:00Z'
+                next_cursor: null
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    post:
+      tags: [invites]
+      operationId: createInvite
+      summary: Создать инвайт
+      description: |
+        Создаёт одноразовый инвайт; ссылку `<PUBLIC_URL>/register/<code>`
+        собирает клиент. Активных инвайтов не больше 20 — иначе `409 invite_limit`.
+      responses:
+        '201':
+          description: Инвайт создан.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Invite'
+              example:
+                id: 8
+                code: bmV3SW52aXRlQ29kZTAy
+                status: active
+                used_by: null
+                created_at: '2026-12-11T10:00:00Z'
+                used_at: null
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/InviteLimit'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/invites/by-code/{code}:
+    get:
+      tags: [invites]
+      operationId: getInvitePreview
+      summary: Проверить инвайт перед регистрацией
+      description: Для экрана регистрации («Вас пригласил(а) Анна»). Использованный, отозванный и несуществующий неразличимы.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/InviteCode'
+      responses:
+        '200':
+          description: Инвайт действителен.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvitePreview'
+              example:
+                inviter_name: Анна Смирнова
+        '404':
+          $ref: '#/components/responses/InviteInvalid'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/invites/{invite_id}:
+    delete:
+      tags: [invites]
+      operationId: revokeInvite
+      summary: Отозвать инвайт
+      description: Отзывает свой активный инвайт. Чужой или уже отозванный — 404; использованный — `409 invite_used`.
+      parameters:
+        - $ref: '#/components/parameters/InviteId'
+      responses:
+        '204':
+          description: Инвайт отозван.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/InviteUsed'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/users:
+    get:
+      tags: [users]
+      operationId: searchUsers
+      summary: Список и поиск пользователей
+      description: |
+        Без `ids` — все пользователи, кроме текущего, по имени (без учёта
+        регистра); `q` — подстрока имени или логина.
+
+        С `ids` — профили этих пользователей (включая текущего), без
+        пагинации, в порядке `ids`; несуществующие пропускаются. Нужно, чтобы
+        показать имена тех, кого нет среди участников чата: автор сообщения,
+        покинувший группу; поставившие реакцию; `user_ids` системных сообщений.
+        `q` и `cursor` вместе с `ids` — 400.
+      parameters:
+        - name: q
+          in: query
+          description: Строка поиска по имени и логину.
+          schema:
+            type: string
+            maxLength: 64
+        - name: ids
+          in: query
+          description: Идентификаторы через запятую (до 100).
+          style: form
+          explode: false
+          schema:
+            type: array
+            minItems: 1
+            maxItems: 100
+            items:
+              type: integer
+              format: int64
+              minimum: 1
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: Страница пользователей.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserList'
+              example:
+                items:
+                  - id: 2
+                    login: oleg
+                    name: Олег Ким
+                next_cursor: null
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/chats:
+    get:
+      tags: [chats]
+      operationId: listChats
+      summary: Список моих чатов
+      description: |
+        Чаты текущего пользователя по убыванию id последнего сообщения; чаты без
+        сообщений — сверху, по убыванию даты создания. Пустой личный чат виден
+        только создавшему, собеседнику — после первого сообщения.
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: Страница чатов.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChatList'
+              example:
+                items:
+                  - id: 11
+                    type: direct
+                    title: null
+                    peer:
+                      id: 2
+                      login: oleg
+                      name: Олег Ким
+                    owner_id: 1
+                    member_count: 2
+                    last_message: null
+                    unread_count: 0
+                    my_last_read_message_id: 0
+                    others_last_read_message_id: 0
+                    call: null
+                    created_at: '2026-12-11T10:00:00Z'
+                next_cursor: null
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/chats/direct:
+    post:
+      tags: [chats]
+      operationId: openDirectChat
+      summary: Открыть личный чат
+      description: |
+        Возвращает существующий личный чат с пользователем (`200`) или создаёт
+        новый (`201`). Новый чат собеседник не видит до первого сообщения.
+        Чат с самим собой — `422`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OpenDirectChatRequest'
+            example:
+              user_id: 2
+      responses:
+        '200':
+          description: Чат уже был.
+          content:
+            application/json:
+              schema:
+                $ref: './schemas/Chat.yaml'
+        '201':
+          description: Чат создан.
+          content:
+            application/json:
+              schema:
+                $ref: './schemas/Chat.yaml'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/chats/group:
+    post:
+      tags: [chats]
+      operationId: createGroupChat
+      summary: Создать группу
+      description: |
+        Создатель становится владельцем. `member_ids` может быть пустым (группа
+        из одного себя); свой id и повторы игнорируются. В ленту пишутся
+        системные `group_created` и, если есть участники, `members_added`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateGroupChatRequest'
+            example:
+              title: Поход на выходных
+              member_ids: [2, 3]
+      responses:
+        '201':
+          description: Группа создана.
+          content:
+            application/json:
+              schema:
+                $ref: './schemas/Chat.yaml'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/chats/{chat_id}:
+    parameters:
+      - $ref: '#/components/parameters/ChatId'
+    get:
+      tags: [chats]
+      operationId: getChat
+      summary: Чат по id
+      description: Только для участника; иначе 404.
+      responses:
+        '200':
+          description: Чат.
+          content:
+            application/json:
+              schema:
+                $ref: './schemas/Chat.yaml'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    patch:
+      tags: [chats]
+      operationId: updateChat
+      summary: Переименовать группу
+      description: Только владелец группы; у личного чата — `422 group_only`. Пишет системное `group_renamed`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateChatRequest'
+            example:
+              title: Настолки по пятницам
+      responses:
+        '200':
+          description: Обновлённый чат.
+          content:
+            application/json:
+              schema:
+                $ref: './schemas/Chat.yaml'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/chats/{chat_id}/members:
+    parameters:
+      - $ref: '#/components/parameters/ChatId'
+    get:
+      tags: [members]
+      operationId: listMembers
+      summary: Участники чата
+      description: Владелец первым, остальные по имени. Без пагинации — лимита размера группы нет, но групп друзей на тысячи не бывает.
+      responses:
+        '200':
+          description: Участники.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MemberList'
+              example:
+                items:
+                  - user:
+                      id: 1
+                      login: anna
+                      name: Анна Смирнова
+                    is_owner: true
+                    joined_at: '2026-12-01T09:00:00Z'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    post:
+      tags: [members]
+      operationId: addMembers
+      summary: Добавить участников
+      description: |
+        Только владелец группы. Уже состоящие игнорируются; несуществующий
+        пользователь — `422` с `fields.user_ids = not_found`. Новички видят всю
+        историю. Пишет системное `members_added`, добавленным приходит `chat.created`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AddMembersRequest'
+            example:
+              user_ids: [4, 5]
+      responses:
+        '200':
+          description: Полный список участников после добавления.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MemberList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/chats/{chat_id}/members/{user_id}:
+    parameters:
+      - $ref: '#/components/parameters/ChatId'
+      - $ref: '#/components/parameters/UserId'
+    delete:
+      tags: [members]
+      operationId: removeMember
+      summary: Удалить участника или выйти из группы
+      description: |
+        `user_id` = свой id — выйти из группы (системное `member_left`); владелец
+        не может выйти, не передав группу, — `409 owner_must_transfer`.
+        `user_id` = чужой id — удалить участника, только владелец (системное
+        `member_removed`). Удалённому или вышедшему приходит `chat.removed`;
+        если он был в звонке этой группы — его выводят из комнаты.
+      responses:
+        '204':
+          description: Участник удалён.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/OwnerMustTransfer'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/chats/{chat_id}/owner:
+    parameters:
+      - $ref: '#/components/parameters/ChatId'
+    post:
+      tags: [members]
+      operationId: transferOwnership
+      summary: Передать группу
+      description: Только владелец; новый владелец должен быть участником (`422`, `fields.user_id = not_member`). Прежний остаётся участником. Пишет системное `owner_changed`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TransferOwnershipRequest'
+            example:
+              user_id: 3
+      responses:
+        '200':
+          description: Обновлённый чат.
+          content:
+            application/json:
+              schema:
+                $ref: './schemas/Chat.yaml'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/chats/{chat_id}/messages:
+    parameters:
+      - $ref: '#/components/parameters/ChatId'
+    get:
+      tags: [messages]
+      operationId: listMessages
+      summary: История сообщений
+      description: |
+        Без курсора — последние `limit` сообщений. `before=N` — сообщения с
+        id < N; `after=N` — с id > N (догрузка после переподключения);
+        `around=N` — окно вокруг N, включая его (вход в чат с непрочитанными:
+        `around = my_last_read_message_id`). Курсоры взаимоисключающие — иначе 400.
+      parameters:
+        - name: before
+          in: query
+          description: Вернуть сообщения с id меньше этого.
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
+        - name: after
+          in: query
+          description: Вернуть сообщения с id больше этого.
+          schema:
+            type: integer
+            format: int64
+            minimum: 0
+        - name: around
+          in: query
+          description: Вернуть окно вокруг этого id (половина до, половина после).
+          schema:
+            type: integer
+            format: int64
+            minimum: 0
+        - name: limit
+          in: query
+          description: Размер страницы.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+      responses:
+        '200':
+          description: Страница истории.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessagePage'
+              example:
+                items:
+                  - id: 501
+                    chat_id: 10
+                    author_id: 1
+                    kind: text
+                    text: Берите фонарики!
+                    reply_to: null
+                    system: null
+                    reactions: []
+                    client_id: 3f0c1a52-6a1e-4c47-9a3e-5b1d1f0b9a11
+                    created_at: '2026-12-11T14:32:05Z'
+                has_more_before: true
+                has_more_after: false
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    post:
+      tags: [messages]
+      operationId: sendMessage
+      summary: Отправить сообщение
+      description: |
+        Идемпотентно по `client_id`: первый раз `201`, повтор — `200` и то же
+        сообщение. Если `client_id` уже использован этим автором в другом чате —
+        `409 idempotency_conflict`. `reply_to_id` — текстовое сообщение этого же
+        чата, иначе `422` (`fields.reply_to_id = not_found`). Лимит — 30
+        сообщений за 10 секунд. Участникам уходит `message.new`. Личный чат,
+        скрытый от собеседника, после первого сообщения появляется у него
+        (`chat.created`).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SendMessageRequest'
+            example:
+              client_id: 3f0c1a52-6a1e-4c47-9a3e-5b1d1f0b9a11
+              text: Берите фонарики!
+              reply_to_id: 498
+      responses:
+        '200':
+          description: Повтор — сообщение уже было создано.
+          content:
+            application/json:
+              schema:
+                $ref: './schemas/Message.yaml'
+        '201':
+          description: Сообщение создано.
+          content:
+            application/json:
+              schema:
+                $ref: './schemas/Message.yaml'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/chats/{chat_id}/read:
+    parameters:
+      - $ref: '#/components/parameters/ChatId'
+    post:
+      tags: [messages]
+      operationId: markRead
+      summary: Отметить прочитанным
+      description: |
+        Сдвигает мой указатель прочтения до `message_id` (сообщение этого чата,
+        иначе `422`). Указатель только растёт: меньшее значение ничего не меняет
+        и тоже даёт `204`. При сдвиге участникам (и другим моим вкладкам) уходит `chat.read`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MarkReadRequest'
+            example:
+              message_id: 501
+      responses:
+        '204':
+          description: Готово.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/messages/{message_id}/reaction:
+    parameters:
+      - $ref: '#/components/parameters/MessageId'
+    put:
+      tags: [messages]
+      operationId: setReaction
+      summary: Поставить или заменить свою реакцию
+      description: |
+        У пользователя на сообщение одна реакция: новая заменяет прежнюю.
+        Системное сообщение — `422 message_is_system`; эмодзи не из набора —
+        `422 validation_failed`. Участникам уходит `message.reaction`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SetReactionRequest'
+            example:
+              emoji: '🔥'
+      responses:
+        '200':
+          description: Реакции сообщения после изменения.
+          content:
+            application/json:
+              schema:
+                $ref: './schemas/MessageReactions.yaml'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    delete:
+      tags: [messages]
+      operationId: removeReaction
+      summary: Снять свою реакцию
+      description: Идемпотентно — если реакции не было, просто возвращает текущие. Участникам уходит `message.reaction` (если что-то изменилось).
+      responses:
+        '200':
+          description: Реакции сообщения после изменения.
+          content:
+            application/json:
+              schema:
+                $ref: './schemas/MessageReactions.yaml'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/calls/ice:
+    get:
+      tags: [calls]
+      operationId: getIceServers
+      summary: Серверы STUN/TURN
+      description: |
+        Адреса STUN/TURN и временные учётные данные TURN (схема TURN REST API:
+        имя `<срок>:<id>`, пароль — HMAC-SHA1 от общего с coturn секрета).
+        Доступно пользователю и гостю.
+      security:
+        - cookieAuth: []
+        - guestBearer: []
+      responses:
+        '200':
+          description: Конфигурация ICE.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IceConfig'
+              example:
+                ice_servers:
+                  - urls: ['stun:turn.stream.local:3478']
+                  - urls: ['turn:turn.stream.local:3478?transport=udp', 'turns:turn.stream.local:5349']
+                    username: '1765472400:1'
+                    credential: c2VjcmV0LWhtYWMtc2hhMQ==
+                ttl: 21600
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/chats/{chat_id}/call/guest-link:
+    parameters:
+      - $ref: '#/components/parameters/ChatId'
+    get:
+      tags: [calls]
+      operationId: getGuestLink
+      summary: Гостевая ссылка текущего звонка
+      description: |
+        Только пользователю, который сейчас в звонке этого чата (иначе `403
+        not_in_call`). Ссылки нет — `404`.
+      responses:
+        '200':
+          description: Ссылка.
+          content:
+            application/json:
+              schema:
+                $ref: './schemas/GuestLink.yaml'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/NotInCall'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    post:
+      tags: [calls]
+      operationId: createGuestLink
+      summary: Создать гостевую ссылку
+      description: |
+        Идемпотентно: у комнаты одна ссылка — существующая возвращается с
+        `200`, новая — `201`. Только пользователь в групповом звонке этого чата;
+        в личном звонке — `422 group_only`. Участникам-пользователям уходит
+        `call.guest_link`. Ссылка гаснет вместе с комнатой.
+      responses:
+        '200':
+          description: Ссылка уже была.
+          content:
+            application/json:
+              schema:
+                $ref: './schemas/GuestLink.yaml'
+        '201':
+          description: Ссылка создана.
+          content:
+            application/json:
+              schema:
+                $ref: './schemas/GuestLink.yaml'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/NotInCall'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    delete:
+      tags: [calls]
+      operationId: revokeGuestLink
+      summary: Отозвать гостевую ссылку
+      description: |
+        Любой пользователь в звонке. Закрывает вход новым гостям; гости, которые
+        уже в звонке, остаются. Идемпотентно: ссылки нет — тоже `204`.
+      responses:
+        '204':
+          description: Ссылка отозвана.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/NotInCall'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/guest/{token}:
+    parameters:
+      - $ref: '#/components/parameters/GuestLinkToken'
+    get:
+      tags: [guest]
+      operationId: getGuestLinkPreview
+      summary: Сведения о звонке по гостевой ссылке
+      description: Для страницы входа гостя. Ссылка отозвана или звонок закончился — `404 guest_link_invalid`.
+      security: []
+      responses:
+        '200':
+          description: Звонок идёт, ссылка действует.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GuestLinkPreview'
+              example:
+                chat_title: Поход на выходных
+                count: 3
+                capacity: 5
+                participants:
+                  - peer_id: QW5uYVNtaXJub3ZhMDE
+                    user_id: 1
+                    name: Анна Смирнова
+                    is_guest: false
+        '404':
+          $ref: '#/components/responses/GuestLinkInvalid'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/guest/{token}/session:
+    parameters:
+      - $ref: '#/components/parameters/GuestLinkToken'
+    post:
+      tags: [guest]
+      operationId: createGuestSession
+      summary: Войти гостем
+      description: |
+        Создаёт гостевую сессию на один звонок и возвращает `guest_token` для
+        `GET /ws/guest` (сообщение `guest.auth`) и `GET /api/calls/ice`. Место в
+        комнате занимается при `call.join`; проверка заполненности здесь
+        предварительная (`409 room_full`). Лимит — 10 попыток в минуту на IP.
+        Токен гаснет вместе с комнатой.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateGuestSessionRequest'
+            example:
+              name: Катя
+      responses:
+        '201':
+          description: Сессия гостя создана.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GuestSession'
+              example:
+                guest_token: Z3Vlc3RTZXNzaW9uVG9rZW4wMDAwMDAwMQ
+                call_id: 7b6f1e2a-1c55-4d0e-8a7a-0f2b8f6b2c10
+                peer:
+                  peer_id: S2F0eWFHdWVzdDAwMDE
+                  user_id: null
+                  is_guest: true
+                  name: Катя
+                  muted: false
+                  mic_available: true
+                  reconnecting: false
+                  joined_at: '2026-12-11T15:05:00Z'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/GuestLinkInvalid'
+        '409':
+          $ref: '#/components/responses/RoomFull'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+components:
+  securitySchemes:
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: stream_session
+      description: Cookie сессии пользователя (`HttpOnly`, `Secure`, `SameSite=Lax`, 30 дней, продлевается).
+    guestBearer:
+      type: http
+      scheme: bearer
+      description: Токен гостя из `POST /api/guest/{token}/session`, действует до конца звонка.
+
+  headers:
+    SetSessionCookie:
+      description: '`stream_session=<токен>; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=2592000`'
+      schema:
+        type: string
+    ClearSessionCookie:
+      description: '`stream_session=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`'
+      schema:
+        type: string
+    RetryAfter:
+      description: Через сколько секунд можно повторить.
+      schema:
+        type: integer
+        minimum: 1
+
+  parameters:
+    ChatId:
+      name: chat_id
+      in: path
+      required: true
+      description: Идентификатор чата.
+      schema:
+        type: integer
+        format: int64
+        minimum: 1
+    UserId:
+      name: user_id
+      in: path
+      required: true
+      description: Идентификатор пользователя.
+      schema:
+        type: integer
+        format: int64
+        minimum: 1
+    MessageId:
+      name: message_id
+      in: path
+      required: true
+      description: Идентификатор сообщения.
+      schema:
+        type: integer
+        format: int64
+        minimum: 1
+    InviteId:
+      name: invite_id
+      in: path
+      required: true
+      description: Идентификатор инвайта.
+      schema:
+        type: integer
+        format: int64
+        minimum: 1
+    InviteCode:
+      name: code
+      in: path
+      required: true
+      description: Код инвайта из ссылки `/register/<code>`.
+      schema:
+        $ref: '#/components/schemas/InviteCode'
+    GuestLinkToken:
+      name: token
+      in: path
+      required: true
+      description: Токен гостевой ссылки из `/g/<token>`.
+      schema:
+        type: string
+        pattern: '^[A-Za-z0-9_-]{16,64}$'
+    Limit:
+      name: limit
+      in: query
+      description: Размер страницы.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 50
+    Cursor:
+      name: cursor
+      in: query
+      description: Непрозрачный курсор из `next_cursor` предыдущей страницы.
+      schema:
+        type: string
+        maxLength: 256
+
+  responses:
+    BadRequest:
+      description: Некорректный запрос (не JSON, неверные типы, взаимоисключающие параметры).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: bad_request
+              message: Некорректный запрос.
+    Unauthorized:
+      description: Нет действующей сессии (или токена гостя).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: unauthorized
+              message: Нужно войти.
+    InvalidCredentials:
+      description: Неверный логин или пароль.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: invalid_credentials
+              message: Неверный логин или пароль.
+    Forbidden:
+      description: Нет прав на действие (`forbidden`) или чужой `Origin` (`origin_invalid`).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: forbidden
+              message: Это может сделать только владелец группы.
+    NotInCall:
+      description: Действие доступно только пользователю в звонке этого чата (`not_in_call`), либо чужой `Origin`.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: not_in_call
+              message: Вы не в звонке.
+    NotFound:
+      description: Объекта нет или он недоступен.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: not_found
+              message: Не найдено.
+    InviteInvalid:
+      description: Инвайт не существует, использован или отозван (неразличимо).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: invite_invalid
+              message: Приглашение недействительно.
+    GuestLinkInvalid:
+      description: Гостевая ссылка отозвана или звонок закончился.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: guest_link_invalid
+              message: Ссылка не работает.
+    Conflict:
+      description: Конфликт состояния.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: idempotency_conflict
+              message: Этот client_id уже использован в другом чате.
+    LoginTaken:
+      description: Логин занят.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: login_taken
+              message: Логин занят.
+              fields:
+                login: taken
+    InviteUsed:
+      description: Инвайт уже использован — отозвать нельзя.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: invite_used
+              message: Приглашение уже использовано.
+    InviteLimit:
+      description: Достигнут лимит активных инвайтов (20).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: invite_limit
+              message: Активных приглашений не может быть больше 20.
+    OwnerMustTransfer:
+      description: Владелец не может выйти, не передав группу.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: owner_must_transfer
+              message: Чтобы покинуть группу, сначала передайте её другому участнику.
+    RoomFull:
+      description: В комнате уже 5 человек.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: room_full
+              message: В звонке уже 5 человек. Попробуйте позже.
+    ValidationFailed:
+      description: Запрос нарушает правила (длины, набор реакций, чат не группа…).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: validation_failed
+              message: Проверьте поля.
+              fields:
+                login: invalid_format
+                password: too_short
+    TooManyRequests:
+      description: Превышен лимит частоты.
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: rate_limited
+              message: Слишком много попыток. Попробуйте через 1 мин.
+              retry_after: 60
+    InternalError:
+      description: Ошибка сервера.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: internal
+              message: Что-то пошло не так. Попробуйте ещё раз.
+
+  schemas:
+    Error:
+      description: Конверт ошибки.
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          $ref: '#/components/schemas/ErrorBody'
+    ErrorBody:
+      description: Описание ошибки.
+      type: object
+      additionalProperties: false
+      required: [code, message]
+      properties:
+        code:
+          $ref: '#/components/schemas/ErrorCode'
+        message:
+          description: Текст для человека на русском.
+          type: string
+        fields:
+          description: Ошибки по полям запроса (`validation_failed`, `login_taken`).
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/FieldErrorCode'
+        retry_after:
+          description: Через сколько секунд повторить (у 429).
+          type: integer
+          minimum: 1
+    ErrorCode:
+      description: |
+        Машинный код ошибки.
+
+        | Код | Статус | Смысл |
+        |---|---|---|
+        | `bad_request` | 400 | не JSON, неверные типы, взаимоисключающие параметры |
+        | `unauthorized` | 401 | нет сессии или токена гостя |
+        | `invalid_credentials` | 401 | неверный логин или пароль |
+        | `forbidden` | 403 | нет прав (не владелец, гость…) |
+        | `origin_invalid` | 403 | `Origin` не совпадает с `PUBLIC_URL` |
+        | `not_in_call` | 403 | действие только для участника звонка |
+        | `not_found` | 404 | нет объекта или нет доступа |
+        | `invite_invalid` | 404 | инвайт не существует, использован или отозван |
+        | `guest_link_invalid` | 404 | гостевая ссылка отозвана или звонок закончился |
+        | `login_taken` | 409 | логин занят |
+        | `invite_used` | 409 | инвайт уже использован, отозвать нельзя |
+        | `invite_limit` | 409 | больше 20 активных инвайтов |
+        | `owner_must_transfer` | 409 | владелец выходит, не передав группу |
+        | `room_full` | 409 | в комнате 5 человек |
+        | `idempotency_conflict` | 409 | `client_id` уже использован в другом чате |
+        | `validation_failed` | 422 | нарушены правила полей, подробности в `fields` |
+        | `group_only` | 422 | действие только для группы (переименование, участники, гостевая ссылка) |
+        | `message_is_system` | 422 | реакция на системное сообщение |
+        | `rate_limited` | 429 | превышен лимит частоты |
+        | `internal` | 500 | ошибка сервера |
+      type: string
+      enum:
+        - bad_request
+        - unauthorized
+        - invalid_credentials
+        - forbidden
+        - origin_invalid
+        - not_in_call
+        - not_found
+        - invite_invalid
+        - guest_link_invalid
+        - login_taken
+        - invite_used
+        - invite_limit
+        - owner_must_transfer
+        - room_full
+        - idempotency_conflict
+        - validation_failed
+        - group_only
+        - message_is_system
+        - rate_limited
+        - internal
+    FieldErrorCode:
+      description: |
+        Код ошибки поля: `required` — нет значения; `too_short` / `too_long` —
+        длина вне пределов; `invalid_format` — не тот формат (логин, email);
+        `invalid` — значение недопустимо (эмодзи не из набора); `taken` — занято;
+        `not_found` — ссылка на несуществующий объект; `not_member` — не участник
+        чата; `self` — нельзя указать себя.
+      type: string
+      enum: [required, too_short, too_long, invalid_format, invalid, taken, not_found, not_member, self]
+
+    InviteCode:
+      description: Код инвайта — случайная строка base64url.
+      type: string
+      pattern: '^[A-Za-z0-9_-]{16,64}$'
+    Invite:
+      description: Свой инвайт.
+      type: object
+      additionalProperties: false
+      required: [id, code, status, used_by, created_at, used_at]
+      properties:
+        id:
+          type: integer
+          format: int64
+        code:
+          $ref: '#/components/schemas/InviteCode'
+        status:
+          description: '`active` — ждёт регистрации; `used` — по нему зарегистрировались.'
+          type: string
+          enum: [active, used]
+        used_by:
+          description: Кто зарегистрировался; у активного null.
+          oneOf:
+            - $ref: './schemas/User.yaml'
+            - type: 'null'
+        created_at:
+          type: string
+          format: date-time
+        used_at:
+          type: [string, 'null']
+          format: date-time
+    InviteList:
+      description: Страница инвайтов.
+      type: object
+      additionalProperties: false
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Invite'
+        next_cursor:
+          $ref: '#/components/schemas/NextCursor'
+    InvitePreview:
+      description: Сведения об инвайте для экрана регистрации.
+      type: object
+      additionalProperties: false
+      required: [inviter_name]
+      properties:
+        inviter_name:
+          description: Имя пригласившего.
+          type: string
+    NextCursor:
+      description: Курсор следующей страницы; null — страниц больше нет.
+      type: [string, 'null']
+      maxLength: 256
+
+    RegisterRequest:
+      description: Регистрация по инвайту. Совпадение паролей проверяет клиент.
+      type: object
+      additionalProperties: false
+      required: [invite_code, name, login, password]
+      properties:
+        invite_code:
+          $ref: '#/components/schemas/InviteCode'
+        name:
+          type: string
+          minLength: 1
+          maxLength: 64
+        login:
+          description: 3–32 символа из латиницы, цифр и `_`; приводится к нижнему регистру.
+          type: string
+          pattern: '^[A-Za-z0-9_]{3,32}$'
+        password:
+          description: 8–72 байта.
+          type: string
+          minLength: 8
+          maxLength: 72
+        email:
+          type: [string, 'null']
+          format: email
+          maxLength: 254
+    LoginRequest:
+      description: Вход.
+      type: object
+      additionalProperties: false
+      required: [login, password]
+      properties:
+        login:
+          type: string
+          minLength: 1
+          maxLength: 32
+        password:
+          type: string
+          minLength: 1
+          maxLength: 72
+    UpdateMeRequest:
+      description: Изменение профиля; хотя бы одно поле.
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 64
+        email:
+          description: Новый email; пустая строка удаляет его.
+          type: string
+          maxLength: 254
+
+    UserList:
+      description: Страница пользователей.
+      type: object
+      additionalProperties: false
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: './schemas/User.yaml'
+        next_cursor:
+          $ref: '#/components/schemas/NextCursor'
+
+    ChatList:
+      description: Страница чатов.
+      type: object
+      additionalProperties: false
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: './schemas/Chat.yaml'
+        next_cursor:
+          $ref: '#/components/schemas/NextCursor'
+    OpenDirectChatRequest:
+      description: С кем открыть личный чат.
+      type: object
+      additionalProperties: false
+      required: [user_id]
+      properties:
+        user_id:
+          type: integer
+          format: int64
+          minimum: 1
+    CreateGroupChatRequest:
+      description: Новая группа.
+      type: object
+      additionalProperties: false
+      required: [title, member_ids]
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 64
+        member_ids:
+          description: Кого добавить сразу; может быть пустым.
+          type: array
+          items:
+            type: integer
+            format: int64
+            minimum: 1
+    UpdateChatRequest:
+      description: Новое название группы.
+      type: object
+      additionalProperties: false
+      required: [title]
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 64
+    MemberList:
+      description: Участники чата.
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: './schemas/Member.yaml'
+    AddMembersRequest:
+      description: Кого добавить в группу.
+      type: object
+      additionalProperties: false
+      required: [user_ids]
+      properties:
+        user_ids:
+          type: array
+          minItems: 1
+          items:
+            type: integer
+            format: int64
+            minimum: 1
+    TransferOwnershipRequest:
+      description: Кому передать группу.
+      type: object
+      additionalProperties: false
+      required: [user_id]
+      properties:
+        user_id:
+          type: integer
+          format: int64
+          minimum: 1
+
+    MessagePage:
+      description: Страница истории; `items` по возрастанию id.
+      type: object
+      additionalProperties: false
+      required: [items, has_more_before, has_more_after]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: './schemas/Message.yaml'
+        has_more_before:
+          description: Есть сообщения старше первого в `items` («Начало переписки», если false).
+          type: boolean
+        has_more_after:
+          description: Есть сообщения новее последнего в `items`.
+          type: boolean
+    SendMessageRequest:
+      description: Новое текстовое сообщение.
+      type: object
+      additionalProperties: false
+      required: [client_id, text]
+      properties:
+        client_id:
+          description: UUID, который клиент создаёт до отправки; повтор с ним не создаёт дубль.
+          type: string
+          format: uuid
+        text:
+          type: string
+          minLength: 1
+          maxLength: 4000
+        reply_to_id:
+          description: На какое сообщение ответ.
+          type: integer
+          format: int64
+          minimum: 1
+    SetReactionRequest:
+      description: Какую реакцию поставить.
+      type: object
+      additionalProperties: false
+      required: [emoji]
+      properties:
+        emoji:
+          $ref: './schemas/Emoji.yaml'
+    MarkReadRequest:
+      description: До какого сообщения прочитано.
+      type: object
+      additionalProperties: false
+      required: [message_id]
+      properties:
+        message_id:
+          type: integer
+          format: int64
+          minimum: 1
+
+    IceServer:
+      description: Один сервер ICE в формате `RTCIceServer`.
+      type: object
+      additionalProperties: false
+      required: [urls]
+      properties:
+        urls:
+          type: array
+          minItems: 1
+          items:
+            type: string
+        username:
+          type: string
+        credential:
+          type: string
+    IceConfig:
+      description: Конфигурация ICE для `RTCPeerConnection`.
+      type: object
+      additionalProperties: false
+      required: [ice_servers, ttl]
+      properties:
+        ice_servers:
+          type: array
+          items:
+            $ref: '#/components/schemas/IceServer'
+        ttl:
+          description: Сколько секунд действуют учётные данные TURN; запросить заново до истечения.
+          type: integer
+          minimum: 1
+
+    GuestLinkPreview:
+      description: Что видит гость до входа.
+      type: object
+      additionalProperties: false
+      required: [chat_title, count, capacity, participants]
+      properties:
+        chat_title:
+          description: Название группы.
+          type: string
+        count:
+          type: integer
+          minimum: 0
+          maximum: 5
+        capacity:
+          type: integer
+          const: 5
+        participants:
+          type: array
+          maxItems: 5
+          items:
+            $ref: './schemas/CallParticipant.yaml'
+    CreateGuestSessionRequest:
+      description: Имя гостя.
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 32
+    GuestSession:
+      description: Сессия гостя на один звонок.
+      type: object
+      additionalProperties: false
+      required: [guest_token, peer, call_id]
+      properties:
+        guest_token:
+          description: Секрет гостя; хранить только в памяти вкладки (sessionStorage).
+          type: string
+        peer:
+          $ref: './schemas/CallPeer.yaml'
+        call_id:
+          type: string
+          format: uuid

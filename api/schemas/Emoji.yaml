@@ -1,0 +1,7 @@
+title: Emoji
+description: |
+  Реакция из фиксированного набора. Значения сравниваются побайтно; у «❤️»
+  обязателен селектор варианта U+FE0F (`❤️`).
+type: string
+enum: ['👍', '❤️', '😂', '😮', '😢', '🔥']
+x-enum-varnames: [ThumbsUp, Heart, Joy, Astonished, Cry, Fire]

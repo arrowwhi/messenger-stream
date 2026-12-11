@@ -1,0 +1,30 @@
+title: SystemEvent
+description: |
+  Содержимое системного сообщения (`Message.kind = system`). Текст собирает
+  клиент; действующее лицо — `Message.author_id` (кто создал группу, добавил,
+  удалил, переименовал, передал; кто вышел; кто завершил звонок; кто звонил).
+
+  | event | поля | пример текста на клиенте |
+  |---|---|---|
+  | `group_created` | — | «Анна создала группу» |
+  | `members_added` | `user_ids` | «Олег добавил Машу» |
+  | `member_removed` | `user_id` | «Олег удалил Игоря» |
+  | `member_left` | — | «Игорь покинул группу» |
+  | `group_renamed` | `title` | «Анна переименовала группу в …» |
+  | `owner_changed` | `user_id` — новый владелец | «Анна передала группу Маше» |
+  | `call_ended` | `duration_sec` | «Звонок · 12 мин» / «Звонок завершён · 34 мин» |
+  | `call_missed` | `reason` | «Пропущенный звонок» / «Исходящий звонок · нет ответа» |
+
+  Размеченное объединение: вариант определяет поле `event` (`const` в каждой
+  ветке). Ключевое слово `discriminator` не используется: вместе с `null` в
+  `Message.system` оно ломает проверку примеров в Redocly (ajv), а
+  TypeScript и Go различают ветки по `event` и без него.
+oneOf:
+  - $ref: './SystemGroupCreated.yaml'
+  - $ref: './SystemMembersAdded.yaml'
+  - $ref: './SystemMemberRemoved.yaml'
+  - $ref: './SystemMemberLeft.yaml'
+  - $ref: './SystemGroupRenamed.yaml'
+  - $ref: './SystemOwnerChanged.yaml'
+  - $ref: './SystemCallEnded.yaml'
+  - $ref: './SystemCallMissed.yaml'

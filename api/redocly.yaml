@@ -1,0 +1,4 @@
+# Конфигурация Redocly CLI для api/openapi.yaml (make api-lint).
+# Рекомендуемый набор правил без исключений.
+extends:
+  - recommended

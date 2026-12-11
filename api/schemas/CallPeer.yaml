@@ -1,0 +1,40 @@
+title: CallPeer
+description: Участник звонка с состоянием микрофона и связи — видят только участники звонка.
+type: object
+additionalProperties: false
+required: [peer_id, user_id, is_guest, name, muted, mic_available, reconnecting, joined_at]
+properties:
+  peer_id:
+    $ref: './PeerId.yaml'
+  user_id:
+    description: Пользователь; у гостя null.
+    type: [integer, 'null']
+    format: int64
+  is_guest:
+    type: boolean
+  name:
+    description: Имя пользователя или гостя (гость — 1–32 символа).
+    type: string
+    minLength: 1
+    maxLength: 64
+  muted:
+    description: Микрофон выключен участником.
+    type: boolean
+  mic_available:
+    description: false — нет доступа к микрофону или устройства («только слушать»).
+    type: boolean
+  reconnecting:
+    description: Соединение оборвалось, место удерживается до 30 с.
+    type: boolean
+  joined_at:
+    type: string
+    format: date-time
+examples:
+  - peer_id: S2F0eWFHdWVzdDAwMDE
+    user_id: null
+    is_guest: true
+    name: Катя
+    muted: false
+    mic_available: true
+    reconnecting: false
+    joined_at: '2026-12-11T15:05:00Z'

@@ -1,0 +1,14 @@
+title: SystemGroupRenamed
+description: Владелец переименовал группу.
+type: object
+additionalProperties: false
+required: [event, title]
+properties:
+  event:
+    type: string
+    const: group_renamed
+  title:
+    description: Новое название.
+    type: string
+    minLength: 1
+    maxLength: 64

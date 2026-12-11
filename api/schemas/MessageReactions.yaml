@@ -1,0 +1,25 @@
+title: MessageReactions
+description: Все реакции сообщения после изменения. Ответ на PUT/DELETE реакции и полезная нагрузка события `message.reaction`.
+type: object
+additionalProperties: false
+required: [chat_id, message_id, reactions]
+properties:
+  chat_id:
+    type: integer
+    format: int64
+  message_id:
+    type: integer
+    format: int64
+  reactions:
+    description: Пустой массив — реакций не осталось.
+    type: array
+    items:
+      $ref: './Reaction.yaml'
+examples:
+  - chat_id: 10
+    message_id: 501
+    reactions:
+      - emoji: '🔥'
+        count: 1
+        mine: true
+        user_ids: [1]

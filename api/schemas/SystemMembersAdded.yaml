@@ -1,0 +1,16 @@
+title: SystemMembersAdded
+description: Владелец добавил участников (при создании группы с участниками — тоже).
+type: object
+additionalProperties: false
+required: [event, user_ids]
+properties:
+  event:
+    type: string
+    const: members_added
+  user_ids:
+    description: Кого добавили.
+    type: array
+    minItems: 1
+    items:
+      type: integer
+      format: int64

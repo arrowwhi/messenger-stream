@@ -1,0 +1,46 @@
+title: CallChatMessage
+description: |
+  Сообщение временного чата звонка. Хранится только в памяти комнаты (последние
+  200) и исчезает вместе с ней. Системные строки (`kind = system`) сервер пишет
+  при входе и выходе гостей.
+type: object
+additionalProperties: false
+required: [id, peer_id, name, is_guest, kind, event, text, sent_at]
+properties:
+  id:
+    description: Порядковый номер в комнате, начиная с 1.
+    type: integer
+    format: int64
+    minimum: 1
+  peer_id:
+    $ref: './PeerId.yaml'
+  name:
+    type: string
+    minLength: 1
+    maxLength: 64
+  is_guest:
+    type: boolean
+  kind:
+    type: string
+    enum: [text, system]
+  event:
+    description: Для `system` — `joined` или `left`; для `text` — null.
+    type: [string, 'null']
+    enum: [joined, left, null]
+  text:
+    description: Для `text` — 1–1000 символов; для `system` — null.
+    type: [string, 'null']
+    minLength: 1
+    maxLength: 1000
+  sent_at:
+    type: string
+    format: date-time
+examples:
+  - id: 3
+    peer_id: S2F0eWFHdWVzdDAwMDE
+    name: Катя
+    is_guest: true
+    kind: text
+    event: null
+    text: Меня слышно?
+    sent_at: '2026-12-11T15:06:00Z'
