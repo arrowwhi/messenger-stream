@@ -37,6 +37,10 @@
   font: var(--text-small);
 }
 
+.subtitle[data-typing] {
+  color: var(--accent-text);
+}
+
 /* «Назад» — только в мобильной раскладке */
 .back {
   display: none;

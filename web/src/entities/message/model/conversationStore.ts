@@ -1,8 +1,8 @@
 // Сообщения открытого чата: окно истории, его края, неотправленные сообщения.
 //
 // Окно — непрерывный кусок истории `items` по возрастанию id. Оно может быть оторвано
-// от конца (`hasMoreAfter`): так открывается чат с непрочитанными (`around`), так же
-// будет работать переход к цитате. Пока окно оторвано, новые сообщения в него не
+// от конца (`hasMoreAfter`): так открывается чат с непрочитанными (`around`) и так же
+// работает переход к цитате (`jumpTo`). Пока окно оторвано, новые сообщения в него не
 // вставляются — их покажет догрузка вниз или «вниз» (`jumpToLatest`).
 //
 // Пока окно грузится (открытие, «вниз»), пришедшие сообщения этого чата копятся и
@@ -26,6 +26,13 @@ export interface OpenParams {
   /** `Chat.my_last_read_message_id`. */
   myLastReadId: number
 }
+
+/**
+ * Итог перехода к сообщению: `ok` — оно в окне; `missing` — сервер его не вернул (окно
+ * не меняется); `error` — загрузка не удалась; `aborted` — переход отменён (открыт другой
+ * чат, «вниз», новый переход).
+ */
+export type JumpResult = 'ok' | 'missing' | 'error' | 'aborted'
 
 export interface ConversationState {
   chatId: number | null
@@ -56,6 +63,11 @@ export interface ConversationActions {
   loadNewer(): Promise<void>
   /** Заменить окно последними сообщениями (окно оторвано от конца). */
   jumpToLatest(): Promise<void>
+  /**
+   * Перейти к сообщению (цитата): если его нет в окне — заменить окно на `around=<id>`.
+   * Окно при этом обычно отрывается от конца; вернуться — `jumpToLatest`.
+   */
+  jumpTo(messageId: number): Promise<JumpResult>
   /** После восстановления связи: догрузить новое, пока `has_more_after`. */
   catchUp(): Promise<void>
   /**
@@ -334,6 +346,49 @@ export const useConversationStore = create<ConversationState & ConversationActio
         buffered = []
         noteError(e, () => get().jumpToLatest())
         set({ newerStatus: 'error' })
+      }
+    },
+
+    async jumpTo(messageId) {
+      const { chatId, status, items } = get()
+      if (chatId === null || status !== 'ready') return 'aborted'
+      if (items.some((m) => m.id === messageId)) return 'ok'
+      const signal = restart()
+      loadingWindow = true
+      // Подгрузки краёв старого окна отменены — их индикаторы сбрасываются здесь.
+      set({ olderStatus: 'idle', newerStatus: 'loading' })
+      try {
+        const page = await api.messages.list(
+          chatId,
+          { around: messageId, limit: PAGE_SIZE },
+          { signal },
+        )
+        if (signal.aborted) return 'aborted'
+        noteSuccess()
+        const found = page.items.some((m) => m.id === messageId)
+        if (found) {
+          set((s) => ({
+            items: page.items,
+            hasMoreBefore: page.has_more_before,
+            hasMoreAfter: page.has_more_after,
+            olderStatus: 'idle',
+            newerStatus: 'idle',
+            windowSeq: s.windowSeq + 1,
+          }))
+        } else {
+          set({ newerStatus: 'idle' })
+        }
+        // Окно не менялось (сообщения нет) — накопленное вливается в прежнее.
+        await settleWindow(chatId, signal, false)
+        return found ? 'ok' : 'missing'
+      } catch (e) {
+        if (isAborted(e) || signal.aborted) return 'aborted'
+        loadingWindow = false
+        buffered = []
+        set({ newerStatus: 'idle' })
+        if (isApiError(e, 'not_found')) return 'missing'
+        noteError(e, async () => {})
+        return 'error'
       }
     },
 

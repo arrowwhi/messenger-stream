@@ -1,0 +1,103 @@
+.picker {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.emojis {
+  display: flex;
+  gap: var(--space-0-5);
+}
+
+.picker[data-variant='sheet'] .emojis {
+  justify-content: space-between;
+  padding: 0 var(--space-2) var(--space-2);
+  border-bottom: 1px solid var(--border-default);
+}
+
+.emoji {
+  display: grid;
+  place-items: center;
+  width: var(--control-m);
+  height: var(--control-m);
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-full);
+  background-color: transparent;
+  background-image: linear-gradient(
+    var(--state-layer, transparent),
+    var(--state-layer, transparent)
+  );
+  font-size: 22px;
+  line-height: 1;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.picker[data-variant='sheet'] .emoji {
+  width: var(--control-l);
+  height: var(--control-l);
+  font-size: 28px;
+}
+
+.emoji:hover,
+.emoji:focus-visible {
+  --state-layer: var(--state-hover);
+}
+
+.emoji:active {
+  --state-layer: var(--state-pressed);
+}
+
+/* Моя реакция — как чип «моя»: заливка bg/selected и акцентная граница */
+.emoji[aria-pressed='true'] {
+  border-color: var(--accent-text);
+  background-color: var(--bg-selected);
+}
+
+.items {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+}
+
+/* Пункт как в Menu (DESIGN.md §2.4 «Поповер / меню») */
+.item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  width: 100%;
+  min-height: var(--control-m);
+  padding: 0 var(--space-3);
+  border: 0;
+  border-radius: calc(var(--radius-md) - 4px);
+  background-color: transparent;
+  background-image: linear-gradient(
+    var(--state-layer, transparent),
+    var(--state-layer, transparent)
+  );
+  color: var(--text-primary);
+  font: var(--text-body);
+  text-align: left;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.item svg {
+  flex: none;
+  color: var(--text-secondary);
+}
+
+.item:hover,
+.item:focus-visible {
+  --state-layer: var(--state-hover);
+}
+
+.item:active {
+  --state-layer: var(--state-pressed);
+}
+
+.picker[data-variant='sheet'] .item {
+  min-height: var(--control-l);
+  padding: 0 var(--space-4);
+}

@@ -34,6 +34,7 @@
 }
 
 .bubble {
+  min-width: 0;
   max-width: 100%;
   padding: var(--space-2) var(--space-3);
   border-radius: var(--radius-bubble);
@@ -43,6 +44,77 @@
 
 .row[data-own] .bubble {
   background: var(--bubble-own);
+}
+
+/* Пузырь и кнопки действий рядом с ним: у своего — слева, у чужого — справа */
+.bubbleLine {
+  position: relative;
+  max-width: 100%;
+}
+
+/* Действия по наведению (DESIGN.md B8): видны при наведении на строку, при фокусе
+   внутри неё и пока открыта панель реакций. Место под них не резервируется в ширине
+   пузыря — кнопки выходят за колонку и не сдвигают текст. */
+.actions {
+  position: absolute;
+  top: 50%;
+  left: calc(100% + var(--space-1));
+  display: flex;
+  gap: var(--space-0-5);
+  transform: translateY(-50%);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--duration-fast) ease;
+}
+
+.row[data-own] .actions {
+  right: calc(100% + var(--space-1));
+  left: auto;
+  flex-direction: row-reverse;
+}
+
+@media (hover: hover) {
+  .row:hover .actions,
+  .row:focus-within .actions,
+  .row[data-picker] .actions {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+/* Без наведения действия — по долгому нажатию: без системного меню и выделения */
+@media (hover: none) {
+  .bubble {
+    -webkit-touch-callout: none;
+    user-select: none;
+  }
+}
+
+.pickerPopover {
+  min-width: 0;
+}
+
+/* Подсветка исходного сообщения после перехода по цитате (~1.5 с) */
+.row[data-highlight] .bubble {
+  animation: highlight 1.5s var(--easing-standard);
+}
+
+@keyframes highlight {
+  0%,
+  40% {
+    box-shadow: 0 0 0 3px var(--border-focus);
+  }
+  100% {
+    box-shadow: 0 0 0 3px transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  /* Без анимации: рамка держится, пока стоит подсветка */
+  .row[data-highlight] .bubble {
+    animation: none;
+    box-shadow: 0 0 0 3px var(--border-focus);
+  }
 }
 
 /* Хвост — «острый» нижний угол у последнего в серии */
@@ -100,14 +172,41 @@
   color: var(--danger-text);
 }
 
-/* Цитата ответа: полоса слева, имя, одна строка */
+/* Цитата ответа: полоса слева, имя, одна строка; кнопка — переход к исходному */
 .quote {
   display: flex;
   flex-direction: column;
+  align-items: flex-start;
+  width: 100%;
   min-width: 0;
   margin: var(--space-1) 0 var(--space-1);
-  padding: var(--space-0-5) 0 var(--space-0-5) var(--space-2);
+  padding: var(--space-0-5) var(--space-1) var(--space-0-5) var(--space-2);
+  border: 0;
   border-left: 2px solid var(--accent-text);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  background-color: transparent;
+  background-image: linear-gradient(
+    var(--state-layer, transparent),
+    var(--state-layer, transparent)
+  );
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.quote:hover {
+  --state-layer: var(--state-hover);
+}
+
+.quote:active {
+  --state-layer: var(--state-pressed);
+}
+
+.quoteName,
+.quoteText {
+  max-width: 100%;
 }
 
 .row[data-own] .quote {
@@ -138,7 +237,7 @@
   color: var(--bubble-own-meta);
 }
 
-/* Чипы реакций (только показ; постановка — PR B) */
+/* Чипы реакций: нажатие показывает, кто поставил */
 .reactions {
   display: flex;
   flex-wrap: wrap;
@@ -153,16 +252,32 @@
   align-items: center;
   gap: var(--space-1);
   height: 24px;
+  margin: 0;
   padding: 0 var(--space-2);
   border: 1px solid var(--border-default);
   border-radius: var(--radius-chip);
-  background: var(--bg-surface);
+  background-color: var(--bg-surface);
+  background-image: linear-gradient(
+    var(--state-layer, transparent),
+    var(--state-layer, transparent)
+  );
+  color: var(--text-primary);
   font: var(--text-small);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.chip:hover {
+  --state-layer: var(--state-hover);
+}
+
+.chip:active {
+  --state-layer: var(--state-pressed);
 }
 
 .chip[data-mine] {
   border-color: var(--accent-text);
-  background: var(--bg-selected);
+  background-color: var(--bg-selected);
 }
 
 .chipCount {
@@ -198,5 +313,17 @@
 @media (pointer: coarse) {
   .retry {
     min-height: var(--touch-target);
+  }
+
+  /* Чип остаётся 28 px на вид, но область нажатия — не меньше 44 px по высоте */
+  .chip {
+    position: relative;
+    height: 28px;
+  }
+
+  .chip::after {
+    position: absolute;
+    inset: -8px 0;
+    content: '';
   }
 }
