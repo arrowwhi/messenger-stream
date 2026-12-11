@@ -10,6 +10,7 @@ import { ChatUnavailable } from './ChatUnavailable'
 import { ConnectionBanner } from './ConnectionBanner'
 import { ConversationHeader } from './ConversationHeader'
 import { MessageFeed, type MessageFeedHandle } from './MessageFeed'
+import { TypingIndicator } from './TypingIndicator'
 import styles from './Conversation.module.css'
 
 export interface ConversationProps {
@@ -50,7 +51,7 @@ export function Conversation({ chat, meId }: ConversationProps) {
 
   return (
     <section className={styles.pane} aria-label={chatTitle(chat)}>
-      <ConversationHeader chat={chat} />
+      <ConversationHeader chat={chat} meId={meId} />
       {/* Поле при этом доступно: отправленное ждёт «отправляется» и уходит после восстановления */}
       {showBanner && <ConnectionBanner />}
       <MessageFeed ref={feedRef} chat={chat} meId={meId} />
@@ -59,6 +60,7 @@ export function Conversation({ chat, meId }: ConversationProps) {
         chatId={chatId}
         meId={meId}
         onSent={() => feedRef.current?.ownMessageSent()}
+        top={<TypingIndicator chatId={chatId} meId={meId} />}
       />
     </section>
   )

@@ -5,6 +5,7 @@
 // восстановления связи. Удаление из группы (`chat.removed`) обрабатывает страница чата.
 
 import { getConversation } from '@/entities/message'
+import { receiveReactions } from '@/features/react-to-message'
 import { useRealtimeEvent, useRealtimeReady } from '@/shared/realtime'
 
 export function useConversationLive(meId: number): void {
@@ -14,7 +15,8 @@ export function useConversationLive(meId: number): void {
   })
 
   useRealtimeEvent('message.reaction', ({ chat_id, message_id, reactions }) => {
-    getConversation().setReactions(chat_id, message_id, reactions)
+    // Серверное значение заменяет показанное, в том числе оптимистичное.
+    receiveReactions(chat_id, message_id, reactions)
   })
 
   useRealtimeReady((_ready, { recovered }) => {

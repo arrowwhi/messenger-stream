@@ -1,8 +1,8 @@
 // Сообщения открытого чата: окно истории, его края, неотправленные сообщения.
 //
 // Окно — непрерывный кусок истории `items` по возрастанию id. Оно может быть оторвано
-// от конца (`hasMoreAfter`): так открывается чат с непрочитанными (`around`), так же
-// будет работать переход к цитате. Пока окно оторвано, новые сообщения в него не
+// от конца (`hasMoreAfter`): так открывается чат с непрочитанными (`around`) и так же
+// работает переход к цитате (`jumpTo`). Пока окно оторвано, новые сообщения в него не
 // вставляются — их покажет догрузка вниз или «вниз» (`jumpToLatest`).
 //
 // Пока окно грузится (открытие, «вниз»), пришедшие сообщения этого чата копятся и
@@ -15,10 +15,13 @@
 
 import { create } from 'zustand'
 import { api, historyEdges, isAborted, isApiError, mergeById, type S } from '@/api'
+import { withFreshReactions } from '../lib/reactions'
 import type { ConversationStatus, EdgeStatus, PendingMessage } from './types'
 
 /** Размер страницы истории. */
 export const PAGE_SIZE = 50
+/** Страница перечитывания реакций окна (максимум контракта). */
+const REFRESH_PAGE_SIZE = 100
 
 export interface OpenParams {
   /** `Chat.unread_count`: если > 0 — открыть окно вокруг указателя прочтения. */
@@ -26,6 +29,13 @@ export interface OpenParams {
   /** `Chat.my_last_read_message_id`. */
   myLastReadId: number
 }
+
+/**
+ * Итог перехода к сообщению: `ok` — оно в окне; `missing` — сервер его не вернул (окно
+ * не меняется); `error` — загрузка не удалась; `aborted` — переход отменён (открыт другой
+ * чат, «вниз», новый переход).
+ */
+export type JumpResult = 'ok' | 'missing' | 'error' | 'aborted'
 
 export interface ConversationState {
   chatId: number | null
@@ -45,6 +55,8 @@ export interface ConversationState {
   pending: Record<number, PendingMessage[]>
   /** Последний запрос не дошёл до сервера (`network`); сбрасывается первым удачным. */
   networkDown: boolean
+  /** Переход к цитате грузит окно `around` (окно пока прежнее). */
+  jumping: boolean
 }
 
 export interface ConversationActions {
@@ -56,7 +68,17 @@ export interface ConversationActions {
   loadNewer(): Promise<void>
   /** Заменить окно последними сообщениями (окно оторвано от конца). */
   jumpToLatest(): Promise<void>
-  /** После восстановления связи: догрузить новое, пока `has_more_after`. */
+  /**
+   * Перейти к сообщению (цитата): если его нет в окне — заменить окно на `around=<id>`.
+   * Окно при этом обычно отрывается от конца; вернуться — `jumpToLatest`. Окно
+   * заменяется, только если оригинал найден; при `missing` / `error` текущее окно и его
+   * загрузки не трогаются.
+   */
+  jumpTo(messageId: number): Promise<JumpResult>
+  /**
+   * После восстановления связи: догрузить новое, пока `has_more_after`, и перечитать
+   * реакции уже загруженных сообщений окна (PROTOCOL: они меняют старые сообщения).
+   */
   catchUp(): Promise<void>
   /**
    * Сообщение пришло (ответ REST или `message.new`). Окно этого чата у конца — вставляет
@@ -103,7 +125,15 @@ export const useConversationStore = create<ConversationState & ConversationActio
   let loadingWindow = false
   let buffered: S['Message'][] = []
 
+  /** Загрузка окна для перехода к цитате (`jumpTo`): своя отмена, окно не трогает. */
+  let jumpController = new AbortController()
+  /** Сообщения открытого чата, пришедшие, пока `jumpTo` грузит окно. */
+  let jumpSeen: S['Message'][] | null = null
+
   const restart = () => {
+    jumpController.abort()
+    jumpSeen = null
+    if (get().jumping) set({ jumping: false })
     controller.abort()
     controller = new AbortController()
     loadingWindow = false
@@ -179,6 +209,42 @@ export const useConversationStore = create<ConversationState & ConversationActio
     }
   }
 
+  /**
+   * Перечитать реакции сообщений окна: страницы `after` от первого id до последнего,
+   * у уже загруженных сообщений заменяются только `reactions` — состав окна, порядок,
+   * края и буфер не трогаются, поэтому и прокрутка не сдвигается. Отменяется вместе с
+   * окном (`restart`). Ошибка не критична — тишина: реакции обновит следующий `ready`
+   * или событие `message.reaction`.
+   */
+  const refreshReactions = async (chatId: number, signal: AbortSignal) => {
+    const items = get().items
+    const first = items[0]
+    const last = items.at(-1)
+    if (!first || !last) return
+    let cursor = first.id - 1
+    for (;;) {
+      let page: S['MessagePage']
+      try {
+        page = await api.messages.list(
+          chatId,
+          { after: cursor, limit: REFRESH_PAGE_SIZE },
+          { signal },
+        )
+      } catch {
+        return
+      }
+      if (signal.aborted || get().chatId !== chatId) return
+      const fresh = page.items.filter((m) => m.id <= last.id)
+      set((st) => {
+        const next = withFreshReactions(st.items, fresh)
+        return next === st.items ? st : { items: next as S['Message'][] }
+      })
+      const tail = page.items.at(-1)
+      if (!page.has_more_after || !tail || tail.id >= last.id) return
+      cursor = tail.id
+    }
+  }
+
   /** Последний запрос окна, не дошедший до сервера: повторяется, когда сеть вернулась. */
   let lastFailed: (() => Promise<void>) | null = null
 
@@ -210,6 +276,7 @@ export const useConversationStore = create<ConversationState & ConversationActio
     windowSeq: 0,
     pending: {},
     networkDown: false,
+    jumping: false,
 
     async open(chatId, params) {
       lastOpen = { chatId, params }
@@ -337,6 +404,61 @@ export const useConversationStore = create<ConversationState & ConversationActio
       }
     },
 
+    async jumpTo(messageId) {
+      const { chatId, status, items } = get()
+      if (chatId === null || status !== 'ready') return 'aborted'
+      if (items.some((m) => m.id === messageId)) return 'ok'
+      // Окно `around` грузится своим контроллером: пока не ясно, что оригинал найден,
+      // текущая работа окна (буфер, догрузка краёв) не трогается.
+      jumpController.abort()
+      const own = new AbortController()
+      jumpController = own
+      const windowSignal = controller.signal
+      const seen: S['Message'][] = []
+      jumpSeen = seen
+      set({ jumping: true })
+      const stop = () => {
+        if (jumpSeen === seen) jumpSeen = null
+        // Индикатор снимает только последний переход (прежний отменён новым).
+        if (jumpController === own) set({ jumping: false })
+      }
+      try {
+        const page = await api.messages.list(
+          chatId,
+          { around: messageId, limit: PAGE_SIZE },
+          { signal: own.signal },
+        )
+        stop()
+        if (own.signal.aborted || windowSignal.aborted || get().chatId !== chatId) {
+          return 'aborted'
+        }
+        noteSuccess()
+        if (!page.items.some((m) => m.id === messageId)) return 'missing'
+        // Оригинал найден — только теперь окно заменяется, прежняя работа отменяется.
+        const signal = restart()
+        const last = page.items.at(-1)
+        // Окно у конца: пришедшее во время загрузки, но позже страницы, — в окно.
+        const later = !page.has_more_after && last ? seen.filter((m) => m.id > last.id) : []
+        set((s) => ({
+          items: later.length ? mergeById(page.items, later) : page.items,
+          hasMoreBefore: page.has_more_before,
+          hasMoreAfter: page.has_more_after,
+          olderStatus: 'idle',
+          newerStatus: 'idle',
+          windowSeq: s.windowSeq + 1,
+        }))
+        await settleWindow(chatId, signal, false)
+        return 'ok'
+      } catch (e) {
+        stop()
+        if (isAborted(e) || own.signal.aborted || windowSignal.aborted) return 'aborted'
+        if (isApiError(e, 'not_found')) return 'missing'
+        // Сеть — флаг «нет связи», но повтор окна не подменяем: переход повторит пользователь.
+        if (isApiError(e, 'network')) set({ networkDown: true })
+        return 'error'
+      }
+    },
+
     async catchUp() {
       const { chatId, status } = get()
       if (chatId === null) return
@@ -344,20 +466,27 @@ export const useConversationStore = create<ConversationState & ConversationActio
         await get().retryOpen()
         return
       }
-      if (status !== 'ready' || get().hasMoreAfter || loadingWindow) return
+      if (status !== 'ready' || loadingWindow) return
+      const signal = controller.signal
+      // Реакции — по окну на момент восстановления; хвост, догруженный ниже, уже свежий.
+      const reactions = refreshReactions(chatId, signal)
+      if (get().hasMoreAfter) {
+        await reactions
+        return
+      }
       // Пока хвост догружается страницами, `hasMoreAfter` может быть true, и `receive`
       // не вставил бы пришедшее по WS — копим его и вливаем в конце, как при открытии.
-      const signal = controller.signal
       loadingWindow = true
       buffered = []
       await loadTail(chatId, signal)
-      if (signal.aborted) return
-      await settleWindow(chatId, signal, false)
+      if (!signal.aborted) await settleWindow(chatId, signal, false)
+      await reactions
     },
 
     receive(message, meId) {
       const { chatId, status, hasMoreAfter } = get()
       if (message.chat_id === chatId) {
+        jumpSeen?.push(message)
         if (loadingWindow) {
           buffered.push(message)
           markSent(message, meId)
