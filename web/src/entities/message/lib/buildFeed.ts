@@ -82,7 +82,7 @@ function fromPending(p: PendingMessage, meId: number): FeedMessage {
     clientId: p.clientId,
     authorId: meId,
     text: p.text,
-    replyTo: null,
+    replyTo: p.replyTo ?? null,
     reactions: [],
     createdAt: p.createdAt,
     own: true,

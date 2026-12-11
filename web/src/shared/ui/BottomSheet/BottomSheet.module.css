@@ -1,0 +1,48 @@
+:global(html):has(.sheet[open]) {
+  overflow: hidden;
+}
+
+/* На широком экране лист не растягивается на всю ширину */
+.sheet {
+  width: 100%;
+  max-width: var(--layout-modal-m);
+  max-height: calc(100dvh - 32px);
+  margin: auto auto 0;
+  padding: 0 var(--space-2) calc(var(--space-2) + env(safe-area-inset-bottom));
+  border: 0;
+  border-top: 1px solid var(--border-raised);
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  background: var(--bg-raised);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-l);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.sheet[open] {
+  animation: sheet-in var(--duration-slow) var(--easing-out);
+}
+
+.sheet::backdrop {
+  background: var(--bg-overlay);
+}
+
+.handle {
+  display: block;
+  width: 36px;
+  height: 4px;
+  margin: var(--space-2) auto;
+  border-radius: var(--radius-full);
+  background: var(--border-strong);
+}
+
+.title {
+  padding: var(--space-1) var(--space-2) var(--space-2);
+  font: var(--text-title-s);
+}
+
+@keyframes sheet-in {
+  from {
+    transform: translateY(100%);
+  }
+}

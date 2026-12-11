@@ -1,3 +1,5 @@
+import type { S } from '@/api'
+
 /**
  * Состояние неотправленного сообщения:
  * `queued` — ждёт очереди или связи, `sending` — запрос в пути, `failed` — не отправлено
@@ -13,6 +15,8 @@ export interface PendingMessage {
   chatId: number
   text: string
   replyToId?: number
+  /** Цитата для оптимистичного пузыря: показывается сразу, до ответа сервера. */
+  replyTo?: S['ReplyPreview']
   status: PendingStatus
   /** Время ввода (ISO) — для разделителя дня и серии. */
   createdAt: string
