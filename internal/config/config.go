@@ -227,7 +227,8 @@ func (c *Config) validateICE(p *parser) {
 	}
 	for _, u := range c.ICE.TURNURLs {
 		if !validICEURL(u, "turn", "turns") {
-			p.add(fmt.Sprintf("TURN_URLS: %q must be turn:host[:port][?transport=udp|tcp] or turns:…", u))
+			p.add(fmt.Sprintf("TURN_URLS: %q must be turn:host[:port][?transport=udp|tcp] "+
+				"or turns:host[:port][?transport=tcp]", u))
 		}
 	}
 
@@ -246,8 +247,22 @@ func (c *Config) validateICE(p *parser) {
 	}
 }
 
+// validICETransport проверяет «?transport=…» адреса: у stun:/stuns: его нет
+// (RFC 7064), у turn: — udp или tcp, у turns: — только tcp (TURN поверх DTLS
+// браузеры не поддерживают).
+func validICETransport(scheme, query string) bool {
+	switch scheme {
+	case "turn":
+		return query == "transport=udp" || query == "transport=tcp"
+	case "turns":
+		return query == "transport=tcp"
+	}
+	return false
+}
+
 // validICEURL проверяет адрес STUN/TURN (RFC 7064, RFC 7065):
-// «схема:хост[:порт]», у TURN — ещё необязательный «?transport=udp|tcp».
+// «схема:хост[:порт]», у TURN — ещё необязательный «?transport=…»
+// (validICETransport).
 // Хост — имя или IP (IPv6 в квадратных скобках), без пути и учётных данных.
 func validICEURL(raw, plain, secure string) bool {
 	scheme, rest, ok := strings.Cut(raw, ":")
@@ -255,7 +270,7 @@ func validICEURL(raw, plain, secure string) bool {
 		return false
 	}
 	hostport, query, hasQuery := strings.Cut(rest, "?")
-	if hasQuery && (plain == "stun" || (query != "transport=udp" && query != "transport=tcp")) {
+	if hasQuery && !validICETransport(scheme, query) {
 		return false
 	}
 	if hostport == "" || strings.ContainsAny(hostport, "/@ \t") {

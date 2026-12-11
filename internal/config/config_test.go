@@ -275,12 +275,13 @@ func TestLoad_ICEProblems(t *testing.T) {
 		{"secret without urls", map[string]string{"TURN_SECRET": testTURNSecret}, []string{"TURN_URLS is empty"}},
 		{"bad schemes", map[string]string{
 			"STUN_URLS":   "turn:turn.example.com,stun:",
-			"TURN_URLS":   "stun:turn.example.com,https://turn.example.com,turn:,turn:host:0,turn:host?transport=sctp,turn:user@host",
+			"TURN_URLS":   "stun:turn.example.com,https://turn.example.com,turn:,turn:host:0,turn:host?transport=sctp,turn:user@host,turns:host:5349?transport=udp",
 			"TURN_SECRET": testTURNSecret,
 		}, []string{
 			`STUN_URLS: "turn:turn.example.com"`, `STUN_URLS: "stun:"`,
 			`TURN_URLS: "stun:turn.example.com"`, `TURN_URLS: "https://turn.example.com"`, `TURN_URLS: "turn:"`,
 			`TURN_URLS: "turn:host:0"`, `TURN_URLS: "turn:host?transport=sctp"`, `TURN_URLS: "turn:user@host"`,
+			`TURN_URLS: "turns:host:5349?transport=udp"`,
 		}},
 		{"stun query", map[string]string{"STUN_URLS": "stun:host?transport=udp"}, []string{"STUN_URLS"}},
 		{"bad ipv6", map[string]string{"STUN_URLS": "stun:2001:db8::1,stun:[2001:db8::1"}, []string{
