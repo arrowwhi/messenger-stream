@@ -1,0 +1,26 @@
+.body {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--space-4);
+}
+
+.text {
+  color: var(--text-secondary);
+  font: var(--text-body);
+}
+
+.revoke {
+  align-self: flex-start;
+}
+
+.create {
+  align-self: flex-start;
+}
+
+@media (max-width: 767px) {
+  .create {
+    align-self: stretch;
+    height: var(--control-l);
+  }
+}

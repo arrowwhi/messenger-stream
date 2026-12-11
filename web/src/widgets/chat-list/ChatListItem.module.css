@@ -1,0 +1,136 @@
+.item {
+  display: block;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  height: 72px;
+  padding: var(--space-3) var(--layout-page-padding);
+  background-color: transparent;
+  background-image: linear-gradient(
+    var(--state-layer, transparent),
+    var(--state-layer, transparent)
+  );
+  color: var(--text-primary);
+  text-decoration: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+@media (hover: hover) {
+  .row:hover {
+    --state-layer: var(--state-hover);
+  }
+}
+
+.row:active {
+  --state-layer: var(--state-pressed);
+}
+
+/* Кольцо фокуса внутри строки: снаружи его обрезал бы контейнер прокрутки */
+.row:focus-visible {
+  outline-offset: -2px;
+}
+
+.row[aria-current='page'] {
+  background-color: var(--bg-selected);
+}
+
+.text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--space-0-5);
+  min-width: 0;
+}
+
+.top,
+.bottom {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.bottom {
+  gap: var(--space-2);
+}
+
+.name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font: var(--text-body-accent);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.status {
+  display: inline-flex;
+  flex: none;
+  color: var(--text-tertiary);
+}
+
+.status[data-status='read'] {
+  color: var(--accent-text);
+}
+
+.time {
+  flex: none;
+  color: var(--text-tertiary);
+  font: var(--text-caption);
+  font-variant-numeric: tabular-nums;
+}
+
+.preview {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  color: var(--text-secondary);
+  font: var(--text-small);
+}
+
+.preview svg {
+  flex: none;
+}
+
+.previewText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.preview[data-kind='typing'] {
+  color: var(--accent-text);
+}
+
+.preview[data-kind='call'] {
+  color: var(--success-text);
+}
+
+.preview[data-kind='missed'] {
+  color: var(--danger-text);
+}
+
+.preview[data-kind='empty'] {
+  color: var(--text-tertiary);
+}
+
+/* Выбранный чат: вторичные тексты темнее, чтобы хватало контраста на bg/selected */
+.row[aria-current='page'] .time,
+.row[aria-current='page'] .status:not([data-status='read']),
+.row[aria-current='page'] .preview[data-kind='text'],
+.row[aria-current='page'] .preview[data-kind='system'],
+.row[aria-current='page'] .preview[data-kind='empty'] {
+  color: var(--text-secondary);
+}
+
+@media (max-width: 359px) {
+  .row {
+    gap: var(--space-2);
+  }
+}

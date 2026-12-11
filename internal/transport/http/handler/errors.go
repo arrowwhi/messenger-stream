@@ -12,6 +12,7 @@ import (
 	"github.com/arrowwhi/messenger-stream/internal/pkg/logger"
 	"github.com/arrowwhi/messenger-stream/internal/transport/http/converter"
 	"github.com/arrowwhi/messenger-stream/internal/transport/http/dto"
+	"github.com/arrowwhi/messenger-stream/internal/transport/http/middleware"
 )
 
 // Ошибки обработчиков strict-сервера. Обработчик возвращает успешный ответ
@@ -71,10 +72,17 @@ func ParamErrorHandler(w http.ResponseWriter, r *http.Request, _ error) {
 	WriteError(w, r, http.StatusBadRequest, dto.ErrorCodeBadRequest, converter.MsgBadRequest)
 }
 
-// ResponseErrorHandler переводит ошибку обработчика в ответ контракта.
+// ResponseErrorHandler переводит ошибку обработчика в ответ контракта;
+// *middleware.RateLimitedError — 429 с Retry-After.
 func ResponseErrorHandler(w http.ResponseWriter, r *http.Request, err error) {
-	var bad *badRequestError
+	var (
+		bad     *badRequestError
+		limited *middleware.RateLimitedError
+	)
 	switch {
+	case errors.As(err, &limited):
+		middleware.WriteRateLimited(w, r, limited.RetryAfter)
+		return
 	case errors.As(err, &bad):
 		WriteError(w, r, http.StatusBadRequest, dto.ErrorCodeBadRequest, bad.message)
 		return

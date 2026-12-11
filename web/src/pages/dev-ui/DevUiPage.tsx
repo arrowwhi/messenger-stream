@@ -27,6 +27,7 @@ export function DevUiPage() {
         <TextLink href="#base">База</TextLink>
         <TextLink href="#shell">Каркас и обратная связь</TextLink>
         <TextLink to="/__ui/shell">Демонстрация каркаса</TextLink>
+        <TextLink to="/__ui/call">Экраны звонка</TextLink>
       </nav>
       <main className={styles.content}>
         <FoundationSection />

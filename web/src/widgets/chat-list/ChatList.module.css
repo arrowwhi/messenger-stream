@@ -1,0 +1,145 @@
+.root {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.header {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  height: var(--layout-header-height);
+  padding: 0 var(--space-2) 0 var(--layout-page-padding);
+  border-bottom: 1px solid var(--border-default);
+  background: var(--bg-surface);
+}
+
+.logo {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+}
+
+/* Аватар 32 в области нажатия 44×44 */
+.profile {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: var(--radius-full);
+  -webkit-tap-highlight-color: transparent;
+}
+
+.profile:hover > * {
+  filter: brightness(0.94);
+}
+
+/* Баннер состояния (DESIGN.md §2.2): под шапкой списка, и на десктопе, и на мобильном */
+.banner {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 38px;
+  padding: var(--space-2) var(--layout-page-padding);
+  font: var(--text-small);
+}
+
+.banner svg {
+  flex: none;
+}
+
+.banner[data-variant='warning'] {
+  background: var(--warning-bg);
+  color: var(--warning-on-bg);
+}
+
+.banner[data-variant='danger'] {
+  background: var(--danger-bg);
+  color: var(--danger-on-bg);
+}
+
+.bannerText {
+  flex: 1;
+  min-width: 0;
+}
+
+.bannerAction {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: 32px;
+  padding: 0 var(--space-1);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  font: var(--text-small-accent);
+  cursor: pointer;
+}
+
+.bannerAction:hover {
+  background: var(--state-hover);
+}
+
+.scroller {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.skeletons {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.state {
+  flex: 1;
+}
+
+.emptyActions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-2);
+}
+
+.sentinel {
+  flex: none;
+  height: 1px;
+}
+
+.more {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  min-height: 56px;
+  padding: var(--space-2) var(--layout-page-padding);
+  color: var(--text-secondary);
+}
+
+.moreText {
+  font: var(--text-small);
+  white-space: nowrap;
+}
+
+.more > button {
+  flex: none;
+}

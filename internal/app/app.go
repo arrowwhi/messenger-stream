@@ -2,10 +2,11 @@
 //
 // Порядок: конфиг → логгер → пул PostgreSQL → миграции → проверки здоровья →
 // репозитории и usecase (auth) с фоновой чисткой сессий → хаб WebSocket →
-// usecase chat (события публикует хаб) → HTTP-сервер и маршруты.
+// usecase chat (события публикует хаб) → лимиты частоты → HTTP-сервер и маршруты.
 // Остановка: сервер инфраструктуры ловит SIGINT/SIGTERM, дожидается текущих
-// запросов, затем хуком закрывает WebSocket-соединения (всё в пределах
-// SHUTDOWN_TIMEOUT); после этого останавливается чистка сессий и закрывается пул.
+// запросов, затем хуками закрывает WebSocket-соединения и останавливает уборку
+// лимитов (всё в пределах SHUTDOWN_TIMEOUT); после этого останавливается
+// чистка сессий и закрывается пул.
 // Новые зависимости (репозитории, usecase) добавляются сюда же
 // явным кодом — без DI-контейнеров.
 package app
@@ -122,9 +123,18 @@ func Run(ctx context.Context, envFile string) error {
 		return err
 	}
 
+	// --- лимиты частоты ---
+	limits, err := newRateLimits(ctx, cfg.RateLimit)
+	if err != nil {
+		return err
+	}
+	// Обычно уборку останавливает хук сервера; defer — если старт прервётся
+	// раньше. Повторный Close безопасен.
+	defer func() { _ = limits.Close(context.WithoutCancel(ctx)) }()
+
 	// --- http ---
 	srv, err := transporthttp.NewServer(cfg.HTTP, transporthttp.DefaultTimeouts(cfg.App.ShutdownTimeout), checks,
-		hub.Shutdown)
+		hub.Shutdown, limits.Close)
 	if err != nil {
 		return err
 	}
@@ -151,6 +161,7 @@ func Run(ctx context.Context, envFile string) error {
 			PublicOrigin:  cfg.HTTP.PublicOrigin,
 			SecureCookies: cookies.Secure,
 			WSSessions:    hub,
+			RateLimits:    limits,
 		},
 	})
 
@@ -224,6 +235,28 @@ func newICEService(ctx context.Context, c config.ICE) (*ice.Service, error) {
 		logger.Warn(ctx).Msg("turn is not configured: calls work only with direct connectivity")
 	}
 	return svc, nil
+}
+
+// newRateLimits создаёт лимиты частоты HTTP API. RATE_LIMIT_ENABLED=false —
+// nil: все лимиты пропускают запросы, а nil.Close ничего не делает.
+func newRateLimits(ctx context.Context, c config.RateLimit) (*middleware.RateLimits, error) {
+	if !c.Enabled {
+		logger.Warn(ctx).Msg("rate limits are disabled")
+		return nil, nil
+	}
+	limits, err := middleware.NewRateLimits(middleware.RateLimitConfig{
+		TrustedProxyHops: c.TrustedProxyHops,
+		MaxKeys:          c.MaxKeys,
+		MaxUserKeys:      config.MaxUserKeys,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("build rate limits: %w", err)
+	}
+	if c.TrustedProxyHops == 0 {
+		logger.Warn(ctx).Msg("TRUSTED_PROXY_HOPS=0: rate limits key clients by RemoteAddr, " +
+			"which clients can spoof via headers; use only without a proxy")
+	}
+	return limits, nil
 }
 
 // sessionCleaner — то, что умеет удалять просроченные сессии (auth.Service).
