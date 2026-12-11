@@ -265,6 +265,10 @@ export const db = {
         ? chat.memberIds.filter((id) => id !== chat.ownerId)
         : []
 
+    // Время растёт вместе с id: не раньше последнего сообщения, даже если оно «в будущем».
+    const lastAt = Date.parse(state.messages.at(-1)?.created_at ?? '')
+    const createdAt = Number.isNaN(lastAt) ? Date.now() : Math.max(Date.now(), lastAt + 1000)
+
     const message: S['Message'] = {
       id: state.nextMessageId++,
       chat_id: chatId,
@@ -275,7 +279,7 @@ export const db = {
       system: null,
       reactions: [],
       client_id: opts.clientId ?? null,
-      created_at: new Date().toISOString(),
+      created_at: new Date(createdAt).toISOString(),
     }
     state.messages.push(message)
     if (opts.clientId !== undefined) state.clientIds.set(`${authorId}:${opts.clientId}`, message.id)

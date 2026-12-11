@@ -39,7 +39,7 @@ export interface Seed {
 /** Один тестовый пароль на всех пользователей seed. */
 export const SEED_PASSWORD = 'mock-stream-2026'
 
-/** Под кем подставной сервер входит по умолчанию (Анна). */
+/** Пользователь, под которым удобно входить в сценариях (Анна); сессия изначально пуста. */
 export const DEFAULT_USER_ID = 1
 
 /** Группа с длинной историей (200+ сообщений). */
@@ -180,11 +180,12 @@ chatDrafts.push({
   lastRead: {},
 })
 
-// --- Группа «Поход на выходных»: системные события, ответ, реакции, непрочитанные. ---
+// --- Группа «Поход вдоль реки» (создана как «Поход на выходных», потом переименована):
+// системные события, ответ, реакции, непрочитанные. ---
 chatDrafts.push({
   id: 20,
   type: 'group',
-  title: 'Поход на выходных',
+  title: 'Поход вдоль реки',
   ownerId: ANNA,
   createdMinute: 2 * DAY + 600,
   memberIds: [ANNA, OLEG, MARIA, DMITRY, KATYA],
@@ -207,7 +208,7 @@ say(20, KATYA, 2 * DAY + 612, 'Отличная идея!', {
     ['😂', [DMITRY]],
   ],
 })
-event(20, ANNA, 2 * DAY + 615, { event: 'group_renamed', title: 'Поход на выходных' })
+event(20, ANNA, 2 * DAY + 615, { event: 'group_renamed', title: 'Поход вдоль реки' })
 say(20, OLEG, 5 * DAY + 300, 'Кто берёт палатку?')
 say(20, MARIA, 5 * DAY + 310, 'Я возьму', { reactions: [['👍', [OLEG, ANNA, KATYA]]] })
 event(20, DMITRY, 6 * DAY + 1200, { event: 'call_ended', duration_sec: 1830 }, 'g20-call')
@@ -412,7 +413,8 @@ export const seed: Seed = { users, ...build(), invites }
 
 /**
  * Дополнительные реплики «Книжного клуба» для сценария `long-history`: `count` сообщений
- * после `afterMessageId`, по часу между ними после `afterTime`. Чистая функция.
+ * после `afterMessageId`, по 30 секунд между ними после `afterTime`: время растёт вместе с id,
+ * а 1000 реплик укладываются в ~8 часов после последнего сообщения seed. Чистая функция.
  */
 export function extraLongHistory(
   count: number,
@@ -438,7 +440,7 @@ export function extraLongHistory(
         user_ids: userIds,
       })),
       client_id: seedClientId(id),
-      created_at: new Date(start + (i + 1) * 3_600_000).toISOString().replace('.000Z', 'Z'),
+      created_at: new Date(start + (i + 1) * 30_000).toISOString().replace('.000Z', 'Z'),
     }
   })
 }
