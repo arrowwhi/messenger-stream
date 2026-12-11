@@ -165,6 +165,32 @@ WebSocket в подставном режиме тоже подставной (`s
 обрыв, 4401, 4429, входящий вызов, гость), в консоли — `window.__ws`. Подробно — в
 `src/ws/README.md`.
 
+Экраны чатов получают эти кадры через фасад `shared/realtime` (источник —
+`wsRealtimeSource`, подключается в `app/session/sessionEffects.ts`). Ручные проверки:
+
+```js
+__ws.scenarios.peerTyping() // «печатает…» в открытом (или верхнем) чате
+__ws.scenarios.peerMessage() // новое сообщение: чат поднимается, счётчик +1
+__ws.scenarios.drop() // обрыв 1006: баннер «Нет соединения», затем ready {recovered: true}
+// «Идёт звонок» (сценария в панели нет) — кадр call.summary напрямую:
+const { sendToUser } = await import('/src/mocks/ws/server.ts')
+sendToUser(__stream.db.currentUserId(), {
+  type: 'call.summary',
+  payload: {
+    chat_id: 10,
+    call: {
+      call_id: crypto.randomUUID(),
+      chat_id: 10,
+      kind: 'direct',
+      count: 2,
+      capacity: 5,
+      participants: [],
+      started_at: new Date().toISOString(),
+    },
+  },
+})
+```
+
 **Запросов не видно во вкладке Network**: подставной сервер работает в той же странице,
 подменяя транспорт клиента (`setTransport`). Смотрите консоль — одна строка на запрос:
 `[mock] POST /api/chats/10/messages → 201 (152 ms)` (без тел, паролей и текстов).
