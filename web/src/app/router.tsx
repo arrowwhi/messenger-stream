@@ -4,6 +4,7 @@ import { AppShell, type ShellRouteHandle } from './layouts/AppShell'
 import { GuestLayout } from './layouts/GuestLayout'
 import { RootLayout } from './layouts/RootLayout'
 import { RouteError } from './RouteError'
+import { RouteFallback } from './RouteFallback'
 import { LoginPage } from '@/pages/auth/LoginPage'
 import { RegisterPage } from '@/pages/auth/RegisterPage'
 import { ChatInfoStub } from '@/pages/chats/ChatInfoStub'
@@ -40,6 +41,7 @@ export const router = createBrowserRouter([
   {
     element: <RootLayout />,
     errorElement: <RouteError />,
+    hydrateFallbackElement: <RouteFallback />,
     children: [
       {
         element: <AuthLayout />,
