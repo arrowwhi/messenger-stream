@@ -129,17 +129,17 @@ Access-лог пишет метод, путь, статус, длительно�
 
 ## 5. Модель данных (проект, уточняется по этапам)
 
-Все `id` — `bigint generated always as identity`. Время — `timestamptz`.
+Все `id` — `bigint generated always as identity`. Время — `timestamptz`. Точная схема с ограничениями — [`migrations/00002_schema.sql`](../migrations/00002_schema.sql), контракт API — [`api/`](../api/README.md).
 
 | Таблица | Поля | Заметки |
 |---|---|---|
-| `users` | `id`, `login` (уникальный, без учёта регистра), `name`, `email` (необязательный), `password_hash`, `created_at` | email — задел на будущее |
-| `sessions` | `id`, `user_id`, `token_hash` (уникальный), `expires_at`, `created_at` | просроченные чистятся фоном |
-| `invites` | `id`, `code` (уникальный), `created_by`, `used_by`, `used_at`, `created_at` | одноразовый |
-| `chats` | `id`, `type` (`direct` \| `group`), `title`, `created_by`, `direct_key` (уникальный, только у личных) | `direct_key` — упорядоченная пара `min(user)-max(user)`, чтобы личный чат пары был один |
+| `users` | `id`, `login` (уникальный, хранится в нижнем регистре), `name`, `email` (необязательный), `password_hash`, `created_at` | email — задел на будущее |
+| `sessions` | `id`, `user_id`, `token_hash` (уникальный), `created_at`, `last_seen_at`, `expires_at` | просроченные чистятся фоном |
+| `invites` | `id`, `code` (уникальный), `created_by`, `used_by`, `used_at`, `revoked_at`, `created_at` | одноразовый, можно отозвать |
+| `chats` | `id`, `type` (`direct` \| `group`), `title`, `owner_id`, `direct_user_lo`, `direct_user_hi`, `last_message_id`, `created_at` | упорядоченная пара `direct_user_lo < direct_user_hi` уникальна — личный чат пары один |
 | `chat_members` | `chat_id`, `user_id`, `last_read_message_id`, `joined_at` | PK `(chat_id, user_id)` |
-| `messages` | `id`, `chat_id`, `author_id`, `type` (`text` \| `system`), `text`, `reply_to_id`, `created_at` | индекс `(chat_id, id)`; растущий `id` — курсор подгрузки истории и граница «прочитано» |
-| `reactions` | `message_id`, `user_id`, `emoji`, `created_at` | PK `(message_id, user_id, emoji)` |
+| `messages` | `id`, `chat_id`, `author_id`, `kind` (`text` \| `system`), `text`, `reply_to_id`, `system_event`, `system_payload`, `client_id`, `created_at` | индекс `(chat_id, id)`; растущий `id` — курсор подгрузки истории и граница «прочитано»; `(author_id, client_id)` уникален — идемпотентная отправка |
+| `reactions` | `message_id`, `user_id`, `emoji`, `created_at` | PK `(message_id, user_id)` — одна реакция пользователя на сообщение |
 
 - **Непрочитанные** — сообщения чата с `id > last_read_message_id` участника.
 - **«Прочитано»** у своего сообщения: в личном чате — когда собеседник прочёл, в группе — когда прочёл хотя бы один участник (`max(last_read_message_id)` других участников ≥ `id` сообщения).
@@ -147,6 +147,8 @@ Access-лог пишет метод, путь, статус, длительно�
 - **В базе не хранятся** звонки, гостевые ссылки и чат звонка — только в памяти процесса. Следствие: рестарт сервиса обрывает сигналинг; уже установленные P2P-соединения какое-то время живут, клиенты переподключаются к `/ws` и заново входят в комнату. Запись «пропущенный звонок» (этап 6) — обычное системное сообщение в `messages`.
 
 ## 6. Протокол WebSocket (проект, этап 2)
+
+Полный и обязательный список кадров — [`api/ws/protocol.yaml`](../api/ws/protocol.yaml) и [`api/asyncapi.yaml`](../api/asyncapi.yaml), правила — [`api/PROTOCOL.md`](../api/PROTOCOL.md); таблицы ниже — обзор. Гости подключаются к отдельному адресу `/ws/guest`.
 
 Один адрес `/ws`, одно соединение на вкладку. Сообщения — JSON-конверт:
 
@@ -229,12 +231,21 @@ Access-лог пишет метод, путь, статус, длительно�
 - фронтенд — страница-заглушка «Stream» с переключателем темы и индикатором связи с сервером;
 - Dockerfile, docker-compose, CI.
 
-Заглушки (`doc.go` с описанием ответственности и этапа): `domain/{user,chat,call}`, `usecase/{auth,chat,call,guest}`, `repository/memory`, `transport/http/{dto,converter,middleware}`, `transport/ws`; `repository/postgres/errors.go` — заготовка маппинга ошибок.
+Заглушки (`doc.go` с описанием ответственности и этапа): `usecase/{auth,chat,call,guest}`, `repository/memory`, `transport/http/middleware`, `transport/ws`; `repository/postgres/errors.go` — заготовка маппинга ошибок.
+
+Контракты (без обработчиков и бизнес-логики), подробно — [`api/README.md`](../api/README.md):
+
+- спецификации REST (OpenAPI 3.1) и WebSocket (AsyncAPI 3.0 + JSON Schema) в `api/`;
+- `migrations/00002_schema.sql` — схема всех таблиц раздела 5;
+- доменные модели и правила проверки в `domain/{user,chat,call}`;
+- сгенерированные интерфейс сервера chi и DTO REST в `transport/http/dto` (в роутер не подключены), мапперы `transport/http/converter`, DTO и мапперы WebSocket в `transport/ws/{dto,converter}`;
+- сгенерированные типы TypeScript в `web/src/api/generated`; `make gen` / `make gen-check`, `make api-lint`.
 
 Тесты:
 
 - **unit** (`make test`, без Docker и сети): конфигурация (значения по умолчанию, обязательные переменные, все ошибки сразу, `.env`), `/healthz` и `/ready`, отдача фронтенда (index, ассеты, кэширование, откат на `index.html`, `/api/*` → 404 JSON, служебные пути не перехватываются, фронтенд не собран), отсутствие тел в access-логе, подкоманда `healthcheck`;
-- **integration** (`make test-integration`, тег `integration`, testcontainers с PostgreSQL 17): миграции применяются на чистой базе, повторный запуск ничего не меняет.
+- **integration** (`make test-integration`, тег `integration`, testcontainers с PostgreSQL 17): миграции применяются на чистой базе, повторный запуск ничего не меняет; цикл up → down до 00001 → up; ограничения схемы;
+- **контрактные** (в `make test`): выход мапперов REST и WebSocket и примеры `asyncapi.yaml` проверяются по JSON Schema из `api/`.
 
 Известные мелочи:
 
