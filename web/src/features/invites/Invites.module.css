@@ -1,0 +1,127 @@
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.create {
+  align-self: flex-start;
+}
+
+.create[data-full-width] {
+  align-self: stretch;
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: 56px;
+  padding: var(--space-2) 0;
+  border-bottom: 1px solid var(--border-default);
+}
+
+.row:last-child {
+  border-bottom: 0;
+}
+
+.info {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.link {
+  overflow: hidden;
+  color: var(--text-primary);
+  font: var(--text-body);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: all;
+}
+
+.link[data-used] {
+  color: var(--text-secondary);
+}
+
+.status {
+  color: var(--text-tertiary);
+  font: var(--text-small);
+}
+
+.status[data-status='active'] {
+  color: var(--success-text);
+}
+
+.actions {
+  display: flex;
+  flex: none;
+  gap: var(--space-1);
+}
+
+.skeletonRow {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: var(--space-2);
+  min-height: 56px;
+}
+
+.empty {
+  color: var(--text-secondary);
+  font: var(--text-small);
+}
+
+.error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  color: var(--danger-text);
+  font: var(--text-small);
+}
+
+.more {
+  align-self: center;
+}
+
+.dialogBody {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.manual {
+  color: var(--text-secondary);
+  font: var(--text-small);
+}
+
+.note {
+  color: var(--text-secondary);
+  font: var(--text-small);
+}
+
+/* На узком экране кнопки строки уходят под ссылку */
+@media (max-width: 479px) {
+  .row {
+    flex-wrap: wrap;
+  }
+
+  .actions {
+    width: 100%;
+  }
+
+  .actions > * {
+    flex: 1 1 0;
+  }
+}
