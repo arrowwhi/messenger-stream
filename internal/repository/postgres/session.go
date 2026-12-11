@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/arrowwhi/messenger-stream/internal/domain/user"
 )
 
@@ -77,4 +79,20 @@ func (r *SessionRepo) DeleteExpired(ctx context.Context, now time.Time) (int64, 
 		return 0, fmt.Errorf("delete expired sessions: %w", mapUserError(err))
 	}
 	return tag.RowsAffected(), nil
+}
+
+func (r *SessionRepo) ActiveIDs(ctx context.Context, ids []int64, now time.Time) ([]int64, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	rows, err := r.pool.Query(ctx,
+		`SELECT id FROM sessions WHERE id = ANY($1) AND expires_at > $2`, ids, now)
+	if err != nil {
+		return nil, fmt.Errorf("active sessions: %w", mapUserError(err))
+	}
+	active, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return nil, fmt.Errorf("active sessions: %w", mapUserError(err))
+	}
+	return active, nil
 }

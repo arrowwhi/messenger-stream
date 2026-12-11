@@ -170,6 +170,21 @@ func (m *MockSessionRepository) EXPECT() *MockSessionRepositoryMockRecorder {
 	return m.recorder
 }
 
+// ActiveIDs mocks base method.
+func (m *MockSessionRepository) ActiveIDs(ctx context.Context, ids []int64, now time.Time) ([]int64, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ActiveIDs", ctx, ids, now)
+	ret0, _ := ret[0].([]int64)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ActiveIDs indicates an expected call of ActiveIDs.
+func (mr *MockSessionRepositoryMockRecorder) ActiveIDs(ctx, ids, now any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ActiveIDs", reflect.TypeOf((*MockSessionRepository)(nil).ActiveIDs), ctx, ids, now)
+}
+
 // ByTokenHash mocks base method.
 func (m *MockSessionRepository) ByTokenHash(ctx context.Context, hash []byte) (user.Session, error) {
 	m.ctrl.T.Helper()

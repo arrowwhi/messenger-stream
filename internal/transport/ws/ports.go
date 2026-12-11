@@ -50,6 +50,12 @@ type MemberStore interface {
 	IDs(ctx context.Context, chatID int64) ([]int64, error)
 }
 
+// SessionChecker сверяет сессии живых соединений (usecase auth.Service):
+// возвращает те из ids, сессии которых есть и не истекли, порядок не задан.
+type SessionChecker interface {
+	ActiveSessions(ctx context.Context, ids []int64) ([]int64, error)
+}
+
 // noGuests — заглушка до этапа гостей: любой токен недействителен.
 type noGuests struct{}
 

@@ -109,13 +109,17 @@ func Run(ctx context.Context, envFile string) error {
 	// делает хук остановки hub.Shutdown.
 	cookies := middleware.Cookies{Secure: cfg.HTTP.SecureCookies()}
 	hub, err := ws.NewHub(ws.Deps{
-		Auth:    authSvc,
-		Members: postgres.NewChatMemberRepo(pool),
-		Cookies: cookies,
+		Auth:     authSvc,
+		Members:  postgres.NewChatMemberRepo(pool),
+		Sessions: authSvc,
+		Cookies:  cookies,
 	}, ws.HubConfig{})
 	if err != nil {
 		return err
 	}
+	// Перепроверка сессий живых соединений (сброс пароля другим процессом,
+	// истечение, чистка) — в той же фоновой группе, что и чистка сессий.
+	background.Go(func() { hub.RunSessionCheck(bgCtx) })
 
 	// --- переписка: события публикует хаб ---
 	chatSvc, err := newChatService(pool, hub)

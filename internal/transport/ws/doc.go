@@ -14,9 +14,12 @@
 //   - command.go — конверт команд, маршрутизация по типу, ack/error,
 //     DecodePayload, встроенный ping;
 //   - typing.go — команда typing → chat.typing участникам чата;
+//   - sessions.go — RunSessionCheck: раз в несколько минут сверяет сессии
+//     живых соединений с хранилищем (порт SessionChecker) и закрывает кодом
+//     4401 соединения исчезнувших (сброс пароля другим процессом, истечение);
 //   - limiter.go — token bucket частоты кадров и счётчик отказов;
 //   - ports.go — порты хаба (Authenticator, GuestAuthenticator, ReadyProvider,
-//     MemberStore) и заглушки гостей и ready до этапов звонков;
+//     MemberStore, SessionChecker) и заглушки гостей и ready до этапов звонков;
 //   - подпакеты dto и converter — кадры протокола и мапперы.
 //
 // Изменения (сообщение, реакция, «прочитано») клиент делает через REST, по

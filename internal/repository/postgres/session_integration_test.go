@@ -5,6 +5,7 @@ package postgres_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -42,6 +43,24 @@ func TestSessionRepo(t *testing.T) {
 		got, _ := db.sessions.ByTokenHash(ctx, s1.TokenHash)
 		if !got.LastSeenAt.Equal(later) || !got.ExpiresAt.Equal(later.Add(user.SessionTTL)) {
 			t.Errorf("after Touch = %+v", got)
+		}
+	})
+
+	t.Run("active ids", func(t *testing.T) {
+		const missing = int64(1 << 40)
+		got, err := db.sessions.ActiveIDs(ctx, []int64{s1.ID, s2.ID, expired.ID, olegLive.ID, missing}, now)
+		slices.Sort(got)
+		want := []int64{s1.ID, s2.ID, olegLive.ID}
+		slices.Sort(want)
+		if err != nil || !slices.Equal(got, want) {
+			t.Errorf("ActiveIDs = %v, %v; want %v (no expired, no missing)", got, err, want)
+		}
+		// Граница: expires_at == now — уже истекла (как у DeleteExpired).
+		if got, err := db.sessions.ActiveIDs(ctx, []int64{olegLive.ID}, olegLive.ExpiresAt); err != nil || len(got) != 0 {
+			t.Errorf("ActiveIDs at expires_at = %v, %v; want none", got, err)
+		}
+		if got, err := db.sessions.ActiveIDs(ctx, nil, now); err != nil || len(got) != 0 {
+			t.Errorf("ActiveIDs(nil) = %v, %v", got, err)
 		}
 	})
 

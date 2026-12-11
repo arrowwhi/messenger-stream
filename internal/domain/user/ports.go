@@ -78,6 +78,9 @@ type SessionRepository interface {
 	DeleteByUser(ctx context.Context, userID int64) error
 	// DeleteExpired удаляет сессии с expires_at <= now и возвращает их число.
 	DeleteExpired(ctx context.Context, now time.Time) (int64, error)
+	// ActiveIDs — те из ids, сессии которых есть и не истекли к now
+	// (expires_at > now); порядок не задан. Пустой ids — пустой ответ.
+	ActiveIDs(ctx context.Context, ids []int64, now time.Time) ([]int64, error)
 }
 
 // InviteRepository — хранилище инвайтов.
