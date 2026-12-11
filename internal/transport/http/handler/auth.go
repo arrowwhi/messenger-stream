@@ -43,7 +43,7 @@ func (h *Auth) Register(ctx context.Context, req dto.RegisterRequestObject) (dto
 	}
 	cookie := h.cookies.Session(res.Token)
 	return dto.Register201JSONResponse{
-		Body:    converter.Me(res.User),
+		Body:    converter.Me(ctx, res.User),
 		Headers: dto.Register201ResponseHeaders{SetCookie: &cookie},
 	}, nil
 }
@@ -56,7 +56,7 @@ func (h *Auth) Login(ctx context.Context, req dto.LoginRequestObject) (dto.Login
 	}
 	cookie := h.cookies.Session(res.Token)
 	return dto.Login200JSONResponse{
-		Body:    converter.Me(res.User),
+		Body:    converter.Me(ctx, res.User),
 		Headers: dto.Login200ResponseHeaders{SetCookie: &cookie},
 	}, nil
 }
@@ -84,7 +84,7 @@ func (h *Auth) GetMe(ctx context.Context, _ dto.GetMeRequestObject) (dto.GetMeRe
 	if err != nil {
 		return nil, err
 	}
-	return dto.GetMe200JSONResponse(converter.Me(u)), nil
+	return dto.GetMe200JSONResponse(converter.Me(ctx, u)), nil
 }
 
 // UpdateMe — PATCH /api/me: меняет только переданные поля.
@@ -100,5 +100,5 @@ func (h *Auth) UpdateMe(ctx context.Context, req dto.UpdateMeRequestObject) (dto
 	if err != nil {
 		return nil, err
 	}
-	return dto.UpdateMe200JSONResponse(converter.Me(u)), nil
+	return dto.UpdateMe200JSONResponse(converter.Me(ctx, u)), nil
 }

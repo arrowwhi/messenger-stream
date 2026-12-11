@@ -1,9 +1,12 @@
 package converter_test
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/arrowwhi/messenger-stream/internal/domain/field"
@@ -87,5 +90,48 @@ func TestInviteAndUserLists(t *testing.T) {
 	schematest.Validate(t, "openapi.yaml#/components/schemas/UserList", users)
 	if users.NextCursor != nil || len(users.Items) != 2 {
 		t.Errorf("UserList = %+v", users)
+	}
+}
+
+// Всё, что пропускает user.ValidateEmail, обязано сериализоваться в ответе:
+// иначе сохранённый email ломает /api/me и вход (500).
+func TestMe_ValidEmailsSerialize(t *testing.T) {
+	emails := []string{
+		"anna@example.org", "ANNA@Example.ORG", "anna.smirnova+tag@mail.example.org",
+		"a_b-c@sub.example.co.uk", "o'brien@example.org", "x@y.zz", "anna@-example.org",
+		"user@example.org.", "a..b@example.org", "a,b@example.org", "<a@b.org>", `"a"@b.org`,
+		"a@b.org ", "Anna <a@b.org>", "a@[127.0.0.1]", "a@b.c.d.e.f", "я@пример.рф",
+	}
+	for _, e := range emails {
+		if user.ValidateEmail(e) != nil {
+			continue
+		}
+		u := anna
+		u.Email = e
+		body, err := json.Marshal(converter.Me(context.Background(), u))
+		if err != nil {
+			t.Errorf("Me with valid email %q: marshal: %v", e, err)
+			continue
+		}
+		if !strings.Contains(string(body), `"email":`) || strings.Contains(string(body), `"email":null`) {
+			t.Errorf("Me with valid email %q lost it: %s", e, body)
+		}
+	}
+}
+
+// Email, лежащий в базе с прежних времён и не проходящий проверку, отдаётся
+// как null, а не роняет ответ.
+func TestMe_StoredInvalidEmailIsNull(t *testing.T) {
+	for _, e := range []string{"user@example.org.", "a..b@example.org", "a,b@example.org"} {
+		u := anna
+		u.Email = e
+		me := converter.Me(context.Background(), u)
+		if _, err := json.Marshal(me); err != nil {
+			t.Fatalf("Me with stored %q: marshal: %v", e, err)
+		}
+		if me.Email != nil {
+			t.Errorf("Me with stored %q: email = %v, want null", e, *me.Email)
+		}
+		schematest.Validate(t, "schemas/Me.yaml", me)
 	}
 }

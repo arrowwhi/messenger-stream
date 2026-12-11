@@ -93,6 +93,22 @@ func TestValidateEmail(t *testing.T) {
 		{"anna@localhost", field.ErrInvalidFormat},
 		{"a@b@c.org", field.ErrInvalidFormat},
 		{"an na@example.org", field.ErrInvalidFormat},
+		{"anna.smirnova+tag@mail.example.org", nil},
+		{"a_b-c@sub.example.co.uk", nil},
+		{"ANNA@Example.ORG", nil},
+		// Проходят простые правила, но не net/mail: раньше сохранялись и ломали
+		// сериализацию ответа (500 на /api/me и входе).
+		{"user@example.org.", field.ErrInvalidFormat},
+		{"a..b@example.org", field.ErrInvalidFormat},
+		{"a,b@example.org", field.ErrInvalidFormat},
+		{".anna@example.org", field.ErrInvalidFormat},
+		{"anna.@example.org", field.ErrInvalidFormat},
+		{"anna@exa..mple.org", field.ErrInvalidFormat},
+		{"a(b)@example.org", field.ErrInvalidFormat},
+		{"<anna@example.org>", field.ErrInvalidFormat},
+		{"Anna<anna@example.org>", field.ErrInvalidFormat},
+		{`"anna"@example.org`, field.ErrInvalidFormat},
+		{"anna@[127.0.0.1].org", field.ErrInvalidFormat},
 		{strings.Repeat("a", 250) + "@b.org", field.ErrTooLong},
 	}
 	for _, tt := range tests {
