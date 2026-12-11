@@ -99,7 +99,7 @@ make test       # в том числе контрактные тесты по с
 | B12 Новый чат | `GET /api/users?q=`, `POST /api/chats/direct` | `chat.created` |
 | B13 Создание группы | `GET /api/users?q=`, `POST /api/chats/group` | `chat.created` |
 | B14 Информация о группе — создатель | `GET /api/chats/{id}`, `GET …/members`, `PATCH /api/chats/{id}`, `DELETE …/members/{user_id}`, `POST …/owner` | `chat.updated` |
-| B15 Информация о группе — участник | `GET …/members`, `DELETE …/members/{свой id}` (выйти; владелец — `owner_must_transfer`) | `chat.removed` |
+| B15 Информация о группе — участник | `GET …/members`, `DELETE …/members/{свой id}` (выйти; владелец при других участниках — `owner_must_transfer`, единственный участник — группа удаляется) | `chat.removed` |
 | B16 Добавление участников | `GET /api/users?q=`, `POST …/members` | `chat.created` (новичку), `chat.updated` |
 | B17 Подтверждения | те же действия, что в B14/B15 | — |
 | C1 Настройки | `GET`/`PATCH /api/me`, `GET /api/invites`, `DELETE /api/invites/{id}`, `POST /api/auth/logout` | — |
