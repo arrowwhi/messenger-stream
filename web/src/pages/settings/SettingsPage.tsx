@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useId, useRef, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router'
 import { useLogout } from '@/features/auth'
 import { InvitesSection } from '@/features/invites'
@@ -35,16 +35,8 @@ export function SettingsPage() {
   const { preference, setPreference } = useTheme()
   const { logout, pending } = useLogout()
   const [confirmLogout, setConfirmLogout] = useState(false)
-  // Окно открывается после монтирования, а не сразу с open: Modal, смонтированный уже
-  // открытым, в StrictMode (dev) получает запоздалое событие close от двойного запуска
-  // эффекта и сразу закрывался бы — уводя со страницы настроек.
-  const [open, setOpen] = useState(false)
-  useEffect(() => {
-    const timer = window.setTimeout(() => setOpen(true))
-    return () => window.clearTimeout(timer)
-  }, [])
-
-  // Окно закрывается одним переходом: Esc, крестик и «назад» могут прийти подряд.
+  // Окно закрывается одним переходом: крестик, «назад» и Esc можно успеть нажать подряд,
+  // пока роутер ещё не ушёл со страницы.
   const closingRef = useRef(false)
   const close = () => {
     if (closingRef.current) return
@@ -64,52 +56,48 @@ export function SettingsPage() {
     setConfirmLogout(false)
   }
 
-  // Подтверждение — рядом с окном, а не внутри: стили мобильной страницы окна
-  // (data-mobile="page") иначе действовали бы и на вложенный нижний лист.
   return (
-    <>
-      <Modal open={open} onClose={close} title="Настройки" width={480} mobile="page">
-        <div className={styles.content}>
-          <Section title="Профиль">
-            <ProfileForm />
-          </Section>
-          <Section title="Оформление">
-            <div className={styles.rows}>
-              <SettingsRow
-                title="Тема"
-                control={
-                  <Segmented
-                    ariaLabel="Тема оформления"
-                    options={THEME_OPTIONS}
-                    value={preference}
-                    onChange={setPreference}
-                  />
-                }
-              />
-            </div>
-          </Section>
-          <Section title="Уведомления">
-            <div className={styles.rows}>
-              <NotificationsSettings />
-            </div>
-          </Section>
-          <Section title="Приглашения">
-            <InvitesSection />
-          </Section>
-          <Section title="Аккаунт">
-            <Button
-              variant="dangerText"
-              iconLeft="logOut"
-              size={isMobile ? 'l' : 'm'}
-              fullWidth={isMobile}
-              className={styles.logout}
-              onClick={() => setConfirmLogout(true)}
-            >
-              Выйти
-            </Button>
-          </Section>
-        </div>
-      </Modal>
+    <Modal open onClose={close} title="Настройки" width={480} mobile="page">
+      <div className={styles.content}>
+        <Section title="Профиль">
+          <ProfileForm />
+        </Section>
+        <Section title="Оформление">
+          <div className={styles.rows}>
+            <SettingsRow
+              title="Тема"
+              control={
+                <Segmented
+                  ariaLabel="Тема оформления"
+                  options={THEME_OPTIONS}
+                  value={preference}
+                  onChange={setPreference}
+                />
+              }
+            />
+          </div>
+        </Section>
+        <Section title="Уведомления">
+          <div className={styles.rows}>
+            <NotificationsSettings />
+          </div>
+        </Section>
+        <Section title="Приглашения">
+          <InvitesSection />
+        </Section>
+        <Section title="Аккаунт">
+          <Button
+            variant="dangerText"
+            iconLeft="logOut"
+            size={isMobile ? 'l' : 'm'}
+            fullWidth={isMobile}
+            className={styles.logout}
+            onClick={() => setConfirmLogout(true)}
+          >
+            Выйти
+          </Button>
+        </Section>
+      </div>
       <ConfirmDialog
         open={confirmLogout}
         title="Выйти из аккаунта?"
@@ -119,6 +107,6 @@ export function SettingsPage() {
         onConfirm={() => void handleLogout()}
         onCancel={() => setConfirmLogout(false)}
       />
-    </>
+    </Modal>
   )
 }

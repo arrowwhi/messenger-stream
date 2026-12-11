@@ -83,7 +83,7 @@ web/src/
   app/            App.tsx, router.tsx (маршруты), RouteError, layouts/{RootLayout,AppShell,AuthLayout,GuestLayout}
   pages/          по папке на раздел: auth/ chats/ settings/ guest/ not-found/; dev-ui/ — витрина /__ui
   widgets/        крупные блоки страниц: список чатов, переписка, панель звонка
-  features/       действия пользователя: отправить сообщение, войти в звонок (features/call — WebRTC)
+  features/       действия пользователя: отправить сообщение, войти в звонок (features/call — модель звонка для экранов и UI-состояние, Ф9)
     profile/      форма профиля в настройках: имя и email (PATCH /api/me), инициалы аватара на лету
     notifications/ уведомления в браузере: желание и звук в localStorage, разрешение браузера, canNotify()
   entities/       сущности и их отображение: пользователь, чат, сообщение
@@ -96,6 +96,7 @@ web/src/
     config/       brand.ts (название продукта), breakpoints.ts
   api/            http.ts — обёртка над fetch и запросы к REST
   ws/             клиент WebSocket: одно соединение, пульс, переподключение, request/ack, callChannel
+  rtc/            движок звонка: WebRTC mesh, сигнальный интерфейс, хранилище движка; dev-страница /__rtc
 ```
 
 **Зоны ответственности.** Основа — `shared/*` и `app/`. Задачи экранов работают в своей папке `pages/<раздел>/` и в `widgets/`, `features/`, `entities/`. Компоненты чатов и звонков (DESIGN.md §2.2–2.3) в `shared/ui` не кладутся. В `shared/ui` допустимы только добавления: новые компоненты и новые необязательные пропсы; существующие пропсы не меняются.
@@ -122,7 +123,7 @@ web/src/
 
 **Чаты и участники глазами Ф6 (`features/chat-members/chatSync.ts`).** «Новый чат», «Создание группы», сведения о чате и хранилище участников (`features/chat-members/membersStore.ts`) обращаются к `entities/chat` и `shared/realtime` только через этот модуль: `upsertChat`, `removeChat`, `getCachedChat`, `onChatUpdated` (`chat.updated`), `onChatRemoved` (`chat.removed`), `onRecovered` (`ready` с `recovered`). Участники групп загружаются по требованию (`loadMembers`) и перечитываются по `chat.updated` и после обрыва; смена имён у слоя событий или хранилища чатов правится в одном этом файле.
 
-WebRTC и состояние звонка — в `features/call`.
+**Звонок.** Движок — `web/src/rtc` (памятка — `web/src/rtc/README.md`): WebRTC mesh, сигнальный интерфейс (ему структурно подходит `callChannel`) и собственное хранилище состояния звонка; интерфейса в нём нет. Экраны звонка (Ф9) — `widgets/call` и `pages/call`; их модель — `features/call/model`: контракт `CallController`, `CallProvider`, UI-состояние (подставной контроллер — `features/call/mock`). Хранилище движка с `CallController` связывает адаптер задачи Ф11.
 
 ## 3. Поток запроса
 
