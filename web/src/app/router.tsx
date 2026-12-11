@@ -29,6 +29,12 @@ const devRoutes: RouteObject[] = import.meta.env.DEV
           Component: (await import('@/pages/dev-ui/ShellDemoPage')).ShellDemoPage,
         }),
       },
+      {
+        path: '/__ui/call',
+        lazy: async () => ({
+          Component: (await import('@/pages/dev-ui/call/CallDemoPage')).CallDemoPage,
+        }),
+      },
     ]
   : []
 
