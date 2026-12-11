@@ -1,13 +1,15 @@
 import { useNavigate } from 'react-router'
+import { useLogout } from '@/features/auth'
 import { THEME_OPTIONS } from '@/shared/theme/options'
 import { useTheme } from '@/shared/theme/useTheme'
-import { EmptyState, IconButton, Segmented, SettingsRow } from '@/shared/ui'
+import { Button, EmptyState, IconButton, Segmented, SettingsRow } from '@/shared/ui'
 import styles from './SettingsPage.module.css'
 
 /** Заглушка настроек (этап 1+): пока только выбор темы. */
 export function SettingsPage() {
   const navigate = useNavigate()
   const { preference, setPreference } = useTheme()
+  const { logout, pending } = useLogout()
   return (
     <section className={styles.page}>
       <header className={styles.header}>
@@ -38,6 +40,15 @@ export function SettingsPage() {
           title="Остальное — позже"
           text="Профиль, уведомления и приглашения появятся на следующих этапах"
         />
+        <Button
+          variant="dangerText"
+          iconLeft="logOut"
+          loading={pending}
+          className={styles.logout}
+          onClick={() => void logout()}
+        >
+          Выйти
+        </Button>
       </div>
     </section>
   )

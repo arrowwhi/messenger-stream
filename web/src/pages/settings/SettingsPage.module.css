@@ -55,3 +55,7 @@
     padding-top: var(--space-4);
   }
 }
+
+.logout {
+  align-self: center;
+}

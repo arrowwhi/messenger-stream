@@ -121,6 +121,19 @@ await useSessionStore.getState().login({ login, password })
 Своим подписчикам `onUnauthorized((info) => …)` передаёт `info.requestSeq`, сравнить его
 можно с `lastRequestSeq()`, запомненным в нужный момент. `invalid_credentials` при входе сессию не трогает.
 
+Охрана маршрутов — `src/app/guards` и `src/app/session/SessionGate.tsx`: `SessionGate`
+один раз вызывает `bootstrap()` и, пока статус `unknown`, показывает экран ожидания;
+`RequireAuth` ведёт гостя на `/login?next=<путь>`, `RequireAnonymous` уводит вошедшего с
+входа и регистрации на `next` (только внутренний путь) или в `/chats`. Экраны сами никуда
+не переходят после входа, выхода или 401 — достаточно изменить `status`. `/g/:token`,
+`/__ui` и 404 от сессии не зависят.
+
+Побочные эффекты сессии — только в `src/app/session/sessionEffects.ts`:
+`onSessionOpened(user)` (переход в `authenticated`) и `onSessionClosed()` (уход из него).
+Здесь подключается WebSocket: `ws.connectUser()` и `ws.disconnect()`, а потерю авторизации
+по WebSocket сообщает `ws.onAuthLost(() => useSessionStore.getState().reset())`. Там же
+тост «Сессия истекла» при 401 (после выхода кнопкой его нет).
+
 ## Подставной сервер
 
 `npm run dev:mock` — фронтенд без Go-сервиса, данные из `src/mocks/data/seed.ts`.
