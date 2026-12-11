@@ -83,7 +83,7 @@ web/src/
   app/            App.tsx, router.tsx (маршруты), RouteError, layouts/{RootLayout,AppShell,AuthLayout,GuestLayout}
   pages/          по папке на раздел: auth/ chats/ settings/ guest/ not-found/; dev-ui/ — витрина /__ui
   widgets/        крупные блоки страниц: список чатов, переписка, панель звонка
-  features/       действия пользователя: отправить сообщение, войти в звонок (features/call — WebRTC)
+  features/       действия пользователя: отправить сообщение, войти в звонок (features/call — модель звонка для экранов и UI-состояние, Ф9)
     profile/      форма профиля в настройках: имя и email (PATCH /api/me), инициалы аватара на лету
     notifications/ уведомления в браузере: желание и звук в localStorage, разрешение браузера, canNotify()
   entities/       сущности и их отображение: пользователь, чат, сообщение
@@ -96,6 +96,7 @@ web/src/
     config/       brand.ts (название продукта), breakpoints.ts
   api/            http.ts — обёртка над fetch и запросы к REST
   ws/             клиент WebSocket: одно соединение, пульс, переподключение, request/ack, callChannel
+  rtc/            движок звонка: WebRTC mesh, сигнальный интерфейс, хранилище движка; dev-страница /__rtc
 ```
 
 **Зоны ответственности.** Основа — `shared/*` и `app/`. Задачи экранов работают в своей папке `pages/<раздел>/` и в `widgets/`, `features/`, `entities/`. Компоненты чатов и звонков (DESIGN.md §2.2–2.3) в `shared/ui` не кладутся. В `shared/ui` допустимы только добавления: новые компоненты и новые необязательные пропсы; существующие пропсы не меняются.
@@ -120,7 +121,7 @@ web/src/
 
 **Чаты (`entities/chat`).** `useChatsStore` (`byId`, `order` — как у `GET /api/chats`, статусы первой загрузки и подгрузки), действия `loadFirst`, `loadMore`, `refreshChats`, `upsertChat`, `removeChat`, `ensureChat`, `applyMessage`, `applyRead`, `applyCall`, `applyCalls`, селекторы `getChat`, `useChat`, `useChatIds`. Хранилище само подписано на `message.new`, `chat.read`, `chat.created|updated|removed`, `call.summary` и `ready` (`startChatsSync()` из `sessionEffects.ts`; при выходе — `resetChats()`); все действия идемпотентны, поэтому после своих REST-вызовов экраны просто зовут `upsertChat` / `removeChat`. Ответы REST сливаются с известным (запоздавший ответ не откатывает события и не возвращает счётчик прочитанному чату); после каждого `ready` первая страница перечитывается слиянием, загруженные страницы и курсор сохраняются, а звонки сверяются с `ready.calls`. Чат пропадает из списка по `chat.removed` или если при перечитывании первой страницы сервер его не вернул; ответ REST, запрошенный раньше удаления, чат не возвращает. Тексты системных сообщений — `entities/chat/lib/systemEventText.ts`, время в списке — `shared/lib/formatChatTime.ts`. Имена пользователей — `entities/user`: `useUserName(id)`, `ensureUsers(ids)` (пакетно через `GET /api/users?ids=…`).
 
-WebRTC и состояние звонка — в `features/call`.
+**Звонок.** Движок — `web/src/rtc` (памятка — `web/src/rtc/README.md`): WebRTC mesh, сигнальный интерфейс (ему структурно подходит `callChannel`) и собственное хранилище состояния звонка; интерфейса в нём нет. Экраны звонка (Ф9) — `widgets/call` и `pages/call`; их модель — `features/call/model`: контракт `CallController`, `CallProvider`, UI-состояние (подставной контроллер — `features/call/mock`). Хранилище движка с `CallController` связывает адаптер задачи Ф11.
 
 ## 3. Поток запроса
 

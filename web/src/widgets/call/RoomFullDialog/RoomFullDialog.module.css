@@ -1,0 +1,4 @@
+.text {
+  color: var(--text-secondary);
+  font: var(--text-body);
+}

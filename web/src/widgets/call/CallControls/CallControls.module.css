@@ -1,0 +1,242 @@
+/* Плавающая «таблетка» с кнопками (Тень/M) */
+.controls {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  max-width: 100%;
+  padding: var(--space-2);
+  border: 1px solid var(--border-raised);
+  border-radius: var(--radius-full);
+  background: var(--bg-raised);
+  box-shadow: var(--shadow-m);
+}
+
+/* Микрофон + шеврон устройств — одна капсула */
+.micGroup {
+  position: relative;
+  display: flex;
+  align-items: center;
+  border-radius: var(--radius-full);
+  background: var(--bg-subtle);
+}
+
+.mic {
+  background-color: transparent;
+}
+
+.micGroup[data-state='muted'] .mic {
+  color: var(--danger-text);
+}
+
+.micGroup[data-state='blocked'] .mic {
+  color: var(--text-disabled);
+}
+
+/* «Нет доступа»: предупреждающий значок в углу кнопки микрофона */
+.micWarning {
+  position: absolute;
+  top: -4px;
+  left: 24px;
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--radius-full);
+  background: var(--warning-bg);
+  color: var(--warning-on-bg);
+  pointer-events: none;
+}
+
+.chevron {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: var(--control-m);
+  margin-left: calc(-1 * var(--space-1));
+  padding: 0 var(--space-1) 0 0;
+  border: 0;
+  border-radius: 0 var(--radius-full) var(--radius-full) 0;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.chevron:hover {
+  color: var(--text-primary);
+}
+
+.chevron:focus-visible {
+  outline-offset: -2px;
+}
+
+.button[aria-disabled='true'] {
+  color: var(--text-disabled);
+  cursor: not-allowed;
+}
+
+.button[aria-disabled='true']:hover {
+  background-color: var(--bg-subtle);
+}
+
+.tipWrap,
+.badgeWrap {
+  position: relative;
+  display: inline-flex;
+}
+
+/* Подсказка «Экран уже показывает Олег» — при наведении и фокусе */
+.tip {
+  position: absolute;
+  bottom: calc(100% + var(--space-2));
+  left: 50%;
+  z-index: var(--z-popover);
+  display: none;
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-sm);
+  background: var(--text-primary);
+  color: var(--bg-surface);
+  font: var(--text-caption);
+  white-space: nowrap;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.tipWrap:hover .tip,
+.tipWrap:focus-within .tip {
+  display: block;
+}
+
+.badge {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  pointer-events: none;
+}
+
+.leave {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  height: var(--control-m);
+  padding: 0 var(--space-4);
+  border: 0;
+  border-radius: var(--radius-md);
+  background-color: var(--danger-solid);
+  background-image: linear-gradient(
+    var(--state-layer, transparent),
+    var(--state-layer, transparent)
+  );
+  color: var(--text-on-accent);
+  font: var(--text-body-accent);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.leave:hover {
+  --state-layer: var(--state-hover);
+}
+
+.leave:active {
+  --state-layer: var(--state-pressed);
+}
+
+/* Мобильный: кнопки 48, «Выйти» — круглая кнопка с иконкой, «Свернуть» — только в шапке */
+@media (max-width: 767px) {
+  .chevron {
+    width: 32px;
+    height: var(--control-l);
+  }
+
+  .micWarning {
+    left: 30px;
+  }
+
+  .minimize {
+    display: none;
+  }
+
+  .leave {
+    width: var(--control-l);
+    height: var(--control-l);
+    padding: 0;
+    border-radius: var(--radius-full);
+  }
+
+  .leaveLabel {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+
+/* Низкий экран: панель вертикальная справа, без «Свернуть» (она есть в шапке) */
+@media (max-height: 499px) {
+  .controls {
+    flex-direction: column;
+    max-height: 100%;
+    padding: var(--space-1);
+    border-radius: var(--radius-lg);
+    overflow-y: auto;
+  }
+
+  .micGroup {
+    flex-direction: column;
+  }
+
+  .chevron {
+    width: var(--control-m);
+    height: 24px;
+    margin: calc(-1 * var(--space-1)) 0 0;
+    padding: 0 0 var(--space-1);
+    border-radius: 0 0 var(--radius-full) var(--radius-full);
+    transform: rotate(-90deg);
+  }
+
+  .minimize {
+    display: none;
+  }
+
+  .leave {
+    width: var(--control-m);
+    padding: 0;
+    border-radius: var(--radius-full);
+  }
+
+  .leaveLabel {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .tip {
+    top: 50%;
+    right: calc(100% + var(--space-2));
+    bottom: auto;
+    left: auto;
+    transform: translateY(-50%);
+  }
+}
+
+@media (max-height: 499px) and (max-width: 767px) {
+  .leave {
+    width: var(--control-l);
+    height: var(--control-l);
+  }
+}
+
+/* Сенсорный экран: шеврон тоже не меньше 44 px */
+@media (pointer: coarse) {
+  .chevron {
+    min-width: 32px;
+    min-height: var(--touch-target);
+  }
+}
