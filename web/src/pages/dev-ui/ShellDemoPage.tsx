@@ -204,37 +204,37 @@ export function ShellDemoPage() {
               <IconButton icon="close" label="Закрыть панель" onClick={() => setAside(false)} />
             </header>
             <Tabs
-              idPrefix="shell-aside"
               tabs={[
                 { id: 'members', label: 'Участники' },
                 { id: 'chat', label: 'Чат звонка', badge: 2 },
               ]}
               value={tab}
               onChange={setTab}
-            />
-            <TabPanel idPrefix="shell-aside" id="members" value={tab} className={styles.scroll}>
-              <ul className={styles.members}>
-                {MEMBERS.map((member) => (
-                  <li key={member.id} className={styles.member}>
-                    <Avatar name={member.name} colorKey={member.id} />
-                    <span className={styles.chatName}>{member.name}</span>
-                    {member.tag && (
-                      <Tag tone={member.tag === 'Создатель' ? 'accent' : 'neutral'}>
-                        {member.tag}
-                      </Tag>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            </TabPanel>
-            <TabPanel idPrefix="shell-aside" id="chat" value={tab} className={styles.scroll}>
-              <EmptyState
-                size="panel"
-                icon="chat"
-                title="Чат звонка"
-                text="Здесь можно писать всем, кто в звонке, включая гостей"
-              />
-            </TabPanel>
+            >
+              <TabPanel id="members" className={styles.scroll}>
+                <ul className={styles.members}>
+                  {MEMBERS.map((member) => (
+                    <li key={member.id} className={styles.member}>
+                      <Avatar name={member.name} colorKey={member.id} />
+                      <span className={styles.chatName}>{member.name}</span>
+                      {member.tag && (
+                        <Tag tone={member.tag === 'Создатель' ? 'accent' : 'neutral'}>
+                          {member.tag}
+                        </Tag>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              </TabPanel>
+              <TabPanel id="chat" className={styles.scroll}>
+                <EmptyState
+                  size="panel"
+                  icon="chat"
+                  title="Чат звонка"
+                  text="Здесь можно писать всем, кто в звонке, включая гостей"
+                />
+              </TabPanel>
+            </Tabs>
           </div>
         ) : undefined
       }

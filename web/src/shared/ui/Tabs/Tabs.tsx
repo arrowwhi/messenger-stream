@@ -1,4 +1,4 @@
-import { useRef, type KeyboardEvent, type ReactNode } from 'react'
+import { createContext, useContext, useId, useRef, type KeyboardEvent, type ReactNode } from 'react'
 import { cx } from '@/shared/lib/cx'
 import { CountBadge } from '../CountBadge'
 import type { PreviewState } from '../types'
@@ -15,12 +15,24 @@ export interface TabsProps<T extends string = string> {
   tabs: TabItem<T>[]
   value: T
   onChange: (id: T) => void
-  /** Префикс id вкладок и панелей; тот же передаётся в TabPanel. */
+  /**
+   * Префикс id вкладок и панелей. По умолчанию — свой для каждого Tabs (useId).
+   * Панели внутри children получают его сами; TabPanel вне Tabs — только с тем же idPrefix.
+   */
   idPrefix?: string
+  /** Панели вкладок (TabPanel): получают префикс и выбранную вкладку из Tabs. */
+  children?: ReactNode
   ariaLabel?: string
   className?: string
   'data-preview'?: PreviewState
 }
+
+interface TabsContextValue {
+  prefix: string
+  value: string
+}
+
+const TabsContext = createContext<TabsContextValue | null>(null)
 
 const tabId = (prefix: string, id: string) => `${prefix}-tab-${id}`
 const panelId = (prefix: string, id: string) => `${prefix}-panel-${id}`
@@ -30,11 +42,14 @@ export function Tabs<T extends string = string>({
   tabs,
   value,
   onChange,
-  idPrefix = 'tabs',
+  idPrefix,
   ariaLabel,
   className,
+  children,
   'data-preview': preview,
 }: TabsProps<T>) {
+  const autoId = useId()
+  const prefix = idPrefix ?? `tabs-${autoId}`
   const refs = useRef<Array<HTMLButtonElement | null>>([])
   const selectedIndex = Math.max(
     0,
@@ -57,57 +72,64 @@ export function Tabs<T extends string = string>({
   }
 
   return (
-    <div
-      role="tablist"
-      aria-label={ariaLabel}
-      className={cx(styles.list, className)}
-      onKeyDown={handleKeyDown}
-    >
-      {tabs.map((tab, index) => {
-        const selected = index === selectedIndex
-        return (
-          <button
-            key={tab.id}
-            ref={(node) => {
-              refs.current[index] = node
-            }}
-            type="button"
-            role="tab"
-            id={tabId(idPrefix, tab.id)}
-            aria-selected={selected}
-            aria-controls={panelId(idPrefix, tab.id)}
-            tabIndex={selected ? 0 : -1}
-            className={styles.tab}
-            data-preview={index === previewIndex ? preview : undefined}
-            onClick={() => onChange(tab.id)}
-          >
-            {tab.label}
-            {tab.badge !== undefined && <CountBadge count={tab.badge} />}
-          </button>
-        )
-      })}
-    </div>
+    <TabsContext.Provider value={{ prefix, value }}>
+      <div
+        role="tablist"
+        aria-label={ariaLabel}
+        className={cx(styles.list, className)}
+        onKeyDown={handleKeyDown}
+      >
+        {tabs.map((tab, index) => {
+          const selected = index === selectedIndex
+          return (
+            <button
+              key={tab.id}
+              ref={(node) => {
+                refs.current[index] = node
+              }}
+              type="button"
+              role="tab"
+              id={tabId(prefix, tab.id)}
+              aria-selected={selected}
+              aria-controls={panelId(prefix, tab.id)}
+              tabIndex={selected ? 0 : -1}
+              className={styles.tab}
+              data-preview={index === previewIndex ? preview : undefined}
+              onClick={() => onChange(tab.id)}
+            >
+              {tab.label}
+              {tab.badge !== undefined && <CountBadge count={tab.badge} />}
+            </button>
+          )
+        })}
+      </div>
+      {children}
+    </TabsContext.Provider>
   )
 }
 
 export interface TabPanelProps {
   /** Id вкладки, которой принадлежит панель. */
   id: string
-  /** Выбранная вкладка: панель видна, если value === id. */
-  value: string
+  /** Выбранная вкладка: панель видна, если value === id. Внутри Tabs берётся из него. */
+  value?: string
+  /** Префикс id; внутри Tabs берётся из него, вне — должен совпадать с idPrefix у Tabs. */
   idPrefix?: string
   className?: string
   children: ReactNode
 }
 
 /** Содержимое вкладки. Скрытые панели остаются в DOM с атрибутом hidden. */
-export function TabPanel({ id, value, idPrefix = 'tabs', className, children }: TabPanelProps) {
+export function TabPanel({ id, value, idPrefix, className, children }: TabPanelProps) {
+  const context = useContext(TabsContext)
+  const prefix = idPrefix ?? context?.prefix ?? 'tabs'
+  const selected = value ?? context?.value
   return (
     <div
       role="tabpanel"
-      id={panelId(idPrefix, id)}
-      aria-labelledby={tabId(idPrefix, id)}
-      hidden={value !== id}
+      id={panelId(prefix, id)}
+      aria-labelledby={tabId(prefix, id)}
+      hidden={selected !== id}
       tabIndex={0}
       className={className}
     >

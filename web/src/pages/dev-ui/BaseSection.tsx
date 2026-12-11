@@ -307,11 +307,13 @@ export function BaseSection() {
         </Row>
       </Demo>
 
-      <Demo title="Вкладки" note="Стрелки ←/→, Home/End.">
+      <Demo
+        title="Вкладки"
+        note="Стрелки ←/→, Home/End. Панели — внутри Tabs: id связываются сами."
+      >
         <Row>
           <Item label="С бейджем" wide>
             <Tabs
-              idPrefix="demo-tabs"
               tabs={[
                 { id: 'members', label: 'Участники' },
                 { id: 'chat', label: 'Чат звонка', badge: 3 },
@@ -319,17 +321,17 @@ export function BaseSection() {
               value={tab}
               onChange={setTab}
               ariaLabel="Панель звонка"
-            />
-            <TabPanel idPrefix="demo-tabs" id="members" value={tab}>
-              <p className={styles.demoNote}>В звонке: Анна, Олег, Катя (гость)</p>
-            </TabPanel>
-            <TabPanel idPrefix="demo-tabs" id="chat" value={tab}>
-              <p className={styles.demoNote}>Чат не сохраняется и исчезнет после звонка</p>
-            </TabPanel>
+            >
+              <TabPanel id="members">
+                <p className={styles.demoNote}>В звонке: Анна, Олег, Катя (гость)</p>
+              </TabPanel>
+              <TabPanel id="chat">
+                <p className={styles.demoNote}>Чат не сохраняется и исчезнет после звонка</p>
+              </TabPanel>
+            </Tabs>
           </Item>
           <Item label="Без бейджа, наведение" wide>
             <Tabs
-              idPrefix="demo-tabs-2"
               tabs={[
                 { id: 'members', label: 'Участники' },
                 { id: 'chat', label: 'Чат звонка' },
