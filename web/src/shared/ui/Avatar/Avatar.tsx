@@ -15,6 +15,11 @@ export interface AvatarProps {
   speaking?: boolean
   /** Озвучивать имя. По умолчанию аватар декоративный: имя обычно написано рядом. */
   labelled?: boolean
+  /**
+   * Точка «в сети» справа снизу (success/solid, 25 % диаметра, не меньше 8 px) с
+   * прозрачным зазором 2 px — сквозь него виден фон под аватаром.
+   */
+  online?: boolean
   className?: string
 }
 
@@ -25,18 +30,34 @@ export function Avatar({
   size = 40,
   speaking = false,
   labelled = false,
+  online = false,
   className,
 }: AvatarProps) {
   const color = avatarColor(colorKey)
-  return (
+  const label = online ? `${name}, ${ONLINE_LABEL}` : name
+  const avatar = (
     <span
-      className={cx(styles.avatar, className)}
+      className={cx(styles.avatar, !online && className)}
       data-size={size}
       data-speaking={speaking || undefined}
+      data-online={online || undefined}
       style={{ backgroundColor: `var(--avatar-${color})` }}
-      {...(labelled ? { role: 'img', 'aria-label': name } : { 'aria-hidden': true })}
+      {...(labelled && !online ? { role: 'img', 'aria-label': label } : { 'aria-hidden': true })}
     >
       {initials(name, size <= 24 ? 1 : 2)}
     </span>
   )
+  if (!online) return avatar
+  return (
+    <span
+      className={cx(styles.presence, className)}
+      data-size={size}
+      {...(labelled ? { role: 'img', 'aria-label': label } : { 'aria-hidden': true })}
+    >
+      {avatar}
+      <span className={styles.dot} />
+    </span>
+  )
 }
+
+const ONLINE_LABEL = 'в сети'

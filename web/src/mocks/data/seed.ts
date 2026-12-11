@@ -448,3 +448,19 @@ export function extraLongHistory(
     }
   })
 }
+
+/**
+ * Присутствие при старте подставного сервера: `online` или «был(а) в сети N минут назад»
+ * (отсчёт от момента запуска — это не время seed, а «сейчас» в браузере); нет записи —
+ * ни разу не заходил (`last_seen_at: null`). Только данные; кадры — mocks/ws/presence.ts.
+ */
+export const seedPresence: Record<number, { online: true } | { minutesAgo: number }> = {
+  1: { online: true }, // Анна
+  2: { online: true }, // Олег
+  3: { minutesAgo: 5 }, // Мария
+  4: { online: true }, // Дмитрий
+  5: { minutesAgo: 26 * 60 }, // Екатерина — вчера
+  6: { minutesAgo: 3 * 60 }, // Сергей — сегодня
+  7: { minutesAgo: 20 * DAY }, // Елена — давно
+  // Павел (8) ни разу не заходил
+}

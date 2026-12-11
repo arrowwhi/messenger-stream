@@ -9,8 +9,9 @@ import {
   normalizeGroupTitle,
   requestErrorText,
 } from '@/features/new-chat/groupTitle'
-import { UserRowSkeleton, UserStaticRow } from '@/features/user-picker'
+import { UserRowSkeleton, UserStaticRow, type UserStaticRowProps } from '@/features/user-picker'
 import { useIsMobile } from '@/shared/hooks/useBreakpoint'
+import { usePresence } from '@/shared/realtime'
 import {
   Avatar,
   Button,
@@ -325,7 +326,8 @@ function GroupDetails({ chat, me, onLocal, onServer, onLeaving, onLeft }: GroupD
           <ul className={styles.memberList} aria-label="Участники">
             {ordered.map((member) => (
               <li key={member.user.id}>
-                <UserStaticRow
+                <MemberRow
+                  meId={me.id}
                   user={member.user}
                   tags={
                     <>
@@ -542,4 +544,10 @@ function GroupTitle({ chat, editable, onLocal, onServer }: GroupTitleProps) {
       )}
     </>
   )
+}
+
+/** Участник группы с точкой «в сети» (у себя точки нет). */
+function MemberRow({ meId, ...props }: UserStaticRowProps & { meId: number }) {
+  const online = usePresence(props.user.id === meId ? null : props.user.id)?.online ?? false
+  return <UserStaticRow {...props} online={online} />
 }

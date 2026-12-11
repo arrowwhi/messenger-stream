@@ -16,7 +16,7 @@ import { AUTH_TEXT, isLogoutInProgress } from '@/features/auth'
 import { resetReactions } from '@/features/react-to-message'
 import { resetSendState } from '@/features/send-message'
 import { resetMembers } from '@/features/chat-members'
-import { connectRealtimeSource, resetTyping } from '@/shared/realtime'
+import { connectRealtimeSource, resetPresence, resetTyping } from '@/shared/realtime'
 import { toast } from '@/shared/ui'
 import { ws, wsRealtimeSource } from '@/ws'
 
@@ -41,6 +41,7 @@ function onSessionClosed(): void {
   resetChats()
   resetUsers()
   resetTyping()
+  resetPresence()
   resetSendState()
   resetReactions()
   resetMembers()

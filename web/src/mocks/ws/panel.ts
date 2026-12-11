@@ -12,6 +12,8 @@ const BUTTONS: { label: string; scenario: ScenarioName }[] = [
   { label: 'Реакция', scenario: 'peerReaction' },
   { label: 'Прочитал', scenario: 'peerRead' },
   { label: 'Печатает…', scenario: 'peerTyping' },
+  { label: 'Вошёл в сеть', scenario: 'peerOnline' },
+  { label: 'Ушёл из сети', scenario: 'peerOffline' },
   { label: 'Вызов', scenario: 'incomingCall' },
   { label: 'Обрыв 1006', scenario: 'drop' },
   { label: 'Сессия 4401', scenario: 'authLost' },

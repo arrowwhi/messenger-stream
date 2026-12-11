@@ -19,6 +19,7 @@ import type {
 } from '../../api/generated/ws'
 import { bus } from '../bus'
 import { db, withViewer } from '../db'
+import { contactsOf, presenceUser, resetPresence, setOnline, snapshotFor } from './presence'
 import type { MockPath, MockServerSide, MockSocket } from './socket'
 
 /** Через сколько «сервер» принимает соединение, мс. */
@@ -40,6 +41,8 @@ interface Connection {
   guestTimer: ReturnType<typeof setTimeout> | null
   /** Пришёл ли уже `ready`. */
   ready: boolean
+  /** Круг видимости последнего `presence.snapshot` (id через запятую). */
+  contacts: string
 }
 
 interface Ring {
@@ -273,6 +276,7 @@ export const server: MockServerSide = {
       guestToken: null,
       guestTimer: null,
       ready: false,
+      contacts: '',
     }
     connections.set(socket, conn)
     setTimeout(() => {
@@ -293,6 +297,7 @@ export const server: MockServerSide = {
       conn.userId = userId
       conn.ready = true
       send(conn, { type: 'ready', payload: readyForUser(userId) })
+      sendPresenceSnapshot(conn)
     }, OPEN_DELAY_MS)
   },
 
@@ -348,6 +353,30 @@ export function ring(chatId: number, fromId: number, toId: number): string {
   return callId
 }
 
+/** `presence.snapshot` соединению пользователя: статусы его соседей по чатам. */
+function sendPresenceSnapshot(conn: Connection): void {
+  const viewer = conn.userId!
+  conn.contacts = contactsOf(viewer).join(',')
+  send(conn, { type: 'presence.snapshot', payload: { users: snapshotFor(viewer) } })
+}
+
+/** Круг видимости мог измениться (чат появился, состав, первое сообщение): свежий снимок тем, у кого он изменился. */
+function refreshPresenceSnapshots(): void {
+  for (const c of userConnections()) {
+    if (contactsOf(c.userId!).join(',') !== c.contacts) sendPresenceSnapshot(c)
+  }
+}
+
+/** Пользователь вошёл в сеть или вышел: `presence.changed` его соседям. false — статус не изменился. */
+export function setPresence(userId: number, online: boolean): boolean {
+  if (!setOnline(userId, online)) return false
+  const payload = presenceUser(userId)
+  for (const c of userConnections()) {
+    if (contactsOf(c.userId!).includes(userId)) send(c, { type: 'presence.changed', payload })
+  }
+  return true
+}
+
 export function connectionCount(): number {
   return connections.size
 }
@@ -366,6 +395,8 @@ export function listenBus(): () => void {
           payload: { message: wireMessage(withViewer(message, viewer)) },
         })
       }
+      // Первое сообщение в личном чате открывает статусы друг друга.
+      refreshPresenceSnapshots()
     }),
     bus.on('reaction.changed', ({ chatId, message }) => {
       for (const c of userConnections()) {
@@ -396,12 +427,14 @@ export function listenBus(): () => void {
         const chat = db.chat(c.userId!, chatId)
         if (chat) send(c, { type: 'chat.created', payload: { chat: wireChat(chat) } })
       }
+      refreshPresenceSnapshots()
     }),
     bus.on('chat.updated', ({ chatId }) => {
       for (const c of userConnections()) {
         const chat = db.chat(c.userId!, chatId)
         if (chat) send(c, { type: 'chat.updated', payload: { chat: wireChat(chat) } })
       }
+      refreshPresenceSnapshots()
     }),
     bus.on('chat.removed', ({ chatId, userId }) => {
       // Ушедшему — chat.removed. Оставшимся участникам db сам шлёт `chat.updated`
@@ -409,6 +442,7 @@ export function listenBus(): () => void {
       for (const c of userConnections()) {
         if (c.userId === userId) send(c, { type: 'chat.removed', payload: { chat_id: chatId } })
       }
+      refreshPresenceSnapshots()
     }),
     bus.on('session.changed', ({ userId }) => {
       for (const c of [...connections.values()]) {
@@ -420,6 +454,7 @@ export function listenBus(): () => void {
     bus.on('db.reset', () => {
       // Данные заменены — как рестарт сервера: обрыв, клиент переподключится и получит новый ready.
       for (const r of [...rings.values()]) endRing(r)
+      resetPresence()
       closeAll(1006)
     }),
   ]

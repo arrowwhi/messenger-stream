@@ -9,6 +9,7 @@ export {
   UserSelectRow,
   UserStaticRow,
 } from './UserRow'
+export type { UserStaticRowProps } from './UserRow'
 export { loadErrorText } from './loadErrorText'
 export { UserSearchResults } from './UserSearchResults'
 export type { UserSearchResultsProps } from './UserSearchResults'

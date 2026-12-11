@@ -18,6 +18,8 @@ export const ROUTES = {
   'message.reaction': 'event',
   'chat.read': 'event',
   'chat.typing': 'event',
+  'presence.snapshot': 'event',
+  'presence.changed': 'event',
   'chat.created': 'event',
   'chat.updated': 'event',
   'chat.removed': 'event',
