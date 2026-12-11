@@ -7,7 +7,7 @@
 
 import type { Body, Op, OkStatus, PathParams, Query, ResponseBody, S } from '../../api/contract'
 import type { FieldErrors } from '../../api/errors'
-import { STATUS_BY_CODE } from '../controls'
+import { onControlsReset, STATUS_BY_CODE } from '../controls'
 import { db, withViewer } from '../db'
 
 type ErrorCode = S['ErrorCode']
@@ -187,6 +187,8 @@ function paginate<T>(
 
 // Лимиты частоты: скользящее окно по ключу.
 const hits = new Map<string, number[]>()
+// Сброс переключателей и смена сценария начинают «с чистого листа» и для лимитов.
+onControlsReset(() => hits.clear())
 
 /** Проверяет лимит `max` событий за `windowMs`; при превышении — 429 с retry_after. */
 function rateLimit(key: string, max: number, windowMs: number, record = true): void {

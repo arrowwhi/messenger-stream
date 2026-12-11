@@ -47,7 +47,13 @@ function toInt(raw: string): number {
 function parsePath(route: CompiledRoute, match: RegExpExecArray): Record<string, unknown> {
   const params: Record<string, unknown> = {}
   route.names.forEach((name, i) => {
-    const raw = decodeURIComponent(match[i + 1]!)
+    let raw: string
+    try {
+      raw = decodeURIComponent(match[i + 1]!)
+    } catch {
+      // Битый %-escape — ошибка запроса, а не сервера.
+      throw httpError('bad_request')
+    }
     // Идентификаторы (`*_id`) в контракте — целые ≥ 1; код инвайта и токен — строки.
     if (name.endsWith('_id')) {
       const n = toInt(raw)
@@ -77,13 +83,13 @@ function json(status: number, body: unknown, headers: Record<string, string> = {
   })
 }
 
-function errorResponse(e: MockHttpError): Response {
+function errorResponse(e: MockHttpError, extraHeaders: Record<string, string> = {}): Response {
   const error: Record<string, unknown> = { code: e.code, message: e.message }
   if (e.fields) error.fields = e.fields
   if (e.retryAfter !== undefined) error.retry_after = e.retryAfter
   const headers: Record<string, string> =
     e.retryAfter !== undefined ? { 'Retry-After': String(e.retryAfter) } : {}
-  return json(e.status, { error }, headers)
+  return json(e.status, { error }, { ...headers, ...extraHeaders })
 }
 
 function bearerOf(request: Request): string | null {
@@ -97,17 +103,27 @@ async function handle(request: Request, url: URL): Promise<{ response: Response;
     return { response: json(200, { status: 'ok' }) }
   }
 
-  let route: CompiledRoute | undefined
-  let match: RegExpExecArray | null = null
-  for (const r of routes) {
-    if (r.method !== request.method) continue
-    match = r.re.exec(path)
-    if (match) {
-      route = r
-      break
+  // Как в chi: из шаблонов, подходящих под путь, берутся самые точные (меньше
+  // параметров), то есть `/api/chats/direct` не превращается в getChat с chat_id=direct.
+  // Путь известен, а метода нет — 405; путь неизвестен — 404.
+  const candidates = routes
+    .map((r) => ({ r, m: r.re.exec(path) }))
+    .filter((c): c is { r: CompiledRoute; m: RegExpExecArray } => c.m !== null)
+  if (candidates.length === 0) return { response: errorResponse(httpError('not_found')) }
+  const fewest = Math.min(...candidates.map((c) => c.r.names.length))
+  const found = candidates.find((c) => c.r.names.length === fewest && c.r.method === request.method)
+  if (!found) {
+    const allowed = [
+      ...new Set(candidates.filter((c) => c.r.names.length === fewest).map((c) => c.r.method)),
+    ]
+    const e = httpError('bad_request')
+    return {
+      response: errorResponse(new MockHttpError(405, e.code, 'Метод не поддерживается.'), {
+        Allow: allowed.join(', '),
+      }),
     }
   }
-  if (!route || !match) return { response: errorResponse(httpError('not_found')) }
+  const { r: route, m: match } = found
   const { op } = route
 
   try {

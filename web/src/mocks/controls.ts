@@ -77,6 +77,20 @@ function write(c: Controls): void {
 
 let controls = read()
 
+const resetListeners = new Set<() => void>()
+
+/** Подписка на сброс переключателей (`mock.reset()`) и смену сценария. */
+export function onControlsReset(fn: () => void): () => void {
+  resetListeners.add(fn)
+  return () => {
+    resetListeners.delete(fn)
+  }
+}
+
+function notifyReset(): void {
+  for (const fn of [...resetListeners]) fn()
+}
+
 export const mock = {
   get(): Controls {
     return structuredClone(controls)
@@ -87,7 +101,10 @@ export const mock = {
     const scenarioChanged = patch.scenario !== undefined && patch.scenario !== controls.scenario
     controls = { ...controls, ...structuredClone(patch) }
     write(controls)
-    if (scenarioChanged) db.reset(controls.scenario)
+    if (scenarioChanged) {
+      db.reset(controls.scenario)
+      notifyReset()
+    }
   },
 
   /** Переключатели по умолчанию (и данные сценария `default`, если сценарий был другой). */
@@ -96,6 +113,7 @@ export const mock = {
     controls = structuredClone(DEFAULTS)
     write(controls)
     if (scenarioChanged) db.reset(controls.scenario)
+    notifyReset()
   },
 }
 
