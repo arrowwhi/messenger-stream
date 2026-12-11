@@ -17,6 +17,7 @@ import {
   isPolite,
   parseIceUfrag,
   parseSdpOrigin,
+  pickTransceiver,
   recreateAfterMs,
   recreateBackoffMs,
   remoteDescriptionAction,
@@ -134,7 +135,7 @@ export class PeerLink {
       this.log(`offer from a new remote session, recreating as answerer`)
       this.resetPc(false)
     }
-    const pc = this.pc
+    let pc = this.pc
     if (desc.type === 'answer' && pc.signalingState !== 'have-local-offer') return // запоздалый
     const collision = isOfferCollision({
       type: desc.type,
@@ -147,7 +148,16 @@ export class PeerLink {
       return
     }
     if (collision && pc.signalingState === 'have-local-offer') {
-      await pc.setLocalDescription({ type: 'rollback' })
+      if (!pc.currentRemoteDescription) {
+        // Встречное пересоздание: наше новое соединение ещё ни разу не согласовано. После
+        // отката наши transceiver из addTransceiver не займут m-строки чужого offer — их станет
+        // четыре. Поэтому начинаем с чистого соединения в роли отвечающего.
+        this.log('offer collision on a fresh connection, recreating as answerer')
+        this.resetPc(false)
+        pc = this.pc
+      } else {
+        await pc.setLocalDescription({ type: 'rollback' })
+      }
     }
     await pc.setRemoteDescription({ type: desc.type, sdp: mungeOpus(desc.sdp) })
     if (pc !== this.pc) return
@@ -387,10 +397,16 @@ export class PeerLink {
 
   private transceiver(kind: 'audio' | 'video'): RTCRtpTransceiver | null {
     if (this.closed) return null
-    for (const t of this.pc.getTransceivers()) {
-      if (t.receiver.track.kind === kind && t.currentDirection !== 'stopped') return t
-    }
-    return null
+    const pc = this.pc
+    const list = pc.getTransceivers().map((t) => ({
+      t,
+      mid: t.mid,
+      kind: t.receiver.track.kind,
+      stopped: t.currentDirection === 'stopped',
+    }))
+    // Порядок m-строк согласованного (или согласуемого) описания — общий для обеих сторон.
+    const sdp = pc.remoteDescription?.sdp ?? pc.localDescription?.sdp ?? null
+    return pickTransceiver(list, sdp, kind)?.t ?? null
   }
 
   private afterNegotiation(): void {

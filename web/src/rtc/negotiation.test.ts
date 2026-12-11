@@ -5,7 +5,9 @@ import {
   compareBytes,
   isPolite,
   parseIceUfrag,
+  parseSdpMedia,
   parseSdpOrigin,
+  pickTransceiver,
   recreateAfterMs,
   recreateBackoffMs,
   remoteDescriptionAction,
@@ -254,5 +256,46 @@ describe('переназначение после replaced', () => {
       matched: null,
       rejected: ['old'],
     })
+  })
+})
+
+describe('выбор transceiver по m-строкам', () => {
+  const offer = [
+    'v=0',
+    'o=- 1 2 IN IP4 127.0.0.1',
+    's=-',
+    'm=audio 9 UDP/TLS/RTP/SAVPF 111',
+    'a=mid:0',
+    'm=video 9 UDP/TLS/RTP/SAVPF 96',
+    'a=mid:1',
+    '',
+  ].join('\r\n')
+  const tr = (mid: string | null, kind: string, stopped = false) => ({ mid, kind, stopped })
+
+  it('разбирает m-строки и mid по порядку', () => {
+    expect(parseSdpMedia(offer)).toEqual([
+      { kind: 'audio', mid: '0' },
+      { kind: 'video', mid: '1' },
+    ])
+    expect(parseSdpMedia('v=0\nm=audio 9 X 0\n')).toEqual([{ kind: 'audio', mid: null }])
+  })
+
+  it('встречное пересоздание: свои несогласованные transceiver впереди — берём согласованные', () => {
+    // После отката у вежливой стороны остались свои (без mid) и появились созданные чужим offer.
+    const list = [tr(null, 'audio'), tr(null, 'video'), tr('0', 'audio'), tr('1', 'video')]
+    expect(pickTransceiver(list, offer, 'audio')).toBe(list[2])
+    expect(pickTransceiver(list, offer, 'video')).toBe(list[3])
+  })
+
+  it('свои места с чужими mid после пересогласования', () => {
+    const list = [tr('5', 'audio'), tr('0', 'audio'), tr('1', 'video')]
+    expect(pickTransceiver(list, offer, 'audio')).toBe(list[1])
+  })
+
+  it('остановленные пропускаем; без описания — первый живой этого вида', () => {
+    const list = [tr('0', 'audio', true), tr(null, 'audio'), tr(null, 'video')]
+    expect(pickTransceiver(list, offer, 'audio')).toBe(list[1])
+    expect(pickTransceiver(list, null, 'video')).toBe(list[2])
+    expect(pickTransceiver([tr(null, 'video')], null, 'audio')).toBeNull()
   })
 })

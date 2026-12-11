@@ -78,6 +78,51 @@ export function remoteDescriptionAction(
   return 'apply'
 }
 
+/** m-строки описания по порядку: вид медиа и `a=mid:` (если есть). */
+export function parseSdpMedia(sdp: string): { kind: string; mid: string | null }[] {
+  const out: { kind: string; mid: string | null }[] = []
+  for (const line of sdp.split(/\r?\n/)) {
+    const m = /^m=(\w+)\s/.exec(line)
+    if (m) {
+      out.push({ kind: m[1]!, mid: null })
+      continue
+    }
+    const mid = /^a=mid:(\S+)/.exec(line)
+    const last = out[out.length - 1]
+    if (mid && last && last.mid === null) last.mid = mid[1]!
+  }
+  return out
+}
+
+/** То, что нужно от transceiver для выбора места. */
+export interface TransceiverLike {
+  mid: string | null
+  kind: string
+  stopped: boolean
+}
+
+/**
+ * Место под дорожку вида `kind`. Если описание есть — первая m-строка этого вида, у которой
+ * есть живой transceiver с тем же `mid` (так места совпадают у обеих сторон, даже если в
+ * соединении остались лишние transceiver после встречного пересоздания). Без описания или
+ * без совпадений — первый живой transceiver этого вида (наш собственный порядок).
+ */
+export function pickTransceiver<T extends TransceiverLike>(
+  transceivers: readonly T[],
+  sdp: string | null,
+  kind: 'audio' | 'video',
+): T | null {
+  const alive = transceivers.filter((t) => !t.stopped && t.kind === kind)
+  if (sdp) {
+    for (const m of parseSdpMedia(sdp)) {
+      if (m.kind !== kind || m.mid === null) continue
+      const t = alive.find((x) => x.mid === m.mid)
+      if (t) return t
+    }
+  }
+  return alive[0] ?? null
+}
+
 // ---------- очередь кандидатов ----------
 
 /**
