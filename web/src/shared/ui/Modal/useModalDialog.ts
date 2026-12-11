@@ -42,6 +42,8 @@ export function useModalDialog(open: boolean, onClose: () => void) {
     ref,
     // Esc: закрытием управляет состояние, а не браузер
     onCancel: (event: SyntheticEvent<HTMLDialogElement, Event>) => {
+      // Событие вложенного окна (по дереву React оно доходит и сюда) — не наше
+      if (event.target !== event.currentTarget) return
       // Неотменяемый cancel: браузер всё равно закроет окно, о закрытии сообщит onClose ниже
       if (!event.nativeEvent.cancelable) return
       event.preventDefault()
@@ -49,6 +51,7 @@ export function useModalDialog(open: boolean, onClose: () => void) {
     },
     // Браузер закрыл окно сам: сообщаем родителю, а если он окно не закрыл — открываем снова
     onClose: (event: SyntheticEvent<HTMLDialogElement, Event>) => {
+      if (event.target !== event.currentTarget) return
       // Окно закрыто по пропу open или событие устарело: окно уже открыто снова
       if (!openRef.current || event.currentTarget.open) return
       onClose()
