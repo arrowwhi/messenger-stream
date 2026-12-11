@@ -14,6 +14,9 @@ import {
 } from './lib/preview'
 import styles from './ChatListItem.module.css'
 
+/** Разделитель имён в ключе подписки: в именах его не бывает. */
+const NAME_SEPARATOR = '\u0000'
+
 export interface ChatListItemProps {
   chatId: number
   selected: boolean
@@ -32,16 +35,31 @@ export const ChatListItem = memo(function ChatListItem({
   const chat = useChat(chatId)
   const meId = useSessionStore((s) => s.user?.id ?? null)
   const typingUserIds = useTypingUsers(chatId)
-  const users = useUsersStore((s) => s.byId)
 
-  const neededIds = chat ? previewUserIds(chat, typingUserIds).join(',') : ''
+  // Подписка только на имена, нужные этой строке (автор, участники события, кто печатает):
+  // загрузка чужих имён в кэш строку не перерисовывает. Селектор возвращает строку —
+  // её сравнение по значению не требует shallow.
+  const neededIds = chat ? [...new Set(previewUserIds(chat, typingUserIds))].join(',') : ''
+  const namesKey = useUsersStore((s) =>
+    neededIds
+      ? neededIds
+          .split(',')
+          .map((id) => s.byId[Number(id)]?.name ?? '')
+          .join(NAME_SEPARATOR)
+      : '',
+  )
   useEffect(() => {
     if (neededIds) ensureUsers(neededIds.split(',').map(Number))
   }, [neededIds])
 
   if (!chat) return null
 
-  const nameOf = (id: number) => users[id]?.name
+  const names = new Map<number, string>()
+  const loaded = namesKey.split(NAME_SEPARATOR)
+  neededIds.split(',').forEach((id, i) => {
+    if (loaded[i]) names.set(Number(id), loaded[i])
+  })
+  const nameOf = (id: number) => names.get(id)
   const title = chatTitle(chat)
   const preview = chatPreview(chat, { meId, typingUserIds, nameOf })
   const status = ownMessageStatus(chat, meId)
