@@ -367,6 +367,23 @@ func TestAPI_Logout(t *testing.T) {
 	}
 }
 
+// sessionCloser запоминает, соединения каких сессий закрыли.
+type sessionCloser struct{ closed []int64 }
+
+func (s *sessionCloser) CloseSession(id int64) { s.closed = append(s.closed, id) }
+
+func TestAPI_LogoutClosesWebSockets(t *testing.T) {
+	ws := &sessionCloser{}
+	h := newAPIHandler(t, &fakeAuth{}, APIDeps{WSSessions: ws})
+
+	if rec := do(h, call{method: http.MethodPost, target: "/api/auth/logout", token: staleToken}); rec.Code != http.StatusNoContent {
+		t.Fatalf("logout: %d", rec.Code)
+	}
+	if len(ws.closed) != 1 || ws.closed[0] != 42 {
+		t.Errorf("closed WebSocket sessions %v, want [42]", ws.closed)
+	}
+}
+
 func TestAPI_Invites(t *testing.T) {
 	used := apiNow
 	f := &fakeAuth{

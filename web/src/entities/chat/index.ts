@@ -1,5 +1,6 @@
 export {
   applyCall,
+  applyCalls,
   applyMessage,
   applyRead,
   CHATS_PAGE_SIZE,
@@ -8,6 +9,7 @@ export {
   getChat,
   loadFirst,
   loadMore,
+  refreshChats,
   removeChat,
   resetChats,
   upsertChat,

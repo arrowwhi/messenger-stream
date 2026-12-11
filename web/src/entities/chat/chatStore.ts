@@ -4,6 +4,26 @@
 // (`shared/realtime`) лишь ускоряют обновление. Все действия идемпотентны: повтор события
 // или события после ответа REST ничего не портит. Экраны после своих REST-вызовов зовут
 // upsertChat / removeChat — событие, пришедшее следом, ничего не изменит.
+//
+// Ответы REST не заменяют известное, а сливаются с ним (mergeChat): запоздавший ответ не
+// откатывает события, применённые, пока он был в пути. Перечитывание первой страницы
+// (refreshChats — после каждого `ready`) обновляет её чаты и не трогает остальные: чаты со
+// страниц 2+ и пришедшие через ensureChat остаются, курсор и `hasMore` продолжают прежнюю
+// пагинацию. Чат исчезает из списка по removeChat (`chat.removed`), resetChats или при
+// перечитывании первой страницы: известный до её запроса чат, который по порядку попадает
+// в диапазон пришедшей страницы, но в ней отсутствует, удалён на сервере (например, меня
+// удалили из группы во время обрыва).
+//
+// Порядок событий и ответов отслеживается логическими моментами (`stamp`): у каждого
+// запроса REST — момент запроса, у событий звонка, непрочитанных и удаления — момент
+// применения. Ответ, запрошенный раньше события, его не откатывает:
+// - `call` — не применяется, если запрошен раньше последнего `call.summary` / `ready.calls`;
+// - чат, удалённый (removeChat или перечитывание) после запроса, ответ не возвращает;
+//   вернуть его может только более поздний ответ или upsertChat без момента (события
+//   `chat.created` / `chat.updated`, ответы REST экранов) — отметка удаления снимается;
+// - непрочитанные, которые локально точно не посчитать, помечаются неточными: чат
+//   перечитывается, пока ответ, запрошенный после последнего `message.new` / `chat.read`
+//   этого чата, не даст точный счётчик (не больше MAX_UNREAD_REFETCHES подряд).
 
 import { create } from 'zustand'
 import { api, isAborted, makePager, type ApiError, type Pager, type S } from '@/api'
@@ -65,13 +85,42 @@ function asError(err: unknown): ApiError {
   return err as ApiError
 }
 
+/** Логические моменты запросов REST и событий (см. шапку файла). */
+let stamp = 0
+/** Последнее событие звонка чата (`call.summary`, `ready.calls`). */
+const callStampByChat = new Map<number, number>()
+/** Последнее событие, изменившее непрочитанные чата (`message.new`, мой `chat.read`). */
+const unreadStampByChat = new Map<number, number>()
+/** Удалённые чаты: момент удаления. Ответ REST, запрошенный раньше, чат не возвращает. */
+const removedAtByChat = new Map<number, number>()
+/** Чаты с неточным счётчиком непрочитанных: сколько раз подряд уже перечитывались. */
+const uncertainUnread = new Map<number, number>()
+/** Предел перечитываний подряд для одного чата — защита от цикла. */
+const MAX_UNREAD_REFETCHES = 3
+
+interface MergeResult {
+  chat: Chat
+  /** Непрочитанные локально не посчитать — чат нужно перечитать (refetchChat). */
+  refetch: boolean
+}
+
 /**
- * Сводит известное состояние чата с пришедшим. Последнее сообщение и непрочитанные
- * берутся из более нового источника (больший id последнего сообщения), указатели
- * прочтения только растут — так запоздавший ответ REST не откатывает событие.
+ * Сводит известное состояние чата с пришедшим. Последнее сообщение берётся из более
+ * нового источника (больший id), указатели прочтения только растут. Непрочитанные:
+ * - у известного последнее сообщение новее — его счётчик;
+ * - последние сообщения совпадают — счётчик того, у кого новее мой указатель прочтения;
+ * - у пришедшего последнее сообщение новее, а мой указатель старее известного — точно не
+ *   посчитать: пока берётся счётчик пришедшего, счётчик помечается неточным;
+ * - неточный счётчик заменяет только ответ, запрошенный после последнего события
+ *   непрочитанных и не старее известного последнего сообщения; иначе он остаётся, а чат
+ *   перечитывается ещё раз;
+ * - прочитанный до последнего сообщения чат — 0 (и счётчик точный).
+ * `requestedAt` — момент запроса REST; без него (события, ответы REST экранов) данные
+ * считаются свежими.
  */
-function mergeChat(prev: Chat | undefined, next: Chat): Chat {
-  if (!prev) return next
+function mergeChat(prev: Chat | undefined, next: Chat, requestedAt?: number): MergeResult {
+  if (!prev) return { chat: next, refetch: false }
+  const id = next.id
   const merged: Chat = {
     ...next,
     my_last_read_message_id: Math.max(prev.my_last_read_message_id, next.my_last_read_message_id),
@@ -80,13 +129,86 @@ function mergeChat(prev: Chat | undefined, next: Chat): Chat {
       next.others_last_read_message_id,
     ),
   }
+  let refetch = false
   const prevLast = prev.last_message?.id ?? 0
   const nextLast = next.last_message?.id ?? 0
+  const prevReadNewer = prev.my_last_read_message_id > next.my_last_read_message_id
+  // Ответ запрошен раньше события, изменившего непрочитанные: его счётчик устарел.
+  const unreadStale = requestedAt !== undefined && (unreadStampByChat.get(id) ?? 0) > requestedAt
+
   if (prevLast > nextLast) {
     merged.last_message = prev.last_message
     merged.unread_count = prev.unread_count
+  } else if (prevLast === nextLast) {
+    if (prevReadNewer || unreadStale) merged.unread_count = prev.unread_count
+  } else if (prevReadNewer) {
+    merged.unread_count = Math.max(0, next.unread_count)
+    if (!uncertainUnread.has(id)) uncertainUnread.set(id, 0)
+    refetch = true
   }
-  return merged
+
+  if (uncertainUnread.has(id) && !refetch) {
+    const exact = !unreadStale && prevLast <= nextLast && !prevReadNewer
+    if (exact) {
+      merged.unread_count = Math.max(0, next.unread_count)
+      uncertainUnread.delete(id)
+    } else {
+      merged.unread_count = prev.unread_count
+      refetch = true
+    }
+  }
+
+  if (!merged.last_message || merged.my_last_read_message_id >= merged.last_message.id) {
+    merged.unread_count = 0
+    uncertainUnread.delete(id)
+    refetch = false
+  }
+  if (refetch) {
+    const attempts = uncertainUnread.get(id) ?? 0
+    refetch = attempts < MAX_UNREAD_REFETCHES
+    uncertainUnread.set(id, attempts + 1)
+  }
+  if (requestedAt !== undefined && (callStampByChat.get(id) ?? 0) > requestedAt) {
+    merged.call = prev.call
+  }
+  return { chat: merged, refetch }
+}
+
+/**
+ * Слить пришедшие чаты с известными; `removeIds` — удалить (с отметкой удаления). Чат,
+ * удалённый после момента запроса `requestedAt`, не возвращается. Чаты, которым нужен
+ * точный счётчик, перечитываются после записи в стор.
+ */
+function mergeChats(
+  items: readonly Chat[],
+  requestedAt?: number,
+  removeIds: readonly number[] = [],
+): void {
+  putUsers(items.map((c) => c.peer))
+  const byId = { ...useChatsStore.getState().byId }
+  const toRefetch: number[] = []
+  for (const item of items) {
+    const removedAt = removedAtByChat.get(item.id)
+    if (removedAt !== undefined) {
+      if (requestedAt !== undefined && requestedAt < removedAt) continue
+      removedAtByChat.delete(item.id)
+    }
+    const { chat, refetch } = mergeChat(byId[item.id], item, requestedAt)
+    byId[item.id] = chat
+    if (refetch) toRefetch.push(item.id)
+  }
+  for (const id of removeIds) {
+    delete byId[id]
+    markRemoved(id)
+  }
+  setChats(byId)
+  for (const id of toRefetch) refetchChat(id)
+}
+
+/** Отметка удаления: ответы REST, запрошенные раньше, чат не вернут. */
+function markRemoved(chatId: number): void {
+  removedAtByChat.set(chatId, ++stamp)
+  uncertainUnread.delete(chatId)
 }
 
 function setChats(byId: Record<number, Chat>): void {
@@ -112,7 +234,10 @@ let pager: Pager<Chat> | null = null
 /** Поколение загрузки: ответ, начатый до loadFirst()/resetChats(), отбрасывается. */
 let generation = 0
 
-/** Первая страница: заменяет список. Повторный вызов отменяет предыдущую загрузку. */
+/**
+ * Первая загрузка списка (и «Повторить» после ошибки): первая страница сливается с
+ * известным, пагинация начинается заново. Повторный вызов отменяет предыдущую загрузку.
+ */
 export async function loadFirst(): Promise<void> {
   const started = ++generation
   pager?.reset()
@@ -120,6 +245,7 @@ export async function loadFirst(): Promise<void> {
     api.chats.list({ cursor, limit: CHATS_PAGE_SIZE }, { signal }),
   )
   pager = current
+  const requestedAt = ++stamp
   const { status } = useChatsStore.getState()
   // Перезагрузка готового списка (после обрыва связи) не прячет его за скелетонами.
   if (status !== 'ready') useChatsStore.setState({ status: 'loading', error: null })
@@ -127,12 +253,8 @@ export async function loadFirst(): Promise<void> {
   try {
     const items = await current.next()
     if (started !== generation) return
-    putUsers(items.map((c) => c.peer))
-    const byId: Record<number, Chat> = {}
-    for (const chat of items) byId[chat.id] = chat
+    mergeChats(items, requestedAt)
     useChatsStore.setState({
-      byId,
-      order: sortedIds(byId),
       status: 'ready',
       error: null,
       hasMore: !current.done,
@@ -154,14 +276,12 @@ export async function loadMore(): Promise<void> {
   const current = pager
   if (!current || state.status !== 'ready' || !state.hasMore || state.loadingMore) return
   const started = generation
+  const requestedAt = ++stamp
   useChatsStore.setState({ loadingMore: true, moreError: null })
   try {
     const items = await current.next()
     if (started !== generation) return
-    putUsers(items.map((c) => c.peer))
-    const byId = { ...useChatsStore.getState().byId }
-    for (const chat of items) byId[chat.id] = mergeChat(byId[chat.id], chat)
-    setChats(byId)
+    mergeChats(items, requestedAt)
     useChatsStore.setState({ loadingMore: false, hasMore: !current.done })
   } catch (err) {
     if (started !== generation) return
@@ -172,17 +292,64 @@ export async function loadMore(): Promise<void> {
   }
 }
 
+let refreshSeq = 0
+
+/**
+ * Известные чаты, которые сервер не вернул в первой странице, хотя по порядку они в её
+ * диапазон попадают (выше последнего элемента; если страниц больше нет — все). Порядок
+ * сервера чат может только поднять (новое сообщение), поэтому такой чат удалён для меня.
+ */
+function missingFromPage(
+  before: Record<number, Chat>,
+  items: readonly Chat[],
+  hasMore: boolean,
+): number[] {
+  const returned = new Set(items.map((c) => c.id))
+  const last = items.at(-1)
+  return Object.values(before)
+    .filter((chat) => !returned.has(chat.id))
+    .filter((chat) => !hasMore || (last !== undefined && compareChats(chat, last) < 0))
+    .map((chat) => chat.id)
+}
+
+/**
+ * Перечитать первую страницу после `ready` (вход, восстановление связи): пропущенные
+ * сообщения, непрочитанные и звонки приходят слиянием, загруженный хвост и курсор
+ * пагинации остаются. Список, который ещё грузится, загружается заново; не начатый или
+ * с ошибкой первой загрузки — не трогается (его загрузит экран или «Повторить»).
+ */
+export async function refreshChats(): Promise<void> {
+  const { status } = useChatsStore.getState()
+  if (status === 'loading') return loadFirst()
+  if (status !== 'ready') return
+  const started = generation
+  const seq = ++refreshSeq
+  const requestedAt = ++stamp
+  // Только чаты, известные до запроса: созданные позже сервер мог ещё не вернуть.
+  const before = useChatsStore.getState().byId
+  try {
+    const page = await api.chats.list({ limit: CHATS_PAGE_SIZE })
+    if (started !== generation || seq !== refreshSeq) return
+    mergeChats(
+      page.items,
+      requestedAt,
+      missingFromPage(before, page.items, page.next_cursor !== null),
+    )
+  } catch (err) {
+    if (!isAborted(err)) console.warn('[chats] failed to refresh chat list', err)
+  }
+}
+
 // ——— Изменения ———
 
 /** Добавить или обновить чат (ответ REST, `chat.created`, `chat.updated`). */
 export function upsertChat(chat: Chat): void {
-  putUsers([chat.peer])
-  const { byId } = useChatsStore.getState()
-  setChats({ ...byId, [chat.id]: mergeChat(byId[chat.id], chat) })
+  mergeChats([chat])
 }
 
 /** Убрать чат из списка (`chat.removed`, выход из группы). */
 export function removeChat(chatId: number): void {
+  markRemoved(chatId)
   const { byId } = useChatsStore.getState()
   if (!byId[chatId]) return
   const next = { ...byId }
@@ -202,10 +369,11 @@ export function ensureChat(chatId: number): Promise<Chat> {
   const pending = ensuring.get(chatId)
   if (pending) return pending
   const started = generation
+  const requestedAt = ++stamp
   const request = api.chats
     .get(chatId)
     .then((chat) => {
-      if (started === generation) upsertChat(chat)
+      if (started === generation) mergeChats([chat], requestedAt)
       return useChatsStore.getState().byId[chatId] ?? chat
     })
     .finally(() => ensuring.delete(chatId))
@@ -216,10 +384,11 @@ export function ensureChat(chatId: number): Promise<Chat> {
 /** Перечитать чат с сервера (например, когда непрочитанные нельзя вычислить локально). */
 function refetchChat(chatId: number): void {
   const started = generation
+  const requestedAt = ++stamp
   api.chats
     .get(chatId)
     .then((chat) => {
-      if (started === generation) upsertChat(chat)
+      if (started === generation) mergeChats([chat], requestedAt)
     })
     .catch((err: unknown) => {
       if (!isAborted(err)) console.warn('[chats] failed to refresh chat', err)
@@ -241,6 +410,7 @@ export function applyMessage(message: S['Message'], meId: number | null): void {
   }
   patchChat(message.chat_id, (c) => {
     if (c.last_message && c.last_message.id >= message.id) return null
+    unreadStampByChat.set(c.id, ++stamp)
     const fromOther = message.author_id !== meId
     const unread = fromOther && message.id > c.my_last_read_message_id
     return {
@@ -275,6 +445,8 @@ export function applyRead(
   }
   if (lastReadId <= chat.my_last_read_message_id) return
   const readAll = !chat.last_message || lastReadId >= chat.last_message.id
+  unreadStampByChat.set(chatId, ++stamp)
+  if (readAll) uncertainUnread.delete(chatId)
   patchChat(chatId, (c) => ({
     ...c,
     my_last_read_message_id: lastReadId,
@@ -283,8 +455,20 @@ export function applyRead(
   if (!readAll) refetchChat(chatId)
 }
 
-/** Идущий звонок в чате (`call.summary`, `ready.calls`); null — звонок закончился. */
+/**
+ * Идущие звонки из `ready.calls` — полный список: у чатов, которых в нём нет, звонок
+ * снимается (иначе «Идёт звонок» залипает после обрыва).
+ */
+export function applyCalls(calls: readonly S['CallSummary'][]): void {
+  const byChat = new Map(calls.map((c) => [c.chat_id, c]))
+  for (const chat of Object.values(useChatsStore.getState().byId)) {
+    applyCall(chat.id, byChat.get(chat.id) ?? null)
+  }
+}
+
+/** Идущий звонок в чате (`call.summary`); null — звонок закончился. */
 export function applyCall(chatId: number, call: S['CallSummary'] | null): void {
+  callStampByChat.set(chatId, ++stamp)
   patchChat(chatId, (c) => {
     if (c.call === null && call === null) return null
     if (c.call && call && JSON.stringify(c.call) === JSON.stringify(call)) return null
@@ -298,6 +482,10 @@ export function resetChats(): void {
   pager?.reset()
   pager = null
   ensuring.clear()
+  callStampByChat.clear()
+  unreadStampByChat.clear()
+  removedAtByChat.clear()
+  uncertainUnread.clear()
   useChatsStore.setState({ ...INITIAL })
 }
 

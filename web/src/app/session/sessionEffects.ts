@@ -14,29 +14,26 @@ import { useSessionStore, type SessionStatus } from '@/entities/session'
 import { putUsers, resetUsers } from '@/entities/user'
 import { AUTH_TEXT, isLogoutInProgress } from '@/features/auth'
 import { resetSendState } from '@/features/send-message'
+import { connectRealtimeSource } from '@/shared/realtime'
 import { toast } from '@/shared/ui'
+import { ws, wsRealtimeSource } from '@/ws'
 
 let stopChatsSync: (() => void) | null = null
 
 /**
- * Сессия открыта (вход, регистрация или удачная проверка при старте).
- *
- * Точка подключения WebSocket (Ф2): здесь клиент впишет `ws.connectUser()` и
- * `connectRealtimeSource(wsRealtimeSource)` (shared/realtime — единственный фасад событий).
+ * Сессия открыта (вход, регистрация или удачная проверка при старте): кэш имён,
+ * подписка стора чатов на живые события, затем соединение WebSocket — подписка раньше
+ * соединения, чтобы первый `ready` не прошёл мимо.
  */
 function onSessionOpened(user: S['Me']): void {
   putUsers([user])
   stopChatsSync = startChatsSync()
+  ws.connectUser()
 }
 
-/**
- * Сессия закрыта (выход, 401 или отписка при размонтировании).
- *
- * Точка подключения WebSocket (Ф2): здесь клиент впишет `ws.disconnect()`. Потерю
- * авторизации на стороне WebSocket клиент сообщит подпиской в startSessionEffects:
- * `ws.onAuthLost(() => useSessionStore.getState().reset())` (с отпиской в cleanup).
- */
+/** Сессия закрыта (выход, 401 или отписка при размонтировании): соединение и данные сессии. */
 function onSessionClosed(): void {
+  ws.disconnect()
   stopChatsSync?.()
   stopChatsSync = null
   resetChats()
@@ -74,6 +71,9 @@ function transition(from: SessionStatus, to: SessionStatus): void {
 
 /** Подписаться на переходы сессии. Возвращает отписку. */
 export function startSessionEffects(): () => void {
+  // Кадры клиента WebSocket — в фасад живых событий shared/realtime (единственная точка
+  // подключения источника); экраны и сторы слушают фасад, а не @/ws.
+  const offRealtime = connectRealtimeSource(wsRealtimeSource)
   let status = useSessionStore.getState().status
   // Подписка позже входа (HMR, повторный эффект StrictMode): открыть то, что уже открыто.
   if (status === 'authenticated') transition('unknown', status)
@@ -84,8 +84,12 @@ export function startSessionEffects(): () => void {
     // Смена имени в профиле сразу видна в кэше имён (превью «Вы», шапка списка).
     if (state.status === 'authenticated' && state.user) putUsers([state.user])
   })
+  // Сервер закрыл WebSocket кодом 4401: сессии больше нет — как 401 по REST (тост «Сессия истекла»).
+  const offAuth = ws.onAuthLost(() => useSessionStore.getState().reset())
   return () => {
+    offAuth()
     unsubscribe()
     if (status === 'authenticated') onSessionClosed()
+    offRealtime()
   }
 }
