@@ -5,11 +5,13 @@ import { DEFAULT_APP_NAME } from './src/shared/config/defaultAppName.ts'
 
 // Go-сервис в разработке слушает :8080 (make run / make dev).
 const backend = 'http://localhost:8080'
+const configDir = fileURLToPath(new URL('.', import.meta.url))
 
 export default defineConfig(({ mode }) => {
   // Без web/.env в <title> осталась бы строка %VITE_APP_NAME%: подставляем значение
   // по умолчанию. Переменные окружения процесса Vite читает раньше файлов .env.
-  const env = loadEnv(mode, process.cwd(), 'VITE_')
+  // .env ищем рядом с этим конфигом (web/), а не в текущем каталоге процесса.
+  const env = loadEnv(mode, configDir, 'VITE_')
   process.env.VITE_APP_NAME ||= env.VITE_APP_NAME || DEFAULT_APP_NAME
 
   return {
