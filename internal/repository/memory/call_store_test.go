@@ -402,12 +402,16 @@ func TestJoinGuest(t *testing.T) {
 		t.Errorf("JoinResult.Chat = %+v", res.Chat)
 	}
 
-	// Повторный вход с тем же peer_id заменяет место.
+	// Повторный вход с тем же peer_id заменяет место: замена — не вход и не
+	// выход, системных строк нет.
 	res, err = joinGuest(s, callID(1), "guest", "g1b", t0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantKinds(t, res.Events, "PeerLeft,ChatMessageAdded,PeerJoined,ChatMessageAdded")
+	wantKinds(t, res.Events, "PeerLeft,PeerJoined")
+	if len(res.Chat) != 1 || s.ChatHistory(callID(1))[0].Event != call.ChatJoined {
+		t.Errorf("chat after replace = %+v", s.ChatHistory(callID(1)))
+	}
 	if left := res.Events[0].(call.PeerLeft); left.Reason != call.LeftReplaced || left.Peer.ConnID != "g1" {
 		t.Errorf("guest PeerLeft = %+v", left)
 	}
@@ -435,7 +439,7 @@ func TestJoinGuest(t *testing.T) {
 		t.Fatalf("ExpireLost = %+v", results)
 	}
 	wantKinds(t, results[0].Events, "PeerLeft,ChatMessageAdded")
-	if s.ChatHistory(callID(1))[5].Event != call.ChatLeft {
+	if h := s.ChatHistory(callID(1)); len(h) != 4 || h[3].Event != call.ChatLeft {
 		t.Errorf("chat = %+v", s.ChatHistory(callID(1)))
 	}
 	checkIndexes(t, s)
@@ -724,6 +728,125 @@ func TestJoinOtherRoomFreesHeldSeat(t *testing.T) {
 	wantKinds(t, res.Events, "PeerLeft,CallStarted,PeerJoined")
 	if left := res.Events[0].(call.PeerLeft); left.CallID != callID(1) || left.Reason != call.LeftByUser {
 		t.Errorf("PeerLeft = %+v", left)
+	}
+	checkIndexes(t, s)
+}
+
+// Гость, вернувшийся на удержанное место, не пишет строк left/joined.
+func TestGuestReconnectWritesNoChatLines(t *testing.T) {
+	s := NewCallStore()
+	mustJoin(t, s, groupA, 1, "c1")
+	if _, err := joinGuest(s, callID(1), "guest", "g1", t0); err != nil {
+		t.Fatal(err)
+	}
+	s.ConnectionLost("g1", t0)
+	res, err := joinGuest(s, callID(1), "guest", "g1b", t0.Add(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantKinds(t, res.Events, "PeerLeft,PeerJoined")
+	if left := res.Events[0].(call.PeerLeft); left.Reason != call.LeftReplaced || left.Peer.ConnID != "" {
+		t.Errorf("PeerLeft = %+v", left)
+	}
+	if h := s.ChatHistory(callID(1)); len(h) != 1 || h[0].Event != call.ChatJoined {
+		t.Errorf("chat = %+v", h)
+	}
+	if out := s.ExpireLost(t0.Add(time.Hour)); len(out) != 0 {
+		t.Errorf("nothing to expire: %+v", out)
+	}
+	checkIndexes(t, s)
+}
+
+// Место пользователя и место соединения в одной чужой комнате: первый уход
+// закрывает её, второй ключ пропускается (раньше — nil dereference).
+func TestJoinLeavesTwoSeatsOfOneClosingRoom(t *testing.T) {
+	s := NewCallStore()
+	mustJoin(t, s, groupA, 1, "c2")
+	if _, err := joinGuest(s, callID(1), "guest", "c1", t0); err != nil {
+		t.Fatal(err)
+	}
+	res, err := joinUser(s, groupB, 1, "c1", t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantKinds(t, res.Events, "PeerLeft,CallEnded,CallStarted,PeerJoined")
+	ended := res.Events[1].(call.CallEnded)
+	if ended.CallID != callID(1) || len(ended.Remaining) != 1 || ended.Remaining[0].ID != "guest" {
+		t.Errorf("CallEnded = %+v", ended)
+	}
+	if _, ok := s.Snapshot(callID(1)); ok {
+		t.Error("room A must be closed")
+	}
+	checkIndexes(t, s)
+}
+
+// Гость на соединении пользователя не вытесняет его как замену: место
+// пользователя освобождается уходом, группа без пользователей закрывается, а
+// гость не входит.
+func TestGuestOnUserConnectionClosesRoom(t *testing.T) {
+	s := NewCallStore()
+	mustJoin(t, s, groupA, 1, "c1")
+	res, err := joinGuest(s, callID(1), "guest", "c1", t0)
+	if !errors.Is(err, call.ErrCallNotFound) {
+		t.Fatalf("JoinGuest = %v, want ErrCallNotFound", err)
+	}
+	wantKinds(t, res.Events, "PeerLeft,CallEnded")
+	if left := res.Events[0].(call.PeerLeft); left.Reason != call.LeftByUser || left.Peer.UserID != 1 {
+		t.Errorf("PeerLeft = %+v", left)
+	}
+	if e := res.Events[1].(call.CallEnded); e.LastUserID != 1 || len(e.Remaining) != 0 {
+		t.Errorf("CallEnded = %+v", e)
+	}
+	if len(s.rooms) != 0 {
+		t.Error("room with guests only must not exist")
+	}
+	checkIndexes(t, s)
+
+	// Если пользователи остаются, гость входит, а место пользователя — уход.
+	mustJoin(t, s, groupA, 1, "c1")
+	mustJoin(t, s, groupA, 2, "c2")
+	res, err = joinGuest(s, callID(1), "guest", "c1", t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantKinds(t, res.Events, "PeerLeft,PeerJoined,ChatMessageAdded")
+	if len(res.Room.Peers) != 2 {
+		t.Errorf("room = %+v", res.Room.Peers)
+	}
+	checkIndexes(t, s)
+}
+
+// В неотвеченный личный вызов обычным входом не войти.
+func TestJoinRingingRoomRefused(t *testing.T) {
+	s := NewCallStore()
+	seedDirect(s, callID(3), directC, directPeer(1, "c1"))
+	s.rooms[callID(3)].State = call.StateRinging
+	before, _ := s.Snapshot(callID(3))
+
+	in := call.JoinInput{ChatID: directC, Kind: call.KindDirect, Peer: directPeer(2, "c2"), Now: t0, NewCallID: callID(3)}
+	if _, err := s.Join(in); !errors.Is(err, call.ErrCallNotActive) {
+		t.Errorf("Join ringing = %v, want ErrCallNotActive", err)
+	}
+	in.Peer = directPeer(1, "c1b")
+	if _, err := s.Join(in); !errors.Is(err, call.ErrCallNotActive) {
+		t.Errorf("caller rejoin ringing = %v, want ErrCallNotActive", err)
+	}
+	after, _ := s.Snapshot(callID(3))
+	if fmt.Sprint(before) != fmt.Sprint(after) {
+		t.Errorf("refused Join changed the room: %+v", after)
+	}
+	if seat, ok := s.Seat("c1"); !ok || seat.Peer.ID != "c1-p" {
+		t.Error("caller lost the seat")
+	}
+
+	// Групповая комната не в active (не бывает сейчас, но проверка общая).
+	mustJoin(t, s, groupA, 5, "c5")
+	s.rooms[callID(1)].State = call.StateRinging
+	if _, err := joinGuest(s, callID(1), "guest", "g1", t0); !errors.Is(err, call.ErrCallNotActive) {
+		t.Errorf("JoinGuest not active = %v, want ErrCallNotActive", err)
+	}
+	if _, err := joinUser(s, groupA, 6, "c6", t0); !errors.Is(err, call.ErrCallNotActive) {
+		t.Errorf("Join group not active = %v, want ErrCallNotActive", err)
 	}
 	checkIndexes(t, s)
 }

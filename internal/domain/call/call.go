@@ -37,6 +37,9 @@ var (
 	ErrCallNotFound = errors.New("call not found")
 	// ErrChatForbidden — чат звонка недоступен (в личном звонке его нет).
 	ErrChatForbidden = errors.New("call chat is not available")
+	// ErrCallNotActive — разговор ещё не начался (неотвеченный личный вызов):
+	// войти в такую комнату обычным входом нельзя.
+	ErrCallNotActive = errors.New("call is not active")
 )
 
 // ID — идентификатор звонка (UUID).

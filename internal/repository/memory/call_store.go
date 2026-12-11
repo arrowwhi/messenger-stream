@@ -54,6 +54,9 @@ func (s *CallStore) Join(in call.JoinInput) (call.JoinResult, error) {
 	if target == nil && in.Kind != call.KindGroup {
 		return call.JoinResult{}, call.ErrCallNotFound
 	}
+	if target != nil && target.State != call.StateActive {
+		return call.JoinResult{}, call.ErrCallNotActive
+	}
 
 	old := s.oldSeats(in.Peer.UserID, true, in.Peer.ConnID)
 	if target != nil && !s.hasRoomFor(target, old) {
@@ -62,7 +65,7 @@ func (s *CallStore) Join(in call.JoinInput) (call.JoinResult, error) {
 
 	// Сначала — выход из других комнат: их события идут первыми.
 	var events []call.Event
-	events = s.leaveOtherRooms(events, old, target, in.Now)
+	events = s.leaveSeats(events, otherRooms(old, target), in.Now)
 
 	created := target == nil
 	if created {
@@ -104,6 +107,9 @@ func (s *CallStore) JoinGuest(callID call.ID, p call.Peer, now time.Time) (call.
 	if r == nil || r.Kind != call.KindGroup {
 		return call.JoinResult{}, call.ErrCallNotFound
 	}
+	if r.State != call.StateActive {
+		return call.JoinResult{}, call.ErrCallNotActive
+	}
 
 	old := s.oldSeats(0, false, p.ConnID)
 	if _, ok := r.Peer(p.ID); ok && !containsSeat(old, seatKey{callID, p.ID}) {
@@ -113,9 +119,25 @@ func (s *CallStore) JoinGuest(callID call.ID, p call.Peer, now time.Time) (call.
 		return call.JoinResult{}, call.ErrRoomFull
 	}
 
+	// Гость заменяет только место гостя в этой комнате. Любое другое прежнее
+	// место (в другой комнате или место пользователя на том же соединении)
+	// освобождается как обычный уход — с правилом закрытия комнаты.
+	var replace, leave []seatKey
+	for _, key := range old {
+		if prev, _ := s.rooms[key.callID].Peer(key.peerID); key.callID == r.ID && prev.IsGuest {
+			replace = append(replace, key)
+		} else {
+			leave = append(leave, key)
+		}
+	}
 	var events []call.Event
-	events = s.leaveOtherRooms(events, old, r, now)
-	events = s.replaceInRoom(events, old, r, now)
+	events = s.leaveSeats(events, leave, now)
+	if s.rooms[r.ID] != r {
+		// Уход закрыл саму комнату (в ней не осталось пользователей): гость не
+		// входит, а события закрытия нужно разослать.
+		return call.JoinResult{Result: call.Result{Events: events}}, call.ErrCallNotFound
+	}
+	events = s.replaceInRoom(events, replace, r, now)
 
 	p.UserID = 0
 	p.IsGuest = true
@@ -124,7 +146,10 @@ func (s *CallStore) JoinGuest(callID call.ID, p call.Peer, now time.Time) (call.
 	p.JoinedAt = now
 	s.addPeer(r, p)
 	events = append(events, call.PeerJoined{CallID: r.ID, ChatID: r.ChatID, Peer: p})
-	events = s.guestLine(events, r, p, call.ChatJoined, now)
+	if len(replace) == 0 {
+		// Замена места гостя — не вход: строка joined только при первом входе.
+		events = s.guestLine(events, r, p, call.ChatJoined, now)
+	}
 
 	return s.joinResult(r, p, events), nil
 }
@@ -393,15 +418,31 @@ func (s *CallStore) hasRoomFor(r *call.Room, old []seatKey) bool {
 	return free > 0
 }
 
-// leaveOtherRooms освобождает старые места вне target (PeerLeft{left} и
-// правило закрытия той комнаты).
-func (s *CallStore) leaveOtherRooms(events []call.Event, old []seatKey, target *call.Room, now time.Time) []call.Event {
+// otherRooms — прежние места вне target.
+func otherRooms(old []seatKey, target *call.Room) []seatKey {
+	var out []seatKey
 	for _, key := range old {
-		if target != nil && key.callID == target.ID {
+		if target == nil || key.callID != target.ID {
+			out = append(out, key)
+		}
+	}
+	return out
+}
+
+// leaveSeats освобождает места как обычный уход (PeerLeft{left} и правило
+// закрытия комнаты). Два места могут быть в одной комнате (место
+// пользователя и место соединения): если первый уход её закрыл, второе уже
+// ушло вместе с ней в CallEnded.Remaining.
+func (s *CallStore) leaveSeats(events []call.Event, keys []seatKey, now time.Time) []call.Event {
+	for _, key := range keys {
+		r := s.rooms[key.callID]
+		if r == nil {
 			continue
 		}
-		r := s.rooms[key.callID]
-		p, _ := r.Peer(key.peerID)
+		p, ok := r.Peer(key.peerID)
+		if !ok {
+			continue
+		}
 		events = s.removeAndClose(events, r, p, call.LeftByUser, r.LeaveEndReason(), now)
 	}
 	return events
@@ -433,13 +474,17 @@ func (s *CallStore) addPeer(r *call.Room, p call.Peer) {
 }
 
 // detach освобождает место p в r без проверки закрытия: PeerLeft, снятие
-// экрана, системная строка о госте.
+// экрана, системная строка о госте (кроме замены места).
 func (s *CallStore) detach(events []call.Event, r *call.Room, p call.Peer, reason call.LeftReason, now time.Time) []call.Event {
 	_, screenStopped := r.Remove(p.ID)
 	s.unindex(r.ID, p)
 	events = append(events, call.PeerLeft{CallID: r.ID, ChatID: r.ChatID, Peer: p, Reason: reason})
 	if screenStopped {
 		events = append(events, call.ScreenChanged{CallID: r.ID})
+	}
+	if reason == call.LeftReplaced {
+		// Замена места — не выход: системная строка не пишется.
+		return events
 	}
 	return s.guestLine(events, r, p, call.ChatLeft, now)
 }
