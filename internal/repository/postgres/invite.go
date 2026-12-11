@@ -46,14 +46,16 @@ func scanInvite(row pgx.Row, extra ...any) (user.Invite, error) {
 
 // Create вставляет инвайт под блокировкой строки автора в users: параллельные
 // Create одного автора выполняются по очереди, и подсчёт активных инвайтов не
-// устаревает между проверкой и вставкой. Если ctx уже в транзакции, работа
+// устаревает между проверкой и вставкой. Блокировка — FOR NO KEY UPDATE: она
+// не конфликтует с FOR KEY SHARE, который берут проверки внешних ключей при
+// вставке сессий и инвайтов этого пользователя. Если ctx уже в транзакции, работа
 // идёт в SAVEPOINT внутри неё.
 func (r *InviteRepo) Create(ctx context.Context, createdBy int64, code string) (user.Invite, error) {
 	var created user.Invite
 	err := r.pool.InTx(ctx, func(ctx context.Context) error {
 		var locked int64
 		if err := r.pool.QueryRow(ctx,
-			`SELECT id FROM users WHERE id = $1 FOR UPDATE`, createdBy).Scan(&locked); err != nil {
+			`SELECT id FROM users WHERE id = $1 FOR NO KEY UPDATE`, createdBy).Scan(&locked); err != nil {
 			return mapUserError(err)
 		}
 
