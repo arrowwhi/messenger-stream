@@ -124,6 +124,8 @@ interface PeerInfo {
 const TICK_MS = 200
 const STATS_EVERY = 10 // каждые 2 с
 const LEAVE_TIMEOUT_MS = 2_000
+/** Сколько помнить звонок, из которого вышли, чтобы не подхватить его запоздалый call.state. */
+const LEFT_CALL_MEMORY_MS = 10_000
 
 export function createCallEngine(deps: CallEngineDeps): CallEngine {
   return new Engine(deps)
@@ -142,6 +144,22 @@ class Engine implements CallEngine {
   private readonly unsubs: (() => void)[] = []
 
   private target: JoinTarget | null = null
+  /** Цель последнего входа — для `rejoin()` из `ended` (сам `target` обнуляется при завершении). */
+  private lastTarget: JoinTarget | null = null
+  /**
+   * Поколение звонка: растёт при каждом сбросе (вход, выход, завершение). Асинхронные шаги
+   * входа сверяют его после каждого `await` и молча прекращаются, если звонок уже другой.
+   */
+  private gen = 0
+  /**
+   * Звонки, из которых мы только что вышли (id → до какого момента помнить): их запоздалые
+   * `call.state` не подхватываем. Окно ограничено, чтобы не мешать честному повторному входу.
+   */
+  private leftCalls = new Map<string, number>()
+  /** Вышли, пока `call.join` был в пути: пришедший следом `call.state` — от него, не от Ф11. */
+  private abandonedJoins = 0
+  /** Повторный `call.screen.start` после повторного входа ещё не подтверждён. */
+  private screenResuming = false
   private withoutMic = false
   private callId: string | null = null
   private selfPeerId: string | null = null
@@ -233,7 +251,9 @@ class Engine implements CallEngine {
     const phase = this.state().phase
     if (phase !== 'idle' && phase !== 'ended' && phase !== 'failed') return Promise.resolve()
     this.resetCall()
+    const gen = this.gen
     this.target = target
+    this.lastTarget = target
     this.withoutMic = !!opts.withoutMic
     const isGuest = 'guest' in target
     this.store.setState({
@@ -251,7 +271,8 @@ class Engine implements CallEngine {
     this.ice.start()
     // Микрофон — синхронно, до любого await (жест пользователя в Safari).
     const mic = this.withoutMic ? Promise.resolve() : this.acquireMic(null)
-    return mic.then(() => this.sendJoin(false))
+    // Вышли, пока висел запрос микрофона, — не входим.
+    return mic.then(() => (gen === this.gen ? this.sendJoin(false) : undefined))
   }
 
   async leave(): Promise<void> {
@@ -259,6 +280,9 @@ class Engine implements CallEngine {
     const phase = this.state().phase
     if (phase === 'idle' || phase === 'ended') return
     this.leaving = true
+    if (callId) this.rememberLeft(callId)
+    // call.join в пути: его ack и call.state придут уже после выхода (см. sendJoin и onState).
+    if (this.joinInFlight) this.abandonedJoins++
     const req = callId
       ? this.sig.request('call.leave', { call_id: callId }).then(
           () => undefined,
@@ -271,6 +295,10 @@ class Engine implements CallEngine {
 
   rejoin(): Promise<void> {
     const phase = this.state().phase
+    if (phase === 'ended') {
+      const t = this.lastTarget
+      return t ? this.join(t, { withoutMic: this.withoutMic }) : Promise.resolve()
+    }
     if (!this.target) return Promise.resolve()
     if (phase === 'failed' && this.selfInfo === null && this.links.size === 0 && !this.micTrack) {
       // Вход не состоялся с самого начала — начать заново (микрофон снова из жеста).
@@ -281,7 +309,6 @@ class Engine implements CallEngine {
       this.patch({ phase: 'reconnecting', error: null })
       return this.sendJoin(true)
     }
-    if (phase === 'ended') return this.join(this.target, { withoutMic: this.withoutMic })
     return Promise.resolve()
   }
 
@@ -396,6 +423,7 @@ class Engine implements CallEngine {
   private async sendJoin(isRejoin: boolean): Promise<void> {
     const target = this.target
     if (!target || this.joinInFlight) return
+    const gen = this.gen
     this.joinInFlight = true
     if (isRejoin) this.rejoinPending = true
     this.counters.joins++
@@ -403,8 +431,17 @@ class Engine implements CallEngine {
     const payload = 'chatId' in target ? { chat_id: target.chatId } : {}
     try {
       const ack = await this.sig.request('call.join', payload)
+      if (gen !== this.gen) {
+        // Вышли, пока шёл вход: сервер всё же дал место — освобождаем его.
+        if (ack.call_id) this.leaveAbandoned(ack.call_id)
+        return
+      }
       if (ack.call_id && !this.callId) this.callId = ack.call_id
     } catch (e) {
+      if (gen !== this.gen) {
+        if (this.abandonedJoins > 0) this.abandonedJoins--
+        return
+      }
       this.rejoinPending = false
       const code = signalingErrorCode(e)
       if (this.state().phase === 'ended') return
@@ -419,8 +456,30 @@ class Engine implements CallEngine {
       }
       // При повторном входе без кода (канал снова оборвался) остаёмся в reconnecting и ждём ready.
     } finally {
-      this.joinInFlight = false
+      if (gen === this.gen) this.joinInFlight = false
     }
+  }
+
+  /**
+   * Освободить место в звонке, из которого мы уже вышли локально. Сервер снова посадил нас туда
+   * (ack или call.state запоздавшего входа), поэтому call.leave шлём каждый раз: повтор для
+   * уже свободного места вернёт безвредную ошибку `not_in_call`.
+   */
+  private leaveAbandoned(callId: string): void {
+    if (this.abandonedJoins > 0) this.abandonedJoins--
+    this.rememberLeft(callId)
+    this.log(`left call ${callId} that was joined after leave()`)
+    this.sig.request('call.leave', { call_id: callId }).catch(() => {})
+  }
+
+  private rememberLeft(callId: string): void {
+    this.leftCalls.set(callId, Date.now() + LEFT_CALL_MEMORY_MS)
+  }
+
+  private recentlyLeft(callId: string): boolean {
+    const now = Date.now()
+    for (const [id, until] of this.leftCalls) if (until <= now) this.leftCalls.delete(id)
+    return this.leftCalls.has(callId)
   }
 
   private onReady(recovered: boolean, callIds: string[]): void {
@@ -448,7 +507,15 @@ class Engine implements CallEngine {
 
   private async onState(st: CallState): Promise<void> {
     const phase = this.state().phase
-    if (this.leaving && phase === 'ended') return
+    if (phase === 'idle' || phase === 'ended') {
+      // Запоздалый call.state звонка, из которого мы уже вышли (в том числе call.join, отправленный
+      // до выхода), не подхватываем — иначе микрофон захватится без жеста и место останется занятым.
+      if (this.recentlyLeft(st.call_id) || this.abandonedJoins > 0) {
+        this.leaveAbandoned(st.call_id)
+        return
+      }
+    }
+    const wasRejoin = this.rejoinPending
     if (this.callId && st.call_id !== this.callId && this.rejoinPending) {
       // Повторный вход после обрыва попал в новый звонок: прежний закончился, пока нас не было.
       // Новый (пустой) звонок нам не нужен — выходим из него.
@@ -469,6 +536,7 @@ class Engine implements CallEngine {
       const selfPeer = st.peers.find((p) => p.peer_id === st.self_peer_id)
       const isGuest = selfPeer?.is_guest ?? false
       this.target = isGuest ? { guest: true } : { chatId: st.chat_id }
+      this.lastTarget = this.target
       this.store.setState({
         ...initialCallState(),
         phase: 'joining',
@@ -515,8 +583,19 @@ class Engine implements CallEngine {
       selfPeerId: st.self_peer_id,
       error: null,
     })
+    // Повторный вход снимает наш показ на сервере (screen_peer_id: null), но захват экрана
+    // жив — не гасим его, а просим показ заново: зрителям не нужно ждать, а нам — снова
+    // выбирать окно.
+    const sharingLive = wasRejoin && newSelf && this.screenTrack?.readyState === 'live'
+    const resumeScreen = sharingLive && st.screen_peer_id === null
+    // Пока нас не было, показывать начал другой — наш показ гаснет (setScreenSharer), сообщаем.
+    const lostScreen =
+      sharingLive && st.screen_peer_id !== null && st.screen_peer_id !== st.self_peer_id
+    if (resumeScreen) this.screenResuming = true
     this.setScreenSharer(st.screen_peer_id)
     this.startTimer()
+    if (resumeScreen) void this.resumeScreenShare(st.call_id)
+    if (lostScreen) this.emit({ type: 'screen_busy' })
 
     if (newSelf) {
       // Мы вошли (или вошли заново): шлём offer каждому. Живые соединения не закрываем —
@@ -888,10 +967,16 @@ class Engine implements CallEngine {
 
   /** getUserMedia вызывается синхронно (в requestMic) — безопасно из жеста. */
   private acquireMic(deviceId: string | null): Promise<void> {
+    const gen = this.gen
     const prevStatus = this.state().mic.status
     const p = requestMic(this.md, deviceId)
     if (prevStatus !== 'live') this.patch({ mic: { ...this.state().mic, status: 'pending' } })
     return p.then((r) => {
+      if (gen !== this.gen) {
+        // Пока спрашивали разрешение, звонок закончился (или начался другой) — поток не нужен.
+        if (!('error' in r)) r.stream.getTracks().forEach((t) => t.stop())
+        return
+      }
       if ('error' in r) {
         // Новое устройство не открылось, но старое живо — остаёмся на нём.
         if (this.micTrack && this.micTrack.readyState === 'live') {
@@ -991,7 +1076,11 @@ class Engine implements CallEngine {
   // =================== экран ===================
 
   private setScreenSharer(peerId: string | null): void {
-    if (peerId !== this.selfPeerId && this.screenTrack) {
+    if (
+      peerId !== this.selfPeerId &&
+      this.screenTrack &&
+      !(this.screenResuming && peerId === null)
+    ) {
       // Сервер снял наш показ (или показывает другой) — гасим у себя без кадра.
       this.dropLocalScreen()
     }
@@ -999,6 +1088,31 @@ class Engine implements CallEngine {
     if (st.screen.sharerPeerId !== peerId)
       this.patch({ screen: { ...st.screen, sharerPeerId: peerId } })
     this.refreshScreenStream()
+  }
+
+  /** Повторить `call.screen.start` после повторного входа, не трогая захват. */
+  private async resumeScreenShare(callId: string): Promise<void> {
+    const gen = this.gen
+    const track = this.screenTrack
+    try {
+      await this.sig.request('call.screen.start', { call_id: callId })
+      if (gen !== this.gen || this.screenTrack !== track) return
+      this.screenResuming = false
+      this.patch({ screen: { ...this.state().screen, sharerPeerId: this.selfPeerId } })
+      this.refreshScreenStream()
+    } catch (e) {
+      if (gen !== this.gen) return
+      this.screenResuming = false
+      const code = signalingErrorCode(e)
+      // Кадр call.screen о чужом показе мог прийти раньше ошибки и уже погасить захват —
+      // сообщить о занятом экране всё равно нужно.
+      if (code === 'screen_busy') this.emit({ type: 'screen_busy' })
+      if (this.screenTrack !== track) return
+      this.dropLocalScreen()
+      this.refreshScreenStream()
+      if (code !== 'screen_busy')
+        this.fail(code ?? 'screen', 'Показ экрана прервался при переподключении', e)
+    }
   }
 
   private refreshScreenStream(): void {
@@ -1119,6 +1233,7 @@ class Engine implements CallEngine {
   ): void {
     if (this.state().phase === 'ended') return
     this.resetCall()
+    this.target = null
     this.patch({
       phase: 'ended',
       endReason: reason,
@@ -1133,6 +1248,8 @@ class Engine implements CallEngine {
 
   /** Закрыть всё локальное, не трогая фазу. */
   private resetCall(): void {
+    this.gen++
+    this.screenResuming = false
     this.stopTimer()
     this.closeAllLinks()
     for (const t of this.replacementTimers.values()) clearTimeout(t)
