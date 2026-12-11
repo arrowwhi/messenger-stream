@@ -5,8 +5,13 @@
 // будет работать переход к цитате. Пока окно оторвано, новые сообщения в него не
 // вставляются — их покажет догрузка вниз или «вниз» (`jumpToLatest`).
 //
+// Пока окно грузится (открытие, «вниз»), пришедшие сообщения этого чата копятся и
+// вливаются в окно после загрузки, если оно встало у конца.
+//
 // Неотправленные (`pending`) лежат отдельно по чатам и в ленте всегда идут в конце,
-// в порядке ввода. Их отправку ведёт features/send-message, здесь — только состояние.
+// в порядке ввода. Неотправленное снимается, только когда сообщение с его `client_id`
+// попало в окно — откуда угодно: ответ REST, `message.new`, загрузка истории. Отправку
+// ведёт features/send-message, здесь — только состояние.
 
 import { create } from 'zustand'
 import { api, historyEdges, isAborted, isApiError, mergeById, type S } from '@/api'
@@ -54,8 +59,9 @@ export interface ConversationActions {
   /** После восстановления связи: догрузить новое, пока `has_more_after`. */
   catchUp(): Promise<void>
   /**
-   * Сообщение пришло (ответ REST или `message.new`): снимает неотправленное с тем же
-   * `client_id` и вставляет в окно, если оно открыто на этом чате и стоит у конца.
+   * Сообщение пришло (ответ REST или `message.new`). Окно этого чата у конца — вставляет
+   * его и снимает неотправленное с тем же `client_id`; окно грузится — откладывает до конца
+   * загрузки; иначе своё неотправленное помечает `sent` (сервер принял, повторять не нужно).
    */
   receive(message: S['Message'], meId: number): void
   /** Реакции сообщения изменились (`message.reaction`). */
@@ -93,10 +99,83 @@ export const useConversationStore = create<ConversationState & ConversationActio
   let controller = new AbortController()
   let lastOpen: { chatId: number; params: OpenParams } | null = null
 
+  /** Окно загружается целиком (открытие, «вниз»): сообщения копятся в `buffered`. */
+  let loadingWindow = false
+  let buffered: S['Message'][] = []
+
   const restart = () => {
     controller.abort()
     controller = new AbortController()
+    loadingWindow = false
+    buffered = []
     return controller.signal
+  }
+
+  /** Снять неотправленные открытого чата, которые уже есть в окне. */
+  const pruneDelivered = () => {
+    const { chatId, items, pending } = get()
+    if (chatId === null) return
+    const list = pending[chatId]
+    if (!list?.length) return
+    const delivered = new Set<string>()
+    for (const m of items) if (m.client_id) delivered.add(m.client_id)
+    const rest = list.filter((p) => !delivered.has(p.clientId))
+    if (rest.length === list.length) return
+    set((st) => {
+      const next = { ...st.pending }
+      if (rest.length) next[chatId] = rest
+      else delete next[chatId]
+      return { pending: next }
+    })
+  }
+
+  /** Своё неотправленное принято сервером, но окна для него нет. */
+  const markSent = (message: S['Message'], meId: number) => {
+    if (message.author_id !== meId || !message.client_id) return
+    get().updatePending(message.chat_id, message.client_id, {
+      status: 'sent',
+      error: undefined,
+    })
+  }
+
+  /**
+   * Новое окно получено. Если оно у конца — влить накопленное за время загрузки; если
+   * сервер говорит, что после него есть ещё (последняя страница успела устареть), —
+   * догрузить хвост.
+   */
+  const settleWindow = async (chatId: number, signal: AbortSignal, latest: boolean) => {
+    const pendingBuffer = buffered
+    loadingWindow = false
+    buffered = []
+    if (!get().hasMoreAfter && pendingBuffer.length) {
+      set((st) => ({ items: mergeById(st.items, pendingBuffer) }))
+    }
+    pruneDelivered()
+    if (latest && get().hasMoreAfter) await loadTail(chatId, signal)
+  }
+
+  /** Догрузить новое после последнего в окне, пока сервер говорит, что есть ещё. */
+  const loadTail = async (chatId: number, signal: AbortSignal) => {
+    for (;;) {
+      const last = get().items.at(-1)
+      try {
+        const page = await api.messages.list(
+          chatId,
+          last ? { after: last.id, limit: PAGE_SIZE } : { limit: PAGE_SIZE },
+          { signal },
+        )
+        if (signal.aborted) return
+        noteSuccess()
+        set((st) => ({ items: mergeById(st.items, page.items), hasMoreAfter: page.has_more_after }))
+        pruneDelivered()
+        if (!page.has_more_after || page.items.length === 0) return
+      } catch (e) {
+        if (isAborted(e) || signal.aborted) return
+        noteError(e)
+        if (isUnavailableError(e)) get().markUnavailable(chatId)
+        return
+      }
+    }
   }
 
   /** Ошибка запроса окна: отмена — тишина, network — флаг «нет связи». */
@@ -117,6 +196,7 @@ export const useConversationStore = create<ConversationState & ConversationActio
     async open(chatId, params) {
       lastOpen = { chatId, params }
       const signal = restart()
+      loadingWindow = true
       const unreadAfterId = params.unreadCount > 0 ? params.myLastReadId : null
       set({ ...initialWindow, chatId, status: 'loading', unreadAfterId })
       try {
@@ -136,8 +216,12 @@ export const useConversationStore = create<ConversationState & ConversationActio
           hasMoreAfter: page.has_more_after,
           windowSeq: s.windowSeq + 1,
         }))
+        // Открытие вокруг непрочитанных оставляет окно оторванным намеренно.
+        await settleWindow(chatId, signal, unreadAfterId === null)
       } catch (e) {
         if (isAborted(e) || signal.aborted) return
+        loadingWindow = false
+        buffered = []
         noteError(e)
         if (isUnavailableError(e)) set({ status: 'unavailable', error: e })
         else set({ status: 'error', error: e })
@@ -149,7 +233,7 @@ export const useConversationStore = create<ConversationState & ConversationActio
     },
 
     close() {
-      controller.abort()
+      restart()
       lastOpen = null
       set({ ...initialWindow })
     },
@@ -199,6 +283,7 @@ export const useConversationStore = create<ConversationState & ConversationActio
           hasMoreAfter: page.has_more_after,
           newerStatus: 'idle',
         }))
+        pruneDelivered()
       } catch (e) {
         if (isAborted(e) || signal.aborted) return
         noteError(e)
@@ -210,6 +295,7 @@ export const useConversationStore = create<ConversationState & ConversationActio
       const { chatId, status } = get()
       if (chatId === null || status !== 'ready') return
       const signal = restart()
+      loadingWindow = true
       set({ newerStatus: 'loading' })
       try {
         const page = await api.messages.list(chatId, { limit: PAGE_SIZE }, { signal })
@@ -223,8 +309,11 @@ export const useConversationStore = create<ConversationState & ConversationActio
           newerStatus: 'idle',
           windowSeq: s.windowSeq + 1,
         }))
+        await settleWindow(chatId, signal, true)
       } catch (e) {
         if (isAborted(e) || signal.aborted) return
+        loadingWindow = false
+        buffered = []
         noteError(e)
         set({ newerStatus: 'error' })
       }
@@ -237,38 +326,25 @@ export const useConversationStore = create<ConversationState & ConversationActio
         await get().retryOpen()
         return
       }
-      if (status !== 'ready' || get().hasMoreAfter) return
-      const signal = controller.signal
-      // Догружаем хвост страницами, пока сервер говорит, что есть ещё.
-      for (;;) {
-        const { items } = get()
-        const last = items.at(-1)
-        try {
-          const page = await api.messages.list(
-            chatId,
-            last ? { after: last.id, limit: PAGE_SIZE } : { limit: PAGE_SIZE },
-            { signal },
-          )
-          if (signal.aborted) return
-          noteSuccess()
-          set((s) => ({ items: mergeById(s.items, page.items) }))
-          if (!page.has_more_after || page.items.length === 0) return
-        } catch (e) {
-          if (isAborted(e) || signal.aborted) return
-          noteError(e)
-          if (isUnavailableError(e)) get().markUnavailable(chatId)
-          return
-        }
-      }
+      if (status !== 'ready' || get().hasMoreAfter || loadingWindow) return
+      await loadTail(chatId, controller.signal)
     },
 
     receive(message, meId) {
       const { chatId, status, hasMoreAfter } = get()
-      if (message.author_id === meId && message.client_id) {
-        get().removePending(message.chat_id, message.client_id)
+      if (message.chat_id === chatId) {
+        if (loadingWindow) {
+          buffered.push(message)
+          markSent(message, meId)
+          return
+        }
+        if (status === 'ready' && !hasMoreAfter) {
+          set((s) => ({ items: mergeById(s.items, [message]) }))
+          pruneDelivered()
+          return
+        }
       }
-      if (message.chat_id !== chatId || status !== 'ready' || hasMoreAfter) return
-      set((s) => ({ items: mergeById(s.items, [message]) }))
+      markSent(message, meId)
     },
 
     setReactions(chatId, messageId, reactions) {
@@ -284,7 +360,7 @@ export const useConversationStore = create<ConversationState & ConversationActio
 
     markUnavailable(chatId) {
       if (get().chatId !== chatId) return
-      controller.abort()
+      restart()
       set({ status: 'unavailable', items: [] })
     },
 

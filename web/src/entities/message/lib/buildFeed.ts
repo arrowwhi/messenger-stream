@@ -86,7 +86,7 @@ function fromPending(p: PendingMessage, meId: number): FeedMessage {
     reactions: [],
     createdAt: p.createdAt,
     own: true,
-    status: p.status === 'failed' ? 'failed' : 'sending',
+    status: p.status === 'failed' ? 'failed' : p.status === 'sent' ? 'sent' : 'sending',
     error: p.error,
   }
 }
@@ -143,7 +143,13 @@ export function buildFeed(
     pushMessage(fromServer(m, opts))
   }
 
+  // Неотправленное, которое уже есть в окне (пришло загрузкой истории раньше, чем его
+  // сняли из очереди), второй раз не рисуем: иначе два пузыря с одним ключом.
+  const delivered = new Set<string>()
+  for (const m of items) if (m.client_id) delivered.add(m.client_id)
+
   for (const p of pending) {
+    if (delivered.has(p.clientId)) continue
     pushDay(p.createdAt)
     pushMessage(fromPending(p, opts.meId))
   }
