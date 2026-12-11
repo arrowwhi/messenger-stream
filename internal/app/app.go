@@ -1,7 +1,7 @@
 // Package app собирает зависимости вручную и запускает сервис.
 //
 // Порядок: конфиг → логгер → пул PostgreSQL → миграции → проверки здоровья →
-// HTTP-сервер и маршруты. Остановка: сервер инфраструктуры ловит SIGINT/SIGTERM,
+// репозитории и usecase (auth) с фоновой чисткой сессий → HTTP-сервер и маршруты. Остановка: сервер инфраструктуры ловит SIGINT/SIGTERM,
 // дожидается текущих запросов (SHUTDOWN_TIMEOUT), затем закрывается пул.
 // Новые зависимости (репозитории, usecase, хаб WebSocket) добавляются сюда же
 // явным кодом — без DI-контейнеров.
@@ -9,16 +9,20 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/arrowwhi/infrastructure/observability/health"
 
 	"github.com/arrowwhi/messenger-stream/internal/config"
 	"github.com/arrowwhi/messenger-stream/internal/pkg/logger"
+	"github.com/arrowwhi/messenger-stream/internal/pkg/password"
 	"github.com/arrowwhi/messenger-stream/internal/repository/postgres"
 	transporthttp "github.com/arrowwhi/messenger-stream/internal/transport/http"
 	"github.com/arrowwhi/messenger-stream/internal/transport/http/handler"
+	"github.com/arrowwhi/messenger-stream/internal/usecase/auth"
 	"github.com/arrowwhi/messenger-stream/web"
 )
 
@@ -73,9 +77,23 @@ func Run(ctx context.Context, envFile string) error {
 	}
 
 	checks := health.New()
-	checks.Register("postgres", pool.Healthcheck)
+	checks.Register("postgres", readinessCheck("postgres", pool.Healthcheck))
 
-	// --- репозитории, usecase: появятся с этапа 1 ---
+	// --- репозитории, usecase ---
+	authSvc, err := newAuthService(pool, password.DefaultCost)
+	if err != nil {
+		return err
+	}
+
+	// Фоновая чистка просроченных сессий; останавливается вместе с сервером
+	// (до закрытия пула — defer выполняется раньше pool.Close).
+	bgCtx, stopBackground := context.WithCancel(ctx)
+	var background sync.WaitGroup
+	background.Go(func() { runSessionCleanup(bgCtx, authSvc, sessionCleanupInterval) })
+	defer func() {
+		stopBackground()
+		background.Wait()
+	}()
 
 	// --- http ---
 	srv, err := transporthttp.NewServer(cfg.HTTP, cfg.App.ShutdownTimeout, checks)
@@ -88,7 +106,14 @@ func Run(ctx context.Context, envFile string) error {
 		logger.Warn(ctx).Msg("frontend is not embedded (web/dist is empty): serving a stub page")
 	}
 
-	transporthttp.RegisterRoutes(srv.Router(), transporthttp.RouterDeps{SPA: spa})
+	transporthttp.RegisterRoutes(srv.Router(), transporthttp.RouterDeps{
+		SPA: spa,
+		API: &transporthttp.APIDeps{
+			Auth:          authSvc,
+			PublicOrigin:  cfg.HTTP.PublicOrigin,
+			SecureCookies: cfg.HTTP.SecureCookies(),
+		},
+	})
 
 	// --- запуск ---
 	if err := srv.Run(ctx); err != nil {
@@ -118,4 +143,69 @@ func migrate(ctx context.Context, pool *postgres.Pool) error {
 	logger.Info(ctx).Int64("schema_version", schema).Msg("migrations applied")
 
 	return nil
+}
+
+// sessionCleanupInterval — как часто удалять просроченные сессии.
+const sessionCleanupInterval = time.Hour
+
+// newAuthService собирает сценарии доступа поверх пула: репозитории,
+// транзакции и bcrypt с заданной стоимостью.
+func newAuthService(pool *postgres.Pool, bcryptCost int) (*auth.Service, error) {
+	hasher, err := password.New(bcryptCost)
+	if err != nil {
+		return nil, err
+	}
+	svc, err := auth.NewService(auth.Deps{
+		Users:    postgres.NewUserRepo(pool),
+		Sessions: postgres.NewSessionRepo(pool),
+		Invites:  postgres.NewInviteRepo(pool),
+		Tx:       postgres.NewTransactor(pool),
+		Hasher:   hasher,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("build auth service: %w", err)
+	}
+	return svc, nil
+}
+
+// sessionCleaner — то, что умеет удалять просроченные сессии (auth.Service).
+type sessionCleaner interface {
+	DeleteExpiredSessions(ctx context.Context) (int64, error)
+}
+
+// runSessionCleanup удаляет просроченные сессии сразу и затем раз в interval,
+// пока ctx не отменён. Ошибка одного прохода только пишется в лог.
+func runSessionCleanup(ctx context.Context, c sessionCleaner, interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		n, err := c.DeleteExpiredSessions(ctx)
+		switch {
+		case err != nil && ctx.Err() == nil:
+			logger.Warn(ctx).Err(err).Msg("delete expired sessions failed")
+		case n > 0:
+			logger.Info(ctx).Int64("deleted", n).Msg("expired sessions deleted")
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+// errUnavailable — обезличенная причина для /ready: отчёт виден снаружи, а
+// текст ошибки драйвера может содержать хост, порт и имя пользователя базы.
+var errUnavailable = errors.New("unavailable")
+
+// readinessCheck оборачивает проверку зависимости для /ready: наружу уходит
+// только «unavailable», полный текст ошибки — в лог.
+func readinessCheck(name string, check health.CheckFunc) health.CheckFunc {
+	return func(ctx context.Context) error {
+		if err := check(ctx); err != nil {
+			logger.Warn(ctx).Err(err).Str("check", name).Msg("readiness check failed")
+			return errUnavailable
+		}
+		return nil
+	}
 }

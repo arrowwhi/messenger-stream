@@ -49,9 +49,19 @@ func (a App) IsProd() bool { return a.Env == EnvProd }
 type HTTP struct {
 	Host string
 	Port string
-	// PublicURL — внешний адрес сервиса (https://…). Сейчас необязателен; на этапе 1
-	// по нему будут проверяться Origin и включаться флаг Secure у cookie.
+	// PublicURL — внешний адрес сервиса (https://…). В prod обязателен и должен
+	// быть https; в dev может быть пустым.
 	PublicURL string
+	// PublicOrigin — origin PUBLIC_URL («схема://хост[:порт]») для проверки
+	// заголовка Origin; пусто, если PUBLIC_URL не задан (dev: Origin сверяется
+	// с Host запроса).
+	PublicOrigin string
+}
+
+// SecureCookies сообщает, ставить ли флаг Secure у cookie: да, если
+// PUBLIC_URL начинается с https.
+func (h HTTP) SecureCookies() bool {
+	return strings.HasPrefix(h.PublicOrigin, "https://")
 }
 
 type Postgres struct {
@@ -138,6 +148,18 @@ func (c *Config) validate(p *parser) {
 		u, err := url.Parse(c.HTTP.PublicURL)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 			p.add(fmt.Sprintf("PUBLIC_URL: %q must be an absolute http(s) URL", c.HTTP.PublicURL))
+		} else {
+			c.HTTP.PublicOrigin = strings.ToLower(u.Scheme + "://" + u.Host)
+		}
+	}
+	// В prod cookie сессии обязаны быть Secure, а Origin — сверяться с
+	// настоящим внешним адресом.
+	if c.App.Env == EnvProd {
+		switch {
+		case c.HTTP.PublicURL == "":
+			p.add("PUBLIC_URL is required in prod")
+		case !strings.HasPrefix(c.HTTP.PublicOrigin, "https://") && c.HTTP.PublicOrigin != "":
+			p.add(fmt.Sprintf("PUBLIC_URL: %q must be https in prod", c.HTTP.PublicURL))
 		}
 	}
 
