@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, type S } from '@/api'
 import { getConversation, useConversationStore } from '@/entities/message'
+import { useSessionStore } from '@/entities/session'
 import { reactToMessage, receiveReactions, resetReactions } from './reactToMessage'
 
 const set = vi.hoisted(() => vi.fn())
@@ -76,6 +77,7 @@ beforeEach(() => {
   calls = []
   server = null
   resetReactions()
+  useSessionStore.setState({ user: { id: ME } as unknown as S['Me'] })
   toastShow.mockReset()
   set
     .mockReset()
@@ -158,5 +160,15 @@ describe('reactToMessage', () => {
     calls[0]!.d.resolve()
     await flush()
     expect(shown()).toEqual(reactionsOf('😂'))
+  })
+
+  it('сессия сменилась во время повтора — следующий запрос не уходит', async () => {
+    reactToMessage(CHAT, MSG, '👍', ME)
+    await flush()
+    useSessionStore.setState({ user: { id: 99 } as unknown as S['Me'] })
+    calls[0]!.d.reject(unavailable())
+    await flush()
+    expect(calls).toHaveLength(1)
+    expect(toastShow).not.toHaveBeenCalled()
   })
 })

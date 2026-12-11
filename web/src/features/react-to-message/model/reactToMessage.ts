@@ -19,6 +19,7 @@ import {
   withMyReaction,
   type Emoji,
 } from '@/entities/message'
+import { useSessionStore } from '@/entities/session'
 import { toast } from '@/shared/ui'
 
 type Reactions = S['Reaction'][]
@@ -42,17 +43,27 @@ function currentReactions(messageId: number): Reactions | null {
 /** Отправлять последнее желаемое, пока оно расходится с подтверждённым сервером. */
 async function pump(messageId: number, chain: Chain): Promise<void> {
   for (;;) {
+    // Сессия сменилась (выход, вход другим) — не отправлять чужое с новой кукой.
+    if (!sameSession(chain)) {
+      finish(messageId, chain)
+      return
+    }
     const want = chain.desired
     if (myReaction(chain.confirmed, chain.meId) === want) break
     // Оба запроса идемпотентны: при 5xx, 429 и обрыве их можно повторить (withRetry).
     try {
-      const result = await withRetry(() =>
-        want === null
+      const result = await withRetry(() => {
+        if (!sameSession(chain)) throw new SessionChanged()
+        return want === null
           ? api.reactions.remove(messageId)
-          : api.reactions.set(messageId, { emoji: want }),
-      )
+          : api.reactions.set(messageId, { emoji: want })
+      })
       chain.confirmed = result.reactions
-    } catch {
+    } catch (e) {
+      if (e instanceof SessionChanged) {
+        finish(messageId, chain)
+        return
+      }
       // Пока шёл запрос, нажали ещё раз — попробуем отправить новое желаемое.
       if (chain.desired !== want) continue
       if (!finish(messageId, chain)) return
@@ -68,6 +79,14 @@ async function pump(messageId: number, chain: Chain): Promise<void> {
     getConversation().setReactions(chain.chatId, messageId, chain.confirmed)
   }
 }
+
+/** Цепочка начата в текущей сессии. */
+function sameSession(chain: Chain): boolean {
+  return useSessionStore.getState().user?.id === chain.meId
+}
+
+/** Повтор прерван: пользователь сменился. */
+class SessionChanged extends Error {}
 
 /** Снять цепочку; false — её уже сбросили (`resetReactions`), показ не трогать. */
 function finish(messageId: number, chain: Chain): boolean {
@@ -121,7 +140,7 @@ export function receiveReactions(chatId: number, messageId: number, reactions: R
   )
 }
 
-/** Сбросить цепочки (тесты). */
+/** Сбросить цепочки (выход из сессии, тесты). */
 export function resetReactions(): void {
   chains.clear()
 }

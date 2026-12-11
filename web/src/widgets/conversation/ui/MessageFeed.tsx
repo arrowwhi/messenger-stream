@@ -170,6 +170,7 @@ export function MessageFeed({ chat, meId, ref }: MessageFeedProps) {
   const newerStatus = useConversationStore((s) => s.newerStatus)
   const unreadAfterId = useConversationStore((s) => s.unreadAfterId)
   const windowSeq = useConversationStore((s) => s.windowSeq)
+  const jumping = useConversationStore((s) => s.jumping)
   const loadOlder = useConversationStore((s) => s.loadOlder)
   const loadNewer = useConversationStore((s) => s.loadNewer)
   const jumpToLatest = useConversationStore((s) => s.jumpToLatest)
@@ -545,7 +546,7 @@ export function MessageFeed({ chat, meId, ref }: MessageFeedProps) {
         aria-live="polite"
         aria-relevant="additions"
         aria-label="Сообщения"
-        aria-busy={status === 'loading' || olderStatus === 'loading' || undefined}
+        aria-busy={status === 'loading' || olderStatus === 'loading' || jumping || undefined}
         tabIndex={0}
         onScroll={onScroll}
         onWheel={releasePin}
@@ -560,6 +561,11 @@ export function MessageFeed({ chat, meId, ref }: MessageFeedProps) {
           {body}
         </div>
       </div>
+      {jumping && (
+        <div className={styles.jumping}>
+          <Spinner size={20} label="Загружаем сообщение" />
+        </div>
+      )}
       {showDown && (
         <button
           type="button"

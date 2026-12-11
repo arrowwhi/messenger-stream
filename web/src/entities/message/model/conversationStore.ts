@@ -55,6 +55,8 @@ export interface ConversationState {
   pending: Record<number, PendingMessage[]>
   /** Последний запрос не дошёл до сервера (`network`); сбрасывается первым удачным. */
   networkDown: boolean
+  /** Переход к цитате грузит окно `around` (окно пока прежнее). */
+  jumping: boolean
 }
 
 export interface ConversationActions {
@@ -131,6 +133,7 @@ export const useConversationStore = create<ConversationState & ConversationActio
   const restart = () => {
     jumpController.abort()
     jumpSeen = null
+    if (get().jumping) set({ jumping: false })
     controller.abort()
     controller = new AbortController()
     loadingWindow = false
@@ -273,6 +276,7 @@ export const useConversationStore = create<ConversationState & ConversationActio
     windowSeq: 0,
     pending: {},
     networkDown: false,
+    jumping: false,
 
     async open(chatId, params) {
       lastOpen = { chatId, params }
@@ -412,8 +416,11 @@ export const useConversationStore = create<ConversationState & ConversationActio
       const windowSignal = controller.signal
       const seen: S['Message'][] = []
       jumpSeen = seen
+      set({ jumping: true })
       const stop = () => {
         if (jumpSeen === seen) jumpSeen = null
+        // Индикатор снимает только последний переход (прежний отменён новым).
+        if (jumpController === own) set({ jumping: false })
       }
       try {
         const page = await api.messages.list(

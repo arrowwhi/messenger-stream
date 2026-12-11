@@ -13,6 +13,7 @@ import { resetChats, startChatsSync } from '@/entities/chat'
 import { useSessionStore, type SessionStatus } from '@/entities/session'
 import { putUsers, resetUsers } from '@/entities/user'
 import { AUTH_TEXT, isLogoutInProgress } from '@/features/auth'
+import { resetReactions } from '@/features/react-to-message'
 import { resetSendState } from '@/features/send-message'
 import { resetMembers } from '@/features/chat-members'
 import { connectRealtimeSource, resetTyping } from '@/shared/realtime'
@@ -41,6 +42,7 @@ function onSessionClosed(): void {
   resetUsers()
   resetTyping()
   resetSendState()
+  resetReactions()
   resetMembers()
 }
 

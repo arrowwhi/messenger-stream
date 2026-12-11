@@ -67,9 +67,11 @@ describe('jumpTo', () => {
   it('оригинала нет — окно и подгрузка старых не отменяются', async () => {
     void useConversationStore.getState().loadOlder()
     const jump = useConversationStore.getState().jumpTo(5)
+    expect(useConversationStore.getState().jumping).toBe(true)
     expect(replies.map((r) => r.params.around ?? r.params.before)).toEqual([100, 5])
     replies[1]!.resolve(page([7, 8], true, true))
     expect(await jump).toBe('missing')
+    expect(useConversationStore.getState().jumping).toBe(false)
     expect(ids()).toEqual([100, 101, 102])
 
     replies[0]!.resolve(page([98, 99], false, true))
@@ -87,6 +89,7 @@ describe('jumpTo', () => {
     useConversationStore.getState().receive(msg(103), ME)
     replies[0]!.resolve(page([49, 50, 51, 102], true, false))
     expect(await far).toBe('ok')
+    expect(useConversationStore.getState().jumping).toBe(false)
     expect(ids()).toEqual([49, 50, 51, 102, 103])
     expect(useConversationStore.getState().windowSeq).toBe(seq + 1)
   })
