@@ -25,7 +25,7 @@ make up / make down       # full stack in Docker (APP_PORT / POSTGRES_PORT overr
 make lint                 # golangci-lint v2 (config includes the `integration` build tag)
 make fmt                  # gofumpt + prettier
 make test                 # unit tests: go test -race -count=1 ./...  (no network, no Docker)
-make test-integration     # testcontainers Postgres 17, -tags=integration ./internal/repository/...
+make test-integration     # testcontainers Postgres 17, -tags=integration ./internal/...
 ```
 
 Single test: `go test -race -count=1 -run TestName ./internal/config/`.

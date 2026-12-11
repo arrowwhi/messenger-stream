@@ -12,6 +12,8 @@ import (
 type RouterDeps struct {
 	// SPA отдаёт встроенный фронтенд на всех путях, не занятых API.
 	SPA http.Handler
+	// WS обслуживает WebSocket на /ws (сейчас — временный эхо-обработчик).
+	WS http.Handler
 }
 
 // RegisterRoutes регистрирует маршруты сервиса на роутере сервера.
@@ -27,7 +29,8 @@ func RegisterRoutes(r chi.Router, d RouterDeps) {
 		api.MethodNotAllowed(handler.APINotFound)
 	})
 
-	// /ws появится на этапе 2 (пакет transport/ws).
+	// Апгрейд до WebSocket — только GET; другие методы получат 405, а не SPA.
+	r.Method(http.MethodGet, "/ws", d.WS)
 
 	r.Handle("/*", d.SPA)
 }

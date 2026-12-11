@@ -2,7 +2,8 @@
 //
 // Порядок: конфиг → логгер → пул PostgreSQL → миграции → проверки здоровья →
 // HTTP-сервер и маршруты. Остановка: сервер инфраструктуры ловит SIGINT/SIGTERM,
-// дожидается текущих запросов (SHUTDOWN_TIMEOUT), затем закрывается пул.
+// дожидается текущих запросов, затем хуком закрывает WebSocket-соединения
+// (всё в пределах SHUTDOWN_TIMEOUT), после этого закрывается пул.
 // Новые зависимости (репозитории, usecase, хаб WebSocket) добавляются сюда же
 // явным кодом — без DI-контейнеров.
 package app
@@ -19,6 +20,7 @@ import (
 	"github.com/arrowwhi/messenger-stream/internal/repository/postgres"
 	transporthttp "github.com/arrowwhi/messenger-stream/internal/transport/http"
 	"github.com/arrowwhi/messenger-stream/internal/transport/http/handler"
+	"github.com/arrowwhi/messenger-stream/internal/transport/ws"
 	"github.com/arrowwhi/messenger-stream/web"
 )
 
@@ -77,8 +79,14 @@ func Run(ctx context.Context, envFile string) error {
 
 	// --- репозитории, usecase: появятся с этапа 1 ---
 
+	// --- websocket: временный эхо-обработчик до хаба этапа 2 ---
+	// Захваченные соединения http.Server при остановке не закрывает — это
+	// делает хук остановки.
+	wsEcho := ws.NewEcho(ws.EchoConfig{})
+
 	// --- http ---
-	srv, err := transporthttp.NewServer(cfg.HTTP, cfg.App.ShutdownTimeout, checks)
+	srv, err := transporthttp.NewServer(cfg.HTTP, transporthttp.DefaultTimeouts(cfg.App.ShutdownTimeout), checks,
+		wsEcho.Shutdown)
 	if err != nil {
 		return err
 	}
@@ -88,7 +96,7 @@ func Run(ctx context.Context, envFile string) error {
 		logger.Warn(ctx).Msg("frontend is not embedded (web/dist is empty): serving a stub page")
 	}
 
-	transporthttp.RegisterRoutes(srv.Router(), transporthttp.RouterDeps{SPA: spa})
+	transporthttp.RegisterRoutes(srv.Router(), transporthttp.RouterDeps{SPA: spa, WS: wsEcho})
 
 	// --- запуск ---
 	if err := srv.Run(ctx); err != nil {

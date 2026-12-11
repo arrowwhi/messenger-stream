@@ -3,7 +3,8 @@ module github.com/arrowwhi/messenger-stream
 go 1.27.0
 
 require (
-	github.com/arrowwhi/infrastructure v0.0.0-20261111103740-122ee748f82a
+	github.com/arrowwhi/infrastructure v0.0.0-20261211073407-135bf74039f1
+	github.com/coder/websocket v1.8.16
 	github.com/go-chi/chi/v5 v5.5.0
 	github.com/jackc/pgx/v5 v5.10.0
 	github.com/joho/godotenv v1.5.1
