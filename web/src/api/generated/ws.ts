@@ -22,6 +22,8 @@ export type ServerMessage =
   | ServerMessageReaction
   | ServerChatRead
   | ServerChatTyping
+  | ServerPresenceSnapshot
+  | ServerPresenceChanged
   | ServerChatCreated
   | ServerChatUpdated
   | ServerChatRemoved
@@ -484,6 +486,35 @@ export interface ServerChatTyping {
 export interface ChatTypingPayload {
   chat_id: Id;
   user_id: Id;
+}
+export interface ServerPresenceSnapshot {
+  type: "presence.snapshot";
+  payload: PresenceSnapshotPayload;
+}
+/**
+ * Статусы всех, с кем у получателя есть общий чат (группа или личный чат с
+ * сообщениями). Полностью заменяет состояние присутствия на клиенте.
+ *
+ */
+export interface PresenceSnapshotPayload {
+  users: PresenceUser[];
+}
+/**
+ * Статус присутствия одного пользователя: элемент `presence.snapshot` и
+ * нагрузка `presence.changed`. `online` — у него есть хотя бы
+ * одно соединение `/ws` (с паузой при уходе). `last_seen_at` — когда был в
+ * сети в последний раз; у пользователя в сети и у того, кто ни разу не
+ * заходил, — null.
+ *
+ */
+export interface PresenceUser {
+  user_id: Id;
+  online: boolean;
+  last_seen_at: Timestamp | null;
+}
+export interface ServerPresenceChanged {
+  type: "presence.changed";
+  payload: PresenceUser;
 }
 export interface ServerChatCreated {
   type: "chat.created";

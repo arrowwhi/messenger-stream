@@ -157,6 +157,39 @@ definitions:
         $ref: '#/definitions/Id'
       user_id:
         $ref: '#/definitions/Id'
+  PresenceUser:
+    title: PresenceUser
+    description: |
+      Статус присутствия одного пользователя: элемент `presence.snapshot` и
+      нагрузка `presence.changed`. `online` — у него есть хотя бы
+      одно соединение `/ws` (с паузой при уходе). `last_seen_at` — когда был в
+      сети в последний раз; у пользователя в сети и у того, кто ни разу не
+      заходил, — null.
+    type: object
+    additionalProperties: false
+    required: [user_id, online, last_seen_at]
+    properties:
+      user_id:
+        $ref: '#/definitions/Id'
+      online:
+        type: boolean
+      last_seen_at:
+        oneOf:
+          - $ref: '#/definitions/Timestamp'
+          - type: 'null'
+  PresenceSnapshotPayload:
+    title: PresenceSnapshotPayload
+    description: |
+      Статусы всех, с кем у получателя есть общий чат (группа или личный чат с
+      сообщениями). Полностью заменяет состояние присутствия на клиенте.
+    type: object
+    additionalProperties: false
+    required: [users]
+    properties:
+      users:
+        type: array
+        items:
+          $ref: '#/definitions/PresenceUser'
   ChatPayload:
     title: ChatPayload
     description: Чат глазами получателя (`unread_count`, `peer` и др. вычислены для него).
@@ -435,6 +468,22 @@ definitions:
     properties:
       type: {const: chat.typing}
       payload: {$ref: '#/definitions/ChatTypingPayload'}
+  ServerPresenceSnapshot:
+    title: ServerPresenceSnapshot
+    type: object
+    additionalProperties: false
+    required: [type, payload]
+    properties:
+      type: {const: presence.snapshot}
+      payload: {$ref: '#/definitions/PresenceSnapshotPayload'}
+  ServerPresenceChanged:
+    title: ServerPresenceChanged
+    type: object
+    additionalProperties: false
+    required: [type, payload]
+    properties:
+      type: {const: presence.changed}
+      payload: {$ref: '#/definitions/PresenceUser'}
   ServerChatCreated:
     title: ServerChatCreated
     type: object
@@ -581,6 +630,8 @@ definitions:
       - $ref: '#/definitions/ServerMessageReaction'
       - $ref: '#/definitions/ServerChatRead'
       - $ref: '#/definitions/ServerChatTyping'
+      - $ref: '#/definitions/ServerPresenceSnapshot'
+      - $ref: '#/definitions/ServerPresenceChanged'
       - $ref: '#/definitions/ServerChatCreated'
       - $ref: '#/definitions/ServerChatUpdated'
       - $ref: '#/definitions/ServerChatRemoved'

@@ -39,6 +39,19 @@ type ChatTypingPayload struct {
 	UserID int64 `json:"user_id"`
 }
 
+// PresenceUser — статус одного пользователя: элемент presence.snapshot и
+// нагрузка presence.changed. LastSeenAt = nil — в сети или ни разу не заходил.
+type PresenceUser struct {
+	UserID     int64      `json:"user_id"`
+	Online     bool       `json:"online"`
+	LastSeenAt *time.Time `json:"last_seen_at"`
+}
+
+// PresenceSnapshotPayload — presence.snapshot; Users всегда не nil.
+type PresenceSnapshotPayload struct {
+	Users []PresenceUser `json:"users"`
+}
+
 // ChatPayload — chat.created и chat.updated.
 type ChatPayload struct {
 	Chat httpdto.Chat `json:"chat"`

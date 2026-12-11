@@ -48,6 +48,8 @@ channels:
       messageReaction: {$ref: '#/components/messages/MessageReaction'}
       chatRead: {$ref: '#/components/messages/ChatRead'}
       chatTyping: {$ref: '#/components/messages/ChatTyping'}
+      presenceSnapshot: {$ref: '#/components/messages/PresenceSnapshot'}
+      presenceChanged: {$ref: '#/components/messages/PresenceChanged'}
       chatCreated: {$ref: '#/components/messages/ChatCreated'}
       chatUpdated: {$ref: '#/components/messages/ChatUpdated'}
       chatRemoved: {$ref: '#/components/messages/ChatRemoved'}
@@ -119,6 +121,8 @@ operations:
       - $ref: '#/channels/user/messages/messageReaction'
       - $ref: '#/channels/user/messages/chatRead'
       - $ref: '#/channels/user/messages/chatTyping'
+      - $ref: '#/channels/user/messages/presenceSnapshot'
+      - $ref: '#/channels/user/messages/presenceChanged'
       - $ref: '#/channels/user/messages/chatCreated'
       - $ref: '#/channels/user/messages/chatUpdated'
       - $ref: '#/channels/user/messages/chatRemoved'
@@ -276,6 +280,55 @@ components:
             payload:
               chat_id: 10
               user_id: 2
+    PresenceSnapshot:
+      name: presence.snapshot
+      title: presence.snapshot
+      summary: |
+        Статусы всех, с кем у получателя есть общий чат (группа или личный чат с
+        сообщениями). Приходит сразу после `ready` и при изменении круга
+        видимости; полностью заменяет состояние присутствия на клиенте.
+      payload:
+        schemaFormat: application/schema+json;version=draft-07
+        schema: {$ref: './ws/protocol.yaml#/definitions/ServerPresenceSnapshot'}
+      examples:
+        - name: snapshot
+          payload:
+            type: presence.snapshot
+            payload:
+              users:
+                - user_id: 2
+                  online: true
+                  last_seen_at: null
+                - user_id: 3
+                  online: false
+                  last_seen_at: '2026-12-11T14:05:00Z'
+                - user_id: 4
+                  online: false
+                  last_seen_at: null
+    PresenceChanged:
+      name: presence.changed
+      title: presence.changed
+      summary: |
+        Пользователь вошёл в сеть или вышел из неё (после паузы 30 с). Только
+        тем, у кого с ним сейчас есть общий чат.
+      payload:
+        schemaFormat: application/schema+json;version=draft-07
+        schema: {$ref: './ws/protocol.yaml#/definitions/ServerPresenceChanged'}
+      examples:
+        - name: online
+          payload:
+            type: presence.changed
+            payload:
+              user_id: 2
+              online: true
+              last_seen_at: null
+        - name: offline
+          payload:
+            type: presence.changed
+            payload:
+              user_id: 2
+              online: false
+              last_seen_at: '2026-12-11T15:00:00Z'
     ChatCreated:
       name: chat.created
       title: chat.created
