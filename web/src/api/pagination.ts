@@ -5,6 +5,7 @@
 // `around`, в ответе `items` по возрастанию id и признаки `has_more_before/after`.
 
 import type { S } from './contract'
+import { ApiError } from './errors'
 
 /** Страница списка с курсором: форма `ChatList`, `UserList`, `InviteList`. */
 export interface CursorPage<T> {
@@ -18,12 +19,31 @@ export type FetchPage<T> = (
 ) => Promise<CursorPage<T>>
 
 export interface Pager<T> {
-  /** Следующая страница; после конца — пустой массив. Параллельный вызов получает тот же запрос. */
+  /**
+   * Следующая страница; после конца — пустой массив. Параллельные вызовы делят один
+   * запрос, но у каждого своя отмена: отменивший получает ApiError `aborted`, остальные —
+   * страницу. Запрос отменяется, только когда отменили все ждущие; курсор при этом не
+   * сдвигается, и следующий next() начинает новый запрос.
+   */
   next(signal?: AbortSignal): Promise<T[]>
   /** Страниц больше нет. */
   readonly done: boolean
-  /** Начать сначала; ответ запроса, начатого до reset, отбрасывается. */
+  /** Начать сначала; ждущие запроса, начатого до reset, получают пустой массив. */
   reset(): void
+}
+
+interface Flight<T> {
+  promise: Promise<CursorPage<T>>
+  controller: AbortController
+  generation: number
+  /** Сколько вызывающих ещё ждут (не отменили). */
+  waiters: number
+  /** Страница уже учтена (курсор сдвинут) — делается один раз, при первой выдаче. */
+  applied: boolean
+}
+
+function abortedError(): ApiError {
+  return new ApiError(0, 'aborted', 'Запрос отменён')
 }
 
 /**
@@ -35,8 +55,25 @@ export interface Pager<T> {
 export function makePager<T>(fetchPage: FetchPage<T>): Pager<T> {
   let cursor: string | undefined
   let done = false
-  let inflight: Promise<T[]> | null = null
+  let flight: Flight<T> | null = null
   let generation = 0
+
+  const start = (): Flight<T> => {
+    const controller = new AbortController()
+    const f: Flight<T> = {
+      promise: fetchPage(cursor, controller.signal),
+      controller,
+      generation,
+      waiters: 0,
+      applied: false,
+    }
+    // Запрос завершился — следующий next() начнёт новый.
+    const clear = () => {
+      if (flight === f) flight = null
+    }
+    f.promise.then(clear, clear)
+    return f
+  }
 
   return {
     get done() {
@@ -44,26 +81,58 @@ export function makePager<T>(fetchPage: FetchPage<T>): Pager<T> {
     },
     next(signal) {
       if (done) return Promise.resolve([])
-      if (inflight) return inflight
-      const gen = generation
-      const p = fetchPage(cursor, signal)
-        .then((page) => {
-          if (gen !== generation) return []
-          cursor = page.next_cursor ?? undefined
-          done = page.next_cursor === null
-          return page.items
-        })
-        .finally(() => {
-          if (inflight === p) inflight = null
-        })
-      inflight = p
-      return p
+      if (signal?.aborted) return Promise.reject(abortedError())
+      const f = flight ?? (flight = start())
+      f.waiters++
+
+      return new Promise<T[]>((resolve, reject) => {
+        let settled = false
+        const finish = () => {
+          settled = true
+          signal?.removeEventListener('abort', onAbort)
+        }
+        const onAbort = () => {
+          if (settled) return
+          finish()
+          reject(abortedError())
+          f.waiters--
+          if (f.waiters === 0 && !f.applied) {
+            // Никто больше не ждёт: отменяем запрос и отцепляем его — курсор не сдвинут.
+            if (flight === f) flight = null
+            f.controller.abort()
+          }
+        }
+        signal?.addEventListener('abort', onAbort, { once: true })
+
+        f.promise.then(
+          (page) => {
+            if (settled) return
+            finish()
+            if (f.generation !== generation) return resolve([])
+            if (!f.applied) {
+              f.applied = true
+              cursor = page.next_cursor ?? undefined
+              done = page.next_cursor === null
+            }
+            resolve(page.items)
+          },
+          (err: unknown) => {
+            if (settled) return
+            finish()
+            if (f.generation !== generation) resolve([])
+            else reject(err)
+          },
+        )
+      })
     },
     reset() {
       generation++
       cursor = undefined
       done = false
-      inflight = null
+      if (flight) {
+        flight.controller.abort()
+        flight = null
+      }
     },
   }
 }
