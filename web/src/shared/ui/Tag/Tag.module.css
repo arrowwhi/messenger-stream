@@ -1,0 +1,17 @@
+.tag {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font: var(--text-caption-accent);
+  white-space: nowrap;
+}
+
+.tag[data-tone='accent'] {
+  background: var(--bg-selected);
+  color: var(--accent-text);
+}

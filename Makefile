@@ -71,7 +71,7 @@ test: ## Unit-тесты (без Docker и сети)
 
 .PHONY: test-integration
 test-integration: ## Интеграционные тесты (testcontainers, нужен Docker)
-	go test -race -count=1 -tags=integration ./internal/repository/...
+	go test -race -count=1 -tags=integration ./internal/...
 
 .PHONY: lint
 lint: ## Линтер Go (golangci-lint v2)

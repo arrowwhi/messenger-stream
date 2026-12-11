@@ -19,7 +19,11 @@ import (
 	"github.com/arrowwhi/messenger-stream/internal/transport/http/handler"
 )
 
-const testIndex = `<!doctype html><html lang="ru"><title>Stream</title></html>`
+const (
+	testIndex = `<!doctype html><html lang="ru"><title>Stream</title></html>`
+	// testWSBody — ответ заглушки WS-обработчика в unit-тестах маршрутов.
+	testWSBody = "ws handler"
+)
 
 // newTestHandler собирает настоящий сервер инфраструктуры с маршрутами сервиса
 // и возвращает его обработчик — без открытия порта.
@@ -29,7 +33,7 @@ func newTestHandler(t *testing.T, dbErr error) http.Handler {
 	checks := health.New()
 	checks.Register("postgres", func(context.Context) error { return dbErr })
 
-	srv, err := NewServer(config.HTTP{Host: "127.0.0.1", Port: "0"}, time.Second, checks)
+	srv, err := NewServer(config.HTTP{Host: "127.0.0.1", Port: "0"}, DefaultTimeouts(time.Second), checks)
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}
@@ -38,6 +42,9 @@ func newTestHandler(t *testing.T, dbErr error) http.Handler {
 		SPA: handler.NewSPA(fstest.MapFS{
 			"index.html":      {Data: []byte(testIndex)},
 			"assets/app-1.js": {Data: []byte("1")},
+		}),
+		WS: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(testWSBody))
 		}),
 	})
 
@@ -132,9 +139,19 @@ func TestRouter_SPA(t *testing.T) {
 	if rec := get(h, "/assets/app-1.js"); rec.Code != http.StatusOK || rec.Body.String() != "1" {
 		t.Errorf("GET asset: status %d, body %q", rec.Code, rec.Body.String())
 	}
+}
 
-	if rec := get(h, "/ws"); rec.Code != http.StatusNotFound {
-		t.Errorf("GET /ws: status %d, want 404 until WebSocket is implemented", rec.Code)
+func TestRouter_WSIsNotSPA(t *testing.T) {
+	h := newTestHandler(t, nil)
+
+	if rec := get(h, "/ws"); rec.Code != http.StatusOK || rec.Body.String() != testWSBody {
+		t.Errorf("GET /ws: status %d, body %q; want WS handler", rec.Code, rec.Body.String())
+	}
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/ws", nil))
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Errorf("POST /ws: status %d, body %q; want 405", rec.Code, rec.Body.String())
 	}
 }
 

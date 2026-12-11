@@ -1,0 +1,49 @@
+.block {
+  display: block;
+  flex: none;
+  background: var(--bg-subtle);
+  animation: pulse 1.6s ease-in-out infinite;
+}
+
+.line {
+  height: 12px;
+  border-radius: var(--radius-sm);
+}
+
+.circle {
+  border-radius: var(--radius-full);
+}
+
+.bubble {
+  max-width: min(520px, 78%);
+  height: 40px;
+  border-radius: var(--radius-bubble);
+}
+
+.chatItem {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  height: 72px;
+  padding: 0 var(--space-4);
+}
+
+.lines {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+@keyframes pulse {
+  50% {
+    opacity: 0.5;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .block {
+    animation: none;
+  }
+}

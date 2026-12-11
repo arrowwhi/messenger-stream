@@ -1,0 +1,11 @@
+.page {
+  display: flex;
+  min-height: 100dvh;
+}
+
+.fallback {
+  display: grid;
+  place-items: center;
+  min-height: 100dvh;
+  color: var(--text-tertiary);
+}
