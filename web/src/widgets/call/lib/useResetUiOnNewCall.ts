@@ -2,11 +2,12 @@ import { useEffect, useRef } from 'react'
 import { useCallSnapshot, useCallUi, type CallPhase } from '@/features/call/model'
 
 const OUTSIDE: ReadonlySet<CallPhase> = new Set(['idle', 'ended'])
-const ENTERING: ReadonlySet<CallPhase> = new Set(['preparing', 'joining'])
+const ENTERING: ReadonlySet<CallPhase> = new Set(['preparing', 'ringing', 'joining'])
 
 /**
  * Новый звонок — состояние интерфейса (свёрнут, панели, прочитанное) с чистого листа.
- * Новый звонок — это вход (фаза из idle/ended в preparing/joining): callId принадлежит
+ * Новый звонок — это вход (фаза из idle/ended в preparing/ringing/joining; ringing — исходящий личный вызов,
+ * callId может прийти позже): callId принадлежит
  * комнате и при повторном входе в тот же чат не меняется. Смена callId — тоже сброс.
  */
 export function useResetUiOnNewCall(): void {

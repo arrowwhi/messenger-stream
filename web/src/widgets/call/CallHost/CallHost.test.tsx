@@ -43,6 +43,35 @@ describe('CallHost', () => {
     expect(useCallUi.getState().panel).toBeNull()
   })
 
+  it('исходящий личный вызов (ended → ringing) — интерфейс с чистого листа', () => {
+    // У подставного контроллера нет исходящего вызова — снимок меняем как движок
+    const scenario = SCENARIOS.find((s) => s.id === 'ended')!
+    let snapshot = scenario.create()
+    const listeners = new Set<() => void>()
+    controller = new MockCallController(snapshot)
+    const engine = {
+      getSnapshot: () => snapshot,
+      subscribe: (listener: () => void) => {
+        listeners.add(listener)
+        return () => listeners.delete(listener)
+      },
+      onEvent: () => () => undefined,
+      actions: controller.actions,
+    }
+    render(
+      <CallProvider controller={engine}>
+        <CallHost />
+      </CallProvider>,
+    )
+    act(() => useCallUi.setState({ collapsed: true, panel: 'participants' }))
+    act(() => {
+      snapshot = { ...snapshot, phase: 'ringing', callId: null }
+      listeners.forEach((listener) => listener())
+    })
+    expect(useCallUi.getState().collapsed).toBe(false)
+    expect(useCallUi.getState().panel).toBeNull()
+  })
+
   it('без нового входа состояние интерфейса не сбрасывается', () => {
     ;({ controller } = setup('call-3'))
     act(() => useCallUi.setState({ collapsed: true }))
