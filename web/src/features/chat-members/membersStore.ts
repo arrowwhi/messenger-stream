@@ -4,7 +4,7 @@
 // уже загруженные списки.
 
 import { create } from 'zustand'
-import { api, isAborted, type S } from '@/api'
+import { api, isAborted, isApiError, type S } from '@/api'
 import { onChatRemoved, onChatUpdated, onRecovered } from './chatSync'
 
 export type MembersStatus = 'idle' | 'loading' | 'ready' | 'error'
@@ -77,7 +77,13 @@ export async function loadMembers(chatId: number): Promise<void> {
     if (seqByChat.get(chatId) === seq) patch(chatId, { members: page.items, status: 'ready' })
   } catch (e) {
     if (isAborted(e) || seqByChat.get(chatId) !== seq) return
-    // Перезагрузка не удалась — оставляем прежний список
+    // Чат недоступен (удалили, нет прав) — прежний список не показываем
+    if (isApiError(e, 'not_found') || isApiError(e, 'forbidden')) {
+      forgetMembers(chatId)
+      patch(chatId, { status: 'error', error: e })
+      return
+    }
+    // Перезагрузка не удалась по другой причине (сеть) — оставляем прежний список
     if (hasList) return
     patch(chatId, { status: 'error', error: e })
   }
@@ -115,4 +121,10 @@ export function forgetMembers(chatId: number): void {
     delete byChat[chatId]
     return { byChat }
   })
+}
+
+/** Забыть всех участников (выход из аккаунта). */
+export function resetMembers(): void {
+  for (const id of seqByChat.keys()) seqByChat.set(id, (seqByChat.get(id) ?? 0) + 1)
+  useMembersStore.setState({ byChat: {} })
 }

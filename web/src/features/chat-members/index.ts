@@ -5,5 +5,5 @@
 export { AddMembersDialog } from './AddMembersDialog'
 export type { AddMembersDialogProps } from './AddMembersDialog'
 export { ChatDetails } from './ChatDetails'
-export { loadMembers, useChatMembers } from './membersStore'
+export { loadMembers, resetMembers, useChatMembers } from './membersStore'
 export type { MembersStatus } from './membersStore'

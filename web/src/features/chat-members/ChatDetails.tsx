@@ -171,7 +171,8 @@ export function ChatDetails({ chatId }: { chatId: number }) {
     <GroupDetails
       chat={chat}
       me={me}
-      onChat={(next) => {
+      onLocal={setChat}
+      onServer={(next) => {
         setChat(next)
         upsertChat(next)
       }}
@@ -192,12 +193,15 @@ export function ChatDetails({ chatId }: { chatId: number }) {
 interface GroupDetailsProps {
   chat: Chat
   me: S['Me']
-  onChat: (chat: Chat) => void
+  /** Изменить только панель (оптимистично или откат); в список чатов не попадает. */
+  onLocal: (chat: Chat) => void
+  /** Ответ сервера: панель и список чатов. */
+  onServer: (chat: Chat) => void
   onLeaving: (value: boolean) => void
   onLeft: () => void
 }
 
-function GroupDetails({ chat, me, onChat, onLeaving, onLeft }: GroupDetailsProps) {
+function GroupDetails({ chat, me, onLocal, onServer, onLeaving, onLeft }: GroupDetailsProps) {
   const isOwner = chat.owner_id === me.id
   const { members, status, error } = useChatMembers(chat.id)
   const [addOpen, setAddOpen] = useState(false)
@@ -216,7 +220,7 @@ function GroupDetails({ chat, me, onChat, onLeaving, onLeft }: GroupDetailsProps
     setConfirm(null)
     const rollback = removeMemberOptimistic(chat.id, user.id)
     const before = chatRef.current
-    onChat({ ...before, member_count: Math.max(1, before.member_count - 1) })
+    onLocal({ ...before, member_count: Math.max(1, before.member_count - 1) })
     try {
       await api.members.remove(chat.id, user.id)
     } catch (e) {
@@ -226,7 +230,7 @@ function GroupDetails({ chat, me, onChat, onLeaving, onLeft }: GroupDetailsProps
         void loadMembers(chat.id)
         return
       }
-      onChat({ ...chatRef.current, member_count: chatRef.current.member_count + 1 })
+      onLocal({ ...chatRef.current, member_count: chatRef.current.member_count + 1 })
       toast.show({ tone: 'error', text: requestErrorText(e, `Не удалось удалить: ${user.name}`) })
     }
   }
@@ -235,7 +239,7 @@ function GroupDetails({ chat, me, onChat, onLeaving, onLeft }: GroupDetailsProps
     setConfirmLoading(true)
     try {
       const next = await api.members.transferOwnership(chat.id, { user_id: user.id })
-      onChat(next)
+      onServer(next)
       void loadMembers(chat.id)
       setConfirm(null)
       toast.show({ tone: 'success', text: `Группа передана: ${user.name}` })
@@ -281,7 +285,7 @@ function GroupDetails({ chat, me, onChat, onLeaving, onLeft }: GroupDetailsProps
     <div className={styles.details}>
       <div className={styles.hero}>
         <Avatar name={chat.title ?? 'Группа'} colorKey={String(chat.id)} size={72} />
-        <GroupTitle chat={chat} editable={isOwner} onChat={onChat} />
+        <GroupTitle chat={chat} editable={isOwner} onLocal={onLocal} onServer={onServer} />
         <p className={styles.sub}>{membersCountText(count)}</p>
       </div>
 
@@ -385,7 +389,9 @@ function GroupDetails({ chat, me, onChat, onLeaving, onLeft }: GroupDetailsProps
         chatId={chat.id}
         memberIds={memberIds}
         onAdded={(items) => {
-          onChat({ ...chatRef.current, member_count: items.length })
+          onLocal({ ...chatRef.current, member_count: items.length })
+          // Свежий чат с сервера — для списка чатов (не затирать call, owner_id и т. п.)
+          api.chats.get(chat.id).then(onServer, () => undefined)
         }}
       />
 
@@ -437,11 +443,12 @@ function confirmTexts(confirm: Confirm | null): {
 interface GroupTitleProps {
   chat: Chat
   editable: boolean
-  onChat: (chat: Chat) => void
+  onLocal: (chat: Chat) => void
+  onServer: (chat: Chat) => void
 }
 
 /** Название группы и «Переименовать» → поле на месте с «Сохранить» / «Отмена». */
-function GroupTitle({ chat, editable, onChat }: GroupTitleProps) {
+function GroupTitle({ chat, editable, onLocal, onServer }: GroupTitleProps) {
   const isMobile = useIsMobile()
   const [editing, setEditing] = useState(false)
   const [value, setValue] = useState('')
@@ -474,12 +481,12 @@ function GroupTitle({ chat, editable, onChat }: GroupTitleProps) {
     }
     // Оптимистично: новое название сразу, откат при ошибке
     const before = chat
-    onChat({ ...chat, title })
+    onLocal({ ...chat, title })
     stop()
     try {
-      onChat(await api.chats.update(chat.id, { title }))
+      onServer(await api.chats.update(chat.id, { title }))
     } catch (e) {
-      onChat(before)
+      onLocal(before)
       const field = fieldErrors(e).title
       if (isApiError(e, 'validation_failed') && field) {
         setValue(title)
