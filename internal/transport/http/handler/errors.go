@@ -40,9 +40,10 @@ func BadRequest(message string) error {
 }
 
 // errorMappers переводят ошибки сценариев в ответы контракта. Новая группа
-// сценариев (чаты, звонки) добавляет сюда свой маппер из converter.
+// сценариев (звонки) добавляет сюда свой маппер из converter.
 var errorMappers = []func(error) (int, dto.Error, bool){
 	converter.UserError,
+	converter.ChatError,
 }
 
 // RequestErrorHandler — strict-сервер не смог разобрать тело запроса (не JSON,
