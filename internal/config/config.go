@@ -9,6 +9,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"strconv"
 	"strings"
@@ -35,6 +36,7 @@ type Config struct {
 	App      App
 	HTTP     HTTP
 	Postgres Postgres
+	ICE      ICE
 }
 
 type App struct {
@@ -75,6 +77,32 @@ type Postgres struct {
 	SlowQueryThreshold time.Duration
 }
 
+// ICE — адреса STUN/TURN и секрет coturn для GET /api/calls/ice.
+type ICE struct {
+	// STUNURLs — адреса stun:/stuns: через запятую (STUN_URLS). По умолчанию
+	// пусто: публичный STUN не зашит, чтобы закрытый мессенджер не сообщал
+	// IP участников стороннему сервису.
+	STUNURLs []string
+	// TURNURLs — адреса turn:/turns: через запятую (TURN_URLS); задаются
+	// вместе с TURNSecret.
+	TURNURLs []string
+	// TURNSecret — общий секрет с coturn (use-auth-secret). Пусто — TURN
+	// выключен, звонки работают только при прямой связности.
+	TURNSecret string
+	// TURNTTL — срок временных учётных данных TURN (10m–24h).
+	TURNTTL time.Duration
+}
+
+// TURNEnabled сообщает, настроен ли TURN.
+func (i ICE) TURNEnabled() bool { return i.TURNSecret != "" }
+
+// Пределы ICE.
+const (
+	minTURNTTL           = 10 * time.Minute
+	maxTURNTTL           = 24 * time.Hour
+	minProdTURNSecretLen = 32
+)
+
 // Load читает .env (если путь задан и файл есть) и собирает конфиг из окружения.
 // Отсутствие .env — не ошибка: в контейнере переменные приходят снаружи.
 // Все ошибки разбора и проверки возвращаются одним сообщением, чтобы их можно
@@ -104,6 +132,12 @@ func Load(envFile string) (*Config, error) {
 			MaxConns:           p.int32("POSTGRES_MAX_CONNS", 5),
 			MinConns:           p.int32("POSTGRES_MIN_CONNS", 1),
 			SlowQueryThreshold: p.duration("POSTGRES_SLOW_QUERY_THRESHOLD", 200*time.Millisecond),
+		},
+		ICE: ICE{
+			STUNURLs:   p.list("STUN_URLS"),
+			TURNURLs:   p.list("TURN_URLS"),
+			TURNSecret: p.str("TURN_SECRET", ""),
+			TURNTTL:    p.duration("TURN_TTL", 6*time.Hour),
 		},
 	}
 
@@ -177,6 +211,79 @@ func (c *Config) validate(p *parser) {
 	if c.Postgres.MinConns < 0 || c.Postgres.MinConns > c.Postgres.MaxConns {
 		p.add("POSTGRES_MIN_CONNS must be between 0 and POSTGRES_MAX_CONNS")
 	}
+
+	c.validateICE(p)
+}
+
+// validateICE проверяет адреса STUN/TURN, согласованность TURN_URLS и
+// TURN_SECRET и срок. Значение секрета в текст ошибок не попадает. Секрет
+// не обязателен ни в dev, ни в prod: без coturn звонки работают при прямой
+// связности.
+func (c *Config) validateICE(p *parser) {
+	for _, u := range c.ICE.STUNURLs {
+		if !validICEURL(u, "stun", "stuns") {
+			p.add(fmt.Sprintf("STUN_URLS: %q must be stun:host[:port] or stuns:host[:port]", u))
+		}
+	}
+	for _, u := range c.ICE.TURNURLs {
+		if !validICEURL(u, "turn", "turns") {
+			p.add(fmt.Sprintf("TURN_URLS: %q must be turn:host[:port][?transport=udp|tcp] or turns:…", u))
+		}
+	}
+
+	switch {
+	case len(c.ICE.TURNURLs) > 0 && c.ICE.TURNSecret == "":
+		p.add("TURN_URLS is set, but TURN_SECRET is empty: set both or neither")
+	case len(c.ICE.TURNURLs) == 0 && c.ICE.TURNSecret != "":
+		p.add("TURN_SECRET is set, but TURN_URLS is empty: set both or neither")
+	}
+	if c.App.Env == EnvProd && c.ICE.TURNSecret != "" && len(c.ICE.TURNSecret) < minProdTURNSecretLen {
+		p.add(fmt.Sprintf("TURN_SECRET is too short for prod: must be at least %d characters", minProdTURNSecretLen))
+	}
+
+	if c.ICE.TURNTTL < minTURNTTL || c.ICE.TURNTTL > maxTURNTTL {
+		p.add(fmt.Sprintf("TURN_TTL: %s must be between %s and %s", c.ICE.TURNTTL, minTURNTTL, maxTURNTTL))
+	}
+}
+
+// validICEURL проверяет адрес STUN/TURN (RFC 7064, RFC 7065):
+// «схема:хост[:порт]», у TURN — ещё необязательный «?transport=udp|tcp».
+// Хост — имя или IP (IPv6 в квадратных скобках), без пути и учётных данных.
+func validICEURL(raw, plain, secure string) bool {
+	scheme, rest, ok := strings.Cut(raw, ":")
+	if !ok || (scheme != plain && scheme != secure) {
+		return false
+	}
+	hostport, query, hasQuery := strings.Cut(rest, "?")
+	if hasQuery && (plain == "stun" || (query != "transport=udp" && query != "transport=tcp")) {
+		return false
+	}
+	if hostport == "" || strings.ContainsAny(hostport, "/@ \t") {
+		return false
+	}
+
+	var host string
+	if h, port, err := net.SplitHostPort(hostport); err == nil {
+		n, perr := strconv.Atoi(port)
+		if perr != nil || n < 1 || n > 65535 {
+			return false
+		}
+		host = h
+	} else {
+		bracketed := strings.HasPrefix(hostport, "[") && strings.HasSuffix(hostport, "]")
+		if strings.ContainsAny(hostport, ":[]") && !bracketed {
+			// «host:», «a:b:c» без скобок, непарные скобки — не адрес.
+			return false
+		}
+		host = strings.TrimSuffix(strings.TrimPrefix(hostport, "["), "]")
+	}
+	if host == "" {
+		return false
+	}
+	if strings.Contains(host, ":") {
+		return net.ParseIP(host) != nil
+	}
+	return true
 }
 
 // parser копит ошибки разбора и проверки, чтобы показать их все сразу,
@@ -192,6 +299,22 @@ func (p *parser) str(key, def string) string {
 		return strings.TrimSpace(v)
 	}
 	return def
+}
+
+// list читает список через запятую: пробелы по краям и пустые элементы
+// отбрасываются. Нет переменной — nil.
+func (p *parser) list(key string) []string {
+	raw := p.str(key, "")
+	if raw == "" {
+		return nil
+	}
+	var out []string
+	for item := range strings.SplitSeq(raw, ",") {
+		if item = strings.TrimSpace(item); item != "" {
+			out = append(out, item)
+		}
+	}
+	return out
 }
 
 func (p *parser) int32(key string, def int32) int32 {

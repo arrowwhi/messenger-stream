@@ -14,6 +14,7 @@ var configKeys = []string{
 	"APP_ENV", "LOG_LEVEL", "SHUTDOWN_TIMEOUT",
 	"HTTP_HOST", "HTTP_PORT", "PUBLIC_URL",
 	"POSTGRES_DSN", "POSTGRES_MAX_CONNS", "POSTGRES_MIN_CONNS", "POSTGRES_SLOW_QUERY_THRESHOLD",
+	"STUN_URLS", "TURN_URLS", "TURN_SECRET", "TURN_TTL",
 }
 
 func clearEnv(t *testing.T) {
@@ -52,6 +53,10 @@ func TestLoad_Defaults(t *testing.T) {
 	}
 	if cfg.Postgres.MaxConns != 5 || cfg.Postgres.MinConns != 1 {
 		t.Errorf("Postgres conns = %d/%d, want 1/5", cfg.Postgres.MinConns, cfg.Postgres.MaxConns)
+	}
+	if cfg.ICE.STUNURLs != nil || cfg.ICE.TURNURLs != nil || cfg.ICE.TURNSecret != "" ||
+		cfg.ICE.TURNEnabled() || cfg.ICE.TURNTTL != 6*time.Hour {
+		t.Errorf("ICE = %+v, want empty with 6h TTL", cfg.ICE)
 	}
 }
 
@@ -233,5 +238,124 @@ func TestLoad_ProdRequiresHTTPSPublicURL(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), tt.want) {
 			t.Errorf("prod with PUBLIC_URL=%q: error %v, want %q", tt.url, err, tt.want)
 		}
+	}
+}
+
+// testTURNSecret — секрет для тестов; не должен попадать в текст ошибок.
+const testTURNSecret = "s3cr3t-turn-value-0123456789abcdef"
+
+func TestLoad_ICE(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("POSTGRES_DSN", "postgres://u:p@localhost:5432/db")
+	t.Setenv("APP_ENV", "prod")
+	t.Setenv("PUBLIC_URL", "https://stream.example.com")
+	t.Setenv("STUN_URLS", " stun:turn.example.com:3478 ,, stuns:[2001:db8::1]:5349")
+	t.Setenv("TURN_URLS", "turn:turn.example.com:3478?transport=udp,turn:turn.example.com:3478?transport=tcp,"+
+		"turns:turn.example.com:5349?transport=tcp,turn:192.0.2.10")
+	t.Setenv("TURN_SECRET", testTURNSecret)
+	t.Setenv("TURN_TTL", "12h")
+
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(cfg.ICE.STUNURLs) != 2 || cfg.ICE.STUNURLs[0] != "stun:turn.example.com:3478" ||
+		len(cfg.ICE.TURNURLs) != 4 || !cfg.ICE.TURNEnabled() || cfg.ICE.TURNTTL != 12*time.Hour {
+		t.Errorf("ICE = %+v", cfg.ICE)
+	}
+}
+
+func TestLoad_ICEProblems(t *testing.T) {
+	tests := []struct {
+		name string
+		env  map[string]string
+		want []string
+	}{
+		{"urls without secret", map[string]string{"TURN_URLS": "turn:turn.example.com"}, []string{"TURN_SECRET is empty"}},
+		{"secret without urls", map[string]string{"TURN_SECRET": testTURNSecret}, []string{"TURN_URLS is empty"}},
+		{"bad schemes", map[string]string{
+			"STUN_URLS":   "turn:turn.example.com,stun:",
+			"TURN_URLS":   "stun:turn.example.com,https://turn.example.com,turn:,turn:host:0,turn:host?transport=sctp,turn:user@host",
+			"TURN_SECRET": testTURNSecret,
+		}, []string{
+			`STUN_URLS: "turn:turn.example.com"`, `STUN_URLS: "stun:"`,
+			`TURN_URLS: "stun:turn.example.com"`, `TURN_URLS: "https://turn.example.com"`, `TURN_URLS: "turn:"`,
+			`TURN_URLS: "turn:host:0"`, `TURN_URLS: "turn:host?transport=sctp"`, `TURN_URLS: "turn:user@host"`,
+		}},
+		{"stun query", map[string]string{"STUN_URLS": "stun:host?transport=udp"}, []string{"STUN_URLS"}},
+		{"bad ipv6", map[string]string{"STUN_URLS": "stun:2001:db8::1,stun:[2001:db8::1"}, []string{
+			`STUN_URLS: "stun:2001:db8::1"`, `STUN_URLS: "stun:[2001:db8::1"`,
+		}},
+		{"ttl too short", map[string]string{"TURN_TTL": "9m59s"}, []string{"TURN_TTL"}},
+		{"ttl too long", map[string]string{"TURN_TTL": "24h1s"}, []string{"TURN_TTL"}},
+		{"ttl not a duration", map[string]string{"TURN_TTL": "soon"}, []string{"TURN_TTL"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			clearEnv(t)
+			t.Setenv("POSTGRES_DSN", "postgres://u:p@localhost:5432/db")
+			for k, v := range tt.env {
+				t.Setenv(k, v)
+			}
+			_, err := Load("")
+			if err == nil {
+				t.Fatal("want error")
+			}
+			for _, want := range tt.want {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error does not mention %s:\n%s", want, err)
+				}
+			}
+			if strings.Contains(err.Error(), testTURNSecret) {
+				t.Errorf("error leaks TURN_SECRET:\n%s", err)
+			}
+		})
+	}
+}
+
+func TestLoad_ICETTLBounds(t *testing.T) {
+	for _, ttl := range []string{"10m", "24h"} {
+		clearEnv(t)
+		t.Setenv("POSTGRES_DSN", "postgres://u:p@localhost:5432/db")
+		t.Setenv("TURN_TTL", ttl)
+		if _, err := Load(""); err != nil {
+			t.Errorf("TURN_TTL=%s: %v", ttl, err)
+		}
+	}
+}
+
+func TestLoad_ICESecretLength(t *testing.T) {
+	const short = "short-turn-secret-value"
+	set := func(env string) {
+		clearEnv(t)
+		t.Setenv("POSTGRES_DSN", "postgres://u:p@localhost:5432/db")
+		t.Setenv("APP_ENV", env)
+		t.Setenv("PUBLIC_URL", "https://stream.example.com")
+		t.Setenv("TURN_URLS", "turn:turn.example.com:3478?transport=udp")
+		t.Setenv("TURN_SECRET", short)
+	}
+
+	// В dev короткий секрет допустим.
+	set(EnvDev)
+	if _, err := Load(""); err != nil {
+		t.Errorf("dev with short secret: %v", err)
+	}
+
+	set(EnvProd)
+	_, err := Load("")
+	if err == nil || !strings.Contains(err.Error(), "TURN_SECRET is too short") {
+		t.Fatalf("prod with short secret: %v", err)
+	}
+	if strings.Contains(err.Error(), short) {
+		t.Errorf("error leaks TURN_SECRET:\n%s", err)
+	}
+
+	// Без TURN вовсе prod стартует: секрет не обязателен.
+	clearEnv(t)
+	t.Setenv("POSTGRES_DSN", "postgres://u:p@localhost:5432/db")
+	t.Setenv("APP_ENV", EnvProd)
+	t.Setenv("PUBLIC_URL", "https://stream.example.com")
+	if _, err := Load(""); err != nil {
+		t.Errorf("prod without TURN: %v", err)
 	}
 }
