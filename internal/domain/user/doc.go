@@ -5,7 +5,9 @@
 // email и пароля, лимиты (срок сессии, число активных инвайтов). Контракт API —
 // api/openapi.yaml, схема хранения — migrations/00002_schema.sql.
 //
-// Порты хранилищ и доменные ошибки сценариев (ErrLoginTaken, ErrInviteUsed…)
-// появятся вместе с usecase auth на этапе 1 PLAN.md.
+// errors.go — доменные ошибки сценариев (ErrLoginTaken, ErrInviteInvalid…) и
+// ValidationError с ошибками по полям; ports.go — порты хранилищ (пользователи,
+// сессии, инвайты), Transactor и PasswordHasher. Их потребитель — usecase auth,
+// реализации — repository/postgres и pkg/password.
 // Только стандартная библиотека, без тегов json/db.
 package user

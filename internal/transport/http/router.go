@@ -14,6 +14,8 @@ type RouterDeps struct {
 	SPA http.Handler
 	// WS обслуживает WebSocket на /ws (сейчас — временный эхо-обработчик).
 	WS http.Handler
+	// API — зависимости REST API; nil — только /api/* → 404 (тесты без базы).
+	API *APIDeps
 }
 
 // RegisterRoutes регистрирует маршруты сервиса на роутере сервера.
@@ -23,11 +25,12 @@ type RouterDeps struct {
 // попадают в SPA.
 func RegisterRoutes(r chi.Router, d RouterDeps) {
 	r.Route("/api", func(api chi.Router) {
-		// Этап 1: /api/auth/*, /api/invites, /api/me; этап 2: /api/chats/* …
-		// Middleware сессии и проверки Origin подключаются здесь же (пакет middleware).
+		// Здесь — только то, что не нашёл роутер контракта (registerAPI ниже):
+		// неизвестный адрес или метод под /api.
 		api.NotFound(handler.APINotFound)
 		api.MethodNotAllowed(handler.APINotFound)
 	})
+	registerAPI(r, d.API) // операции контракта: api_routes.go
 
 	// Апгрейд до WebSocket — только GET; другие методы получат 405, а не SPA.
 	r.Method(http.MethodGet, "/ws", d.WS)

@@ -1,6 +1,7 @@
 package user
 
 import (
+	"net/mail"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -67,8 +68,11 @@ func ValidatePassword(password string) error {
 }
 
 // ValidateEmail проверяет необязательный email: пустая строка допустима.
-// Проверка формата намеренно простая (одна @, непустые части, точка в домене,
-// без пробелов): адрес пока никуда не отправляется.
+// Кроме простых правил (одна @, непустые части, точка в домене, без пробелов)
+// адрес обязан разбираться net/mail ровно в самого себя — без отображаемого
+// имени («Анна <a@b.org>»), кавычек и прочих форм RFC 5322. Это же условие
+// проверяет сериализация email в JSON (openapi_types.Email), поэтому всё, что
+// прошло проверку и попало в базу, можно отдать в ответе.
 func ValidateEmail(email string) error {
 	if email == "" {
 		return nil
@@ -79,6 +83,9 @@ func ValidateEmail(email string) error {
 	local, domain, ok := strings.Cut(email, "@")
 	if !ok || local == "" || domain == "" || strings.Contains(domain, "@") ||
 		!strings.Contains(domain, ".") || strings.ContainsAny(email, " \t\r\n") {
+		return field.ErrInvalidFormat
+	}
+	if addr, err := mail.ParseAddress(email); err != nil || addr.Name != "" || addr.Address != email {
 		return field.ErrInvalidFormat
 	}
 	return nil

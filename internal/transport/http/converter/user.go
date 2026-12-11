@@ -1,12 +1,14 @@
 package converter
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
 	openapi_types "github.com/oapi-codegen/runtime/types"
 
 	"github.com/arrowwhi/messenger-stream/internal/domain/user"
+	"github.com/arrowwhi/messenger-stream/internal/pkg/logger"
 	"github.com/arrowwhi/messenger-stream/internal/transport/http/dto"
 )
 
@@ -24,13 +26,22 @@ func Users(us []user.User) []dto.User {
 	return out
 }
 
-// Me — профиль текущего пользователя с его email.
-func Me(u user.User) dto.Me {
+// Me — профиль текущего пользователя с его email. ctx — для записи в лог.
+//
+// Email, который не сериализуется (сохранён до ужесточения user.ValidateEmail
+// или вписан в базу руками), отдаётся как null: иначе сериализация ответа
+// падает и пользователь не может даже войти. Значение в лог не пишется.
+func Me(ctx context.Context, u user.User) dto.Me {
 	me := dto.Me{Id: u.ID, Login: u.Login, Name: u.Name}
-	if u.Email != "" {
-		email := openapi_types.Email(u.Email)
-		me.Email = &email
+	if u.Email == "" {
+		return me
 	}
+	email := openapi_types.Email(u.Email)
+	if _, err := email.MarshalJSON(); err != nil || user.ValidateEmail(u.Email) != nil {
+		logger.Warn(ctx).Int64("user_id", u.ID).Msg("stored email is not serializable, returning null")
+		return me
+	}
+	me.Email = &email
 	return me
 }
 

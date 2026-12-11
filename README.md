@@ -6,7 +6,7 @@
 - Интерфейс и дизайн-система — [`DESIGN.md`](DESIGN.md)
 - Устройство системы — [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
 
-Сейчас готов этап 0: каркас сервиса, миграции, `/healthz` и `/ready`, страница-заглушка.
+Готово: этап 0 (каркас сервиса, миграции, `/healthz` и `/ready`, страница-заглушка) и бэкенд аккаунтов этапа 1 — регистрация по инвайту, вход, сессии в cookie, профиль, инвайты, список пользователей, команды администратора. Остальные операции API отвечают `501`.
 
 ## Что нужно
 
@@ -55,10 +55,29 @@ Vite проксирует `/api`, `/ws`, `/healthz` и `/ready` на `:8080`, п
 | `make up` / `make down` | поднять / остановить окружение в Docker |
 | `make compose-infra` | поднять только postgres |
 | `make tools` | установить gofumpt и air |
+| `make mocks` | перегенерировать моки портов для unit-тестов (`go generate`) |
 
 Фронтенд (`cd web`): `npm run dev`, `npm run build`, `npm run lint`, `npm run typecheck`, `npm run format`, `npm run format:check`.
 
-Подкоманды бинарника: `app` или `app serve` — запустить сервис; `app healthcheck` — проверить `/healthz` запущенного сервиса (используется в `HEALTHCHECK` образа); `app version` — версия.
+Подкоманды бинарника: `app` или `app serve` — запустить сервис; `app healthcheck` — проверить `/healthz` запущенного сервиса (используется в `HEALTHCHECK` образа); `app version` — версия; `app admin …` — команды администратора (ниже).
+
+## Администратор
+
+Регистрация — только по инвайту, поэтому первый аккаунт создаётся командой, а забытый пароль сбрасывает администратор:
+
+```bash
+app admin create-user -login anna -name "Анна Смирнова" [-email anna@example.org]
+app admin reset-password -login anna    # меняет пароль и закрывает все сессии пользователя
+```
+
+Пароль спрашивается с терминала без эха и дважды; если stdin не терминал — читается одна строка из stdin (`printf '%s\n' "$PASS" | app admin …`). Флагом, аргументом или переменной окружения пароль не передаётся и в лог не пишется. Команды читают ту же конфигурацию (`POSTGRES_DSN`, `.env`), но не запускают HTTP и миграции: схему создаёт первый запуск сервиса.
+
+Локально: `go run ./cmd/app admin create-user …`. В Docker (`make up`): `docker compose exec app /app admin create-user …` (с `-T` и перенаправлением stdin — для пароля из файла или pipe). В Coolify — через терминал контейнера.
+
+## Сессии и защита от CSRF
+
+- Сессия — cookie `stream_session=<токен>; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000` (30 дней), `Secure` — когда `PUBLIC_URL` начинается с `https`. В базе только SHA-256 токена. Сессия продлевается не чаще раза в сутки, cookie при этом выставляется заново; просроченные удаляются фоном раз в час.
+- Изменяющие запросы (`POST`/`PUT`/`PATCH`/`DELETE` под `/api`) обязаны нести заголовок `Origin`, равный origin `PUBLIC_URL`, иначе `403 origin_invalid` (в том числе без заголовка). В dev без `PUBLIC_URL` Origin сверяется с `Host` запроса — работает и на `:8080`, и через прокси Vite на `:5173`. Для `curl` добавляйте `-H 'Origin: http://localhost:8080'`.
 
 ## Выкатка
 
@@ -82,10 +101,10 @@ Vite проксирует `/api`, `/ws`, `/healthz` и `/ready` на `:8080`, п
 | `LOG_LEVEL` | `info` | `debug` \| `info` \| `warn` \| `error` |
 | `HTTP_HOST` | `0.0.0.0` | адрес HTTP-сервера |
 | `HTTP_PORT` | `8080` | порт HTTP-сервера |
-| `PUBLIC_URL` | — | внешний адрес (`https://…`); пока необязателен, с этапа 1 — для проверки Origin и Secure-cookie |
+| `PUBLIC_URL` | — | внешний адрес (`https://…`): эталон проверки `Origin`, `Secure` у cookie. **Обязателен в prod** и должен быть `https`; в dev может быть пустым |
 | `SHUTDOWN_TIMEOUT` | `15s` | сколько ждать текущие запросы при остановке |
 | `POSTGRES_MAX_CONNS` / `POSTGRES_MIN_CONNS` | `5` / `1` | размер пула соединений; `POSTGRES_MAX_CONNS` не меньше 2 (миграции при старте держат одно соединение под блокировку и берут второе) |
 | `POSTGRES_SLOW_QUERY_THRESHOLD` | `200ms` | запросы дольше — в лог (только SQL); `0` — выключено |
 | `GOMEMLIMIT` | `96MiB` в образе | мягкий лимит памяти Go-рантайма — важно на сервере с 1,9 ГБ |
 
-Будущие (пока не читаются): `SESSION_TTL` (этап 1), `TURN_URLS` и `TURN_SECRET` (этап 4).
+Будущие (пока не читаются): `TURN_URLS` и `TURN_SECRET` (этап 4). Срок сессии фиксирован — 30 дней.

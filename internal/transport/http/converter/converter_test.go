@@ -1,6 +1,7 @@
 package converter_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"testing"
@@ -54,7 +55,7 @@ func TestUserAndMe(t *testing.T) {
 		t.Errorf("User must expose only id, login, name: %v", m)
 	}
 
-	me := converter.Me(anna)
+	me := converter.Me(context.Background(), anna)
 	schematest.Validate(t, "schemas/Me.yaml", me)
 	if me.Email == nil || string(*me.Email) != anna.Email {
 		t.Errorf("Me.Email = %v, want %q", me.Email, anna.Email)
@@ -63,7 +64,7 @@ func TestUserAndMe(t *testing.T) {
 		t.Error("password hash must never leave the domain")
 	}
 
-	noEmail := converter.Me(oleg)
+	noEmail := converter.Me(context.Background(), oleg)
 	schematest.Validate(t, "schemas/Me.yaml", noEmail)
 	if m := jsonMap(t, noEmail); m["email"] != nil {
 		t.Errorf("empty email must be null, got %v", m["email"])

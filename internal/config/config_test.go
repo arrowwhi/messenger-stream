@@ -190,3 +190,48 @@ func TestHTTPPortFromEnv(t *testing.T) {
 		t.Errorf("got %q, want 9123", got)
 	}
 }
+
+func TestLoad_PublicOrigin(t *testing.T) {
+	tests := []struct {
+		url, origin string
+		secure      bool
+	}{
+		{"", "", false},
+		{"http://localhost:8080", "http://localhost:8080", false},
+		{"https://Stream.Example.com/app/", "https://stream.example.com", true},
+		{"https://example.com:443", "https://example.com", true},
+		{"http://example.com:80/", "http://example.com", false},
+		{"https://example.com:8443", "https://example.com:8443", true},
+	}
+	for _, tt := range tests {
+		clearEnv(t)
+		t.Setenv("POSTGRES_DSN", "postgres://u:p@localhost:5432/db")
+		t.Setenv("PUBLIC_URL", tt.url)
+
+		cfg, err := Load("")
+		if err != nil {
+			t.Fatalf("PUBLIC_URL=%q: %v", tt.url, err)
+		}
+		if cfg.HTTP.PublicOrigin != tt.origin || cfg.HTTP.SecureCookies() != tt.secure {
+			t.Errorf("PUBLIC_URL=%q: origin %q secure %v, want %q %v",
+				tt.url, cfg.HTTP.PublicOrigin, cfg.HTTP.SecureCookies(), tt.origin, tt.secure)
+		}
+	}
+}
+
+func TestLoad_ProdRequiresHTTPSPublicURL(t *testing.T) {
+	for _, tt := range []struct{ url, want string }{
+		{"", "PUBLIC_URL is required in prod"},
+		{"http://stream.example.com", "must be https in prod"},
+	} {
+		clearEnv(t)
+		t.Setenv("POSTGRES_DSN", "postgres://u:p@localhost:5432/db")
+		t.Setenv("APP_ENV", "prod")
+		t.Setenv("PUBLIC_URL", tt.url)
+
+		_, err := Load("")
+		if err == nil || !strings.Contains(err.Error(), tt.want) {
+			t.Errorf("prod with PUBLIC_URL=%q: error %v, want %q", tt.url, err, tt.want)
+		}
+	}
+}

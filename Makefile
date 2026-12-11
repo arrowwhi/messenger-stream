@@ -77,6 +77,10 @@ test-integration: ## Интеграционные тесты (testcontainers, н
 lint: ## Линтер Go (golangci-lint v2)
 	golangci-lint run ./...
 
+.PHONY: mocks
+mocks: ## Перегенерировать моки портов для unit-тестов usecase (go.uber.org/mock)
+	go generate ./internal/usecase/...
+
 # --- контракты API (api/) ---
 
 .PHONY: gen
