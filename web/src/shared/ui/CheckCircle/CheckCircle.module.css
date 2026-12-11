@@ -1,0 +1,91 @@
+.root {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+  cursor: pointer;
+}
+
+.root[data-disabled] {
+  cursor: not-allowed;
+}
+
+/* Нативный checkbox невидим, но остаётся в фокусе и озвучивается */
+.input {
+  position: absolute;
+  width: 24px;
+  height: 24px;
+  margin: 0;
+  opacity: 0;
+  cursor: inherit;
+}
+
+.circle {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border: 2px solid var(--border-strong);
+  border-radius: var(--radius-full);
+  background-color: var(--bg-surface);
+  background-image: linear-gradient(
+    var(--state-layer, transparent),
+    var(--state-layer, transparent)
+  );
+  color: var(--text-on-accent);
+  transition:
+    background-color var(--duration-fast) ease,
+    border-color var(--duration-fast) ease;
+}
+
+.check {
+  opacity: 0;
+  transition: opacity var(--duration-fast) ease;
+}
+
+.root:hover .input:not(:disabled) + .circle,
+.circle[data-preview='hover'] {
+  --state-layer: var(--state-hover);
+}
+
+.root:active .input:not(:disabled) + .circle,
+.circle[data-preview='pressed'] {
+  --state-layer: var(--state-pressed);
+}
+
+.input:focus-visible + .circle,
+.circle[data-preview='focus'] {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
+
+.input:checked + .circle {
+  border-color: var(--accent-solid);
+  background-color: var(--accent-solid);
+}
+
+.input:checked + .circle .check {
+  opacity: 1;
+}
+
+.input:disabled + .circle {
+  border-color: var(--border-default);
+  background-color: var(--bg-subtle);
+  color: var(--text-disabled);
+}
+
+.label {
+  color: var(--text-primary);
+  font: var(--text-body);
+}
+
+.root[data-disabled] .label {
+  color: var(--text-disabled);
+}
+
+@media (pointer: coarse) {
+  .root {
+    min-height: var(--touch-target);
+  }
+}

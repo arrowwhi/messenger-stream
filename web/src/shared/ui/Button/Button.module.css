@@ -1,0 +1,183 @@
+.button {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  height: var(--control-m);
+  padding: 0 var(--space-4);
+  border: 0;
+  border-radius: var(--radius-md);
+  background-color: var(--bg-subtle);
+  /* Слой состояния (наведение/нажатие) поверх заливки любого цвета */
+  background-image: linear-gradient(
+    var(--state-layer, transparent),
+    var(--state-layer, transparent)
+  );
+  color: var(--text-primary);
+  font: var(--text-body-accent);
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+
+.content {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.spinner {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+}
+
+/* Загрузка: текст скрыт, но занимает место — ширина не прыгает */
+.button[data-loading] .content {
+  visibility: hidden;
+}
+
+.button[data-loading] {
+  cursor: progress;
+}
+
+/* Размеры */
+.button[data-size='s'] {
+  height: var(--control-s);
+  padding: 0 var(--space-3);
+  font: var(--text-small-accent);
+}
+
+.button[data-size='l'] {
+  height: var(--control-l);
+  padding: 0 var(--space-5);
+}
+
+.button[data-full-width] {
+  display: flex;
+  width: 100%;
+}
+
+/* Варианты */
+.button[data-variant='primary'] {
+  background-color: var(--accent-solid);
+  color: var(--text-on-accent);
+}
+
+.button[data-variant='text'],
+.button[data-variant='dangerText'] {
+  background-color: transparent;
+  color: var(--accent-text);
+}
+
+.button[data-variant='dangerText'] {
+  color: var(--danger-text);
+}
+
+.button[data-variant='danger'] {
+  background-color: var(--danger-solid);
+  color: var(--text-on-accent);
+}
+
+.button[data-variant='success'] {
+  background-color: var(--success-solid);
+  color: var(--text-on-accent);
+}
+
+/*
+ * Наведение и нажатие (data-preview — статичный показ на витрине).
+ * Вторичная: наведение bg/selected, нажатие bg/selected + state/pressed.
+ * Текстовая: bg/subtle и bg/subtle + state/pressed; разрушительная текстовая —
+ * danger/bg и danger/bg + state/pressed. Сплошные разрушительная и «успех» —
+ * слоем state/hover и state/pressed поверх своей заливки.
+ */
+.button[data-variant='secondary']:hover:not(:disabled, [data-loading]),
+.button[data-variant='secondary'][data-preview='hover'] {
+  background-color: var(--bg-selected);
+}
+
+.button[data-variant='secondary']:active:not(:disabled, [data-loading]),
+.button[data-variant='secondary'][data-preview='pressed'] {
+  --state-layer: var(--state-pressed);
+  background-color: var(--bg-selected);
+}
+
+.button[data-variant='text']:hover:not(:disabled, [data-loading]),
+.button[data-variant='text'][data-preview='hover'] {
+  background-color: var(--bg-subtle);
+}
+
+.button[data-variant='text']:active:not(:disabled, [data-loading]),
+.button[data-variant='text'][data-preview='pressed'] {
+  --state-layer: var(--state-pressed);
+  background-color: var(--bg-subtle);
+}
+
+.button[data-variant='dangerText']:hover:not(:disabled, [data-loading]),
+.button[data-variant='dangerText'][data-preview='hover'] {
+  background-color: var(--danger-bg);
+}
+
+.button[data-variant='dangerText']:active:not(:disabled, [data-loading]),
+.button[data-variant='dangerText'][data-preview='pressed'] {
+  --state-layer: var(--state-pressed);
+  background-color: var(--danger-bg);
+}
+
+.button[data-variant='danger']:hover:not(:disabled, [data-loading]),
+.button[data-variant='danger'][data-preview='hover'],
+.button[data-variant='success']:hover:not(:disabled, [data-loading]),
+.button[data-variant='success'][data-preview='hover'] {
+  --state-layer: var(--state-hover);
+}
+
+.button[data-variant='danger']:active:not(:disabled, [data-loading]),
+.button[data-variant='danger'][data-preview='pressed'],
+.button[data-variant='success']:active:not(:disabled, [data-loading]),
+.button[data-variant='success'][data-preview='pressed'] {
+  --state-layer: var(--state-pressed);
+}
+
+/* У главной кнопки наведение и нажатие — свой токен accent/solid-hover */
+.button[data-variant='primary']:hover:not(:disabled, [data-loading]),
+.button[data-variant='primary'][data-preview='hover'] {
+  background-color: var(--accent-solid-hover);
+}
+
+.button[data-variant='primary']:active:not(:disabled, [data-loading]),
+.button[data-variant='primary'][data-preview='pressed'] {
+  --state-layer: var(--state-hover);
+  background-color: var(--accent-solid-hover);
+}
+
+.button:disabled {
+  background-color: var(--bg-subtle);
+  color: var(--text-disabled);
+  cursor: not-allowed;
+}
+
+.button[data-variant='text']:disabled,
+.button[data-variant='dangerText']:disabled {
+  background-color: transparent;
+}
+
+/* Сенсорный экран: область нажатия не меньше 44 px по высоте */
+@media (pointer: coarse) {
+  .button[data-size='s']::after {
+    content: '';
+    position: absolute;
+    inset: calc((var(--control-s) - var(--touch-target)) / 2) 0;
+  }
+}

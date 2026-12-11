@@ -1,0 +1,24 @@
+.root {
+  display: inline-flex;
+  flex: none;
+  color: inherit;
+}
+
+.svg {
+  width: 100%;
+  height: 100%;
+  animation: spin 800ms linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Без вращения: остаётся неподвижная дуга */
+@media (prefers-reduced-motion: reduce) {
+  .svg {
+    animation: none;
+  }
+}

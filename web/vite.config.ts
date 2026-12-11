@@ -1,24 +1,39 @@
-import { defineConfig } from 'vite'
+import { fileURLToPath } from 'node:url'
+import { defineConfig, loadEnv } from 'vite'
 import react from '@vitejs/plugin-react'
+import { DEFAULT_APP_NAME } from './src/shared/config/defaultAppName.ts'
 
 // Go-сервис в разработке слушает :8080 (make run / make dev).
 const backend = 'http://localhost:8080'
+const configDir = fileURLToPath(new URL('.', import.meta.url))
 
-export default defineConfig({
-  plugins: [react()],
-  build: {
-    outDir: 'dist',
-    emptyOutDir: true,
-  },
-  server: {
-    // Фронтенд ходит в API по относительным адресам — и в разработке, и в проде,
-    // поэтому CORS не нужен: в разработке запросы проксирует Vite, в проде
-    // фронтенд отдаёт сам Go-сервис.
-    proxy: {
-      '/api': backend,
-      '/ws': { target: backend, ws: true },
-      '/healthz': backend,
-      '/ready': backend,
+export default defineConfig(({ mode }) => {
+  // Без web/.env в <title> осталась бы строка %VITE_APP_NAME%: подставляем значение
+  // по умолчанию. Переменные окружения процесса Vite читает раньше файлов .env.
+  // .env ищем рядом с этим конфигом (web/), а не в текущем каталоге процесса.
+  const env = loadEnv(mode, configDir, 'VITE_')
+  process.env.VITE_APP_NAME ||= env.VITE_APP_NAME || DEFAULT_APP_NAME
+
+  return {
+    plugins: [react()],
+    resolve: {
+      // `@/` — корень src: import { Button } from '@/shared/ui'. Повторено в tsconfig.app.json.
+      alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) },
     },
-  },
+    build: {
+      outDir: 'dist',
+      emptyOutDir: true,
+    },
+    server: {
+      // Фронтенд ходит в API по относительным адресам — и в разработке, и в проде,
+      // поэтому CORS не нужен: в разработке запросы проксирует Vite, в проде
+      // фронтенд отдаёт сам Go-сервис.
+      proxy: {
+        '/api': backend,
+        '/ws': { target: backend, ws: true },
+        '/healthz': backend,
+        '/ready': backend,
+      },
+    },
+  }
 })

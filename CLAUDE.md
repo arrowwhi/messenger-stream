@@ -52,7 +52,15 @@ Many packages are still `doc.go` stubs describing their responsibility and the P
 
 ### Frontend (`web/src`)
 
-Feature-sliced: `app/` (root, react-router routes), `pages/`, `widgets/`, `features/`, `entities/`, `shared/` (ui, hooks, `styles/tokens.css` with DESIGN.md tokens for `[data-theme='light'|'dark']`, `theme/` — system default + localStorage, mirrored by the inline script in `index.html`), `api/` (`http.ts` fetch wrapper). CSS Modules + CSS variables only (no hex in components). React 19, Vite, TypeScript strict, ESLint + Prettier. Built `web/dist` is embedded via `web/embed.go`; only `web/dist/.gitkeep` is committed (kept by `web/public/.gitkeep`).
+Feature-sliced, full description in `docs/ARCHITECTURE.md` (Фронтенд): `app/` (root, react-router routes in `router.tsx`, layouts `AppShell` / `AuthLayout` / `GuestLayout`), `pages/<section>/` (one folder per section; `dev-ui/` is the dev-only showcase at `/__ui`, never in the prod bundle), `widgets/`, `features/`, `entities/` (screen tasks), `shared/` (`ui/` kit, `styles/` tokens, `theme/`, `hooks/`, `lib/`, `config/`), `api/` (`http.ts`). Import alias `@/` → `src`.
+
+- UI kit: `shared/ui/<Name>/{Name.tsx,Name.module.css,index.ts}`, imported only via `@/shared/ui`. Props are a stable contract — only additions, no changes. Chat and call components do not go into `shared/ui` (they live in `entities/`/`widgets/`).
+- Styling: CSS Modules (camelCase classes) + CSS variables only, no hex in components. Variants via `data-variant`/`data-size`, states via pseudo-classes and `aria-*`; interactive components also accept `data-preview="hover|pressed|focus"` for the showcase.
+- Tokens: `styles/tokens.css` (DESIGN.md §1.1–1.4, `bg/app` → `--bg-app`, themes via `[data-theme]` on `<html>`), `styles/accent.css` (everything derived from the accent — change the accent there), `styles/typography.css` (Inter Variable from `@fontsource-variable/inter`, latin + cyrillic). Breakpoints: `shared/config/breakpoints.ts` + `useMediaQuery` / `useBreakpoint`.
+- Icons: `Icon` with a typed registry in `shared/ui/Icon/icons.ts`; never import `lucide-react` elsewhere.
+- Product name: `VITE_APP_NAME` in `web/.env` (committed) → `shared/config/brand.ts` and `<title>`.
+
+React 19, Vite, TypeScript strict, ESLint + Prettier. Built `web/dist` is embedded via `web/embed.go`; only `web/dist/.gitkeep` is committed (kept by `web/public/.gitkeep`).
 
 ## Rules
 

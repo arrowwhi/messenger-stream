@@ -73,21 +73,41 @@ web/                            фронтенд; web/embed.go встраива�
 
 ### Фронтенд
 
-Feature-sliced, как в kinolist:
+Feature-sliced. Импорт от корня — через алиас `@/` (= `web/src`, задан в `tsconfig.app.json` и `vite.config.ts`).
 
 ```
 web/src/
-  main.tsx        точка входа
-  app/            корень приложения, маршруты (react-router)
-  pages/          страницы; сейчас одна StubPage
+  main.tsx        точка входа: глобальные стили, тема, <App />
+  app/            App.tsx, router.tsx (маршруты), RouteError, layouts/{RootLayout,AppShell,AuthLayout,GuestLayout}
+  pages/          по папке на раздел: auth/ chats/ settings/ guest/ not-found/; dev-ui/ — витрина /__ui
   widgets/        крупные блоки страниц: список чатов, переписка, панель звонка
   features/       действия пользователя: отправить сообщение, войти в звонок (features/call — WebRTC)
   entities/       сущности и их отображение: пользователь, чат, сообщение
-  shared/         ui-кит, hooks, styles/tokens.css, theme, ws (клиент WebSocket, этап 2)
+  shared/
+    ui/<Name>/    Name.tsx, Name.module.css, index.ts; ui/index.ts — публичный вход
+    styles/       tokens.css, accent.css, typography.css, global.css
+    theme/        тема: системная по умолчанию + выбор в localStorage
+    hooks/        useMediaQuery, useBreakpoint (useIsMobile), useServerStatus
+    lib/          cx, avatarColor (хеш id → 1..8), initials
+    config/       brand.ts (название продукта), breakpoints.ts
   api/            http.ts — обёртка над fetch и запросы к REST
 ```
 
-Стили — CSS Modules и CSS-переменные из `shared/styles/tokens.css` (токены DESIGN.md §1.1–1.3, темы через атрибут `data-theme` на `<html>`). Тема по умолчанию — системная, выбор хранится в `localStorage`. Состояние — локальное в компонентах; общий стор (zustand) добавим, когда появится состояние, разделяемое между страницами (сессия, список чатов).
+**Зоны ответственности.** Основа — `shared/*` и `app/`. Задачи экранов работают в своей папке `pages/<раздел>/` и в `widgets/`, `features/`, `entities/`. Компоненты чатов и звонков (DESIGN.md §2.2–2.3) в `shared/ui` не кладутся. В `shared/ui` допустимы только добавления: новые компоненты и новые необязательные пропсы; существующие пропсы не меняются.
+
+**Соглашения.** Компоненты и их папки — PascalCase, классы CSS Modules — camelCase. Снаружи компоненты импортируются только через `@/shared/ui`. Стили — CSS Modules и CSS-переменные, hex в компонентах нет. Варианты — `data-variant`, `data-size`; состояния — псевдоклассы и `aria-*`. Интерактивные компоненты принимают `data-preview="hover|pressed|focus"`, повторяющий стили `:hover` / `:active` / `:focus-visible`, — так витрина показывает состояния статично. Иконки — только через `Icon` с реестром имён (`shared/ui/Icon/icons.ts`, именованные импорты из `lucide-react`, чтобы работал tree-shaking); экраны `lucide-react` не импортируют. Вкладки: `TabPanel` кладутся внутрь `Tabs` (children) и получают префикс id (по умолчанию — `useId()`) и выбранную вкладку из контекста; `TabPanel` вне `Tabs` работает только с тем же явным `idPrefix` и `value`.
+
+**Токены и темы.** `tokens.css` — токены DESIGN.md §1.1–1.4 (`bg/app` → `--bg-app`): цвета обеих тем (через атрибут `data-theme` на `<html>`), слои состояний `--state-hover` / `--state-pressed`, отступы, радиусы, высоты, раскладка (ширина списка и правой панели, высота шапок 64/56/48), слои z-index, длительности анимаций. `typography.css` — шрифт Inter Variable из `@fontsource-variable/inter` (только латиница и кириллица, файлы в сборке, без CDN) и текстовые стили. Тема по умолчанию — системная, выбор хранится в `localStorage`; то же повторено inline-скриптом в `index.html`, чтобы не было мигания.
+
+**Как сменить акцент.** Все производные акцента для обеих тем (`accent/*`, `bg/selected`, `border/focus`, `bubble/own*`, `avatar/6`) — в `shared/styles/accent.css`. Смена акцента — правка этого файла (с проверкой контраста, см. комментарий в нём).
+
+**Как сменить название.** `VITE_APP_NAME` в `web/.env` (файл коммитится). Его читают `shared/config/brand.ts` (логотип) и `<title>` в `index.html` (`%VITE_APP_NAME%`). Если переменная не задана (нет `web/.env`), и там и там используется значение по умолчанию из `shared/config/defaultAppName.ts` («Stream»): `vite.config.ts` подставляет его в окружение сборки, поэтому в `<title>` не остаётся буквальной строки `%VITE_APP_NAME%`.
+
+**Маршруты.** `/login`, `/register/:invite` — `AuthLayout`; `/` → `/chats`; `/chats`, `/chats/:chatId`, `/chats/:chatId/info`, `/settings` — `AppShell`; `/g/:token` — `GuestLayout`; `*` — «Страница не найдена». `/__ui` и `/__ui/shell` — витрина компонентов и демонстрация каркаса, только при `import.meta.env.DEV` (ленивый импорт, в прод-сборку не попадает). Защиты маршрутов по входу пока нет (этап 1). Тосты (`toast.show()` + `ToastViewport`) подключены в `RootLayout` и доступны на всех маршрутах.
+
+**Каркас (`AppShell`).** Слоты: `list` (левая колонка), `banner` (над списком), содержимое (`<Outlet />`), `aside` (правая панель 360 px; маршрут может задать её через `handle.aside`), `callStage` (развёрнутый звонок вместо переписки), `callBar` (свёрнутый звонок: на десктопе полоса над правой колонкой, на мобильном — полоса 48 px вверху на всех экранах). Звонок — не маршрут. Адаптивность по DESIGN.md §1.4: < 768 px — один экран за раз (`/chats` — список, глубже — содержимое); 768–1023 — список 300 px, правая панель поверх с затемнением; ≥ 1024 — список `clamp(300px, 26vw, 360px)`, панель рядом, если переписке остаётся ≥ 480 px (container query), иначе поверх; высота `100dvh` с учётом `env(safe-area-inset-*)`. Точки перелома — `shared/config/breakpoints.ts`; в CSS те же числа записаны в медиазапросах.
+
+Состояние — локальное в компонентах; общий стор (zustand) добавим, когда появится состояние, разделяемое между страницами (сессия, список чатов).
 
 Клиент WebSocket будет жить в `shared/ws` (одно соединение на вкладку, переподключение с задержкой, раздача событий подписчикам), WebRTC и состояние звонка — в `features/call`.
 
@@ -236,7 +256,7 @@ Access-лог пишет метод, путь, статус, длительно�
 
 - сервис стартует, читает конфигурацию (все ошибки сразу), подключается к PostgreSQL, применяет миграции, отдаёт `/healthz`, `/ready` и встроенную заглушку фронтенда, корректно останавливается по SIGTERM;
 - `migrations/00001_init.sql` — пустая базовая миграция; схема появится на этапе 1;
-- фронтенд — страница-заглушка «Stream» с переключателем темы и индикатором связи с сервером;
+- фронтенд — основа интерфейса: токены и темы, ui-кит `shared/ui`, каркас `AppShell` и маршруты-заглушки разделов, витрина компонентов `/__ui` в режиме разработки (там же индикатор связи с сервером);
 - Dockerfile, docker-compose, CI.
 
 Заглушки (`doc.go` с описанием ответственности и этапа): `usecase/{auth,chat,call,guest}`, `repository/memory`, `transport/http/middleware`, `transport/ws`; `repository/postgres/errors.go` — заготовка маппинга ошибок.
