@@ -1,0 +1,91 @@
+.bar {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--space-2);
+  align-self: stretch;
+  min-width: 0;
+  padding: 0 var(--space-2) 0 var(--layout-page-padding);
+  background: var(--success-bg);
+  color: var(--success-on-bg);
+}
+
+.bar[data-lost] {
+  background: var(--warning-bg);
+  color: var(--warning-on-bg);
+}
+
+.phone,
+.screen {
+  flex: none;
+  display: inline-grid;
+}
+
+.title {
+  min-width: 0;
+  overflow: hidden;
+  font: var(--text-small-accent);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.spacer {
+  flex: 1;
+  min-width: 0;
+}
+
+.status {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+  font: var(--text-small-accent);
+}
+
+.timer {
+  font-variant-numeric: tabular-nums;
+}
+
+.lostText {
+  white-space: nowrap;
+}
+
+.stack {
+  display: flex;
+  flex: none;
+  padding-left: var(--space-1);
+}
+
+.stackAvatar {
+  box-shadow: 0 0 0 2px var(--success-bg);
+}
+
+.stackAvatar + .stackAvatar {
+  margin-left: -6px;
+}
+
+.mic,
+.icon {
+  color: inherit;
+}
+
+.mic[data-muted] {
+  color: var(--danger-text);
+}
+
+@media (max-width: 767px) {
+  .stack {
+    display: none;
+  }
+}
+
+/* Кнопка выхода не сжимается: текст «Выйти»/«Завершить» виден целиком, ужимается название */
+.leave {
+  flex-shrink: 0;
+}
+
+@media (max-width: 359px) {
+  .lostText {
+    display: none;
+  }
+}

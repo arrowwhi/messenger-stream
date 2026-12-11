@@ -1,0 +1,131 @@
+.panel {
+  display: flex;
+  flex-direction: column;
+  width: var(--layout-aside-width);
+  max-width: 100%;
+  height: 100%;
+  min-height: 0;
+  border-left: 1px solid var(--border-default);
+  background: var(--bg-surface);
+}
+
+.header {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--layout-header-height);
+  padding: 0 var(--space-2) 0 var(--space-4);
+}
+
+.title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font: var(--text-title-s);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tabs {
+  flex: none;
+  padding: 0 var(--space-4);
+}
+
+.tabPanel {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.tabPanel[hidden] {
+  display: none;
+}
+
+.participants {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.invite {
+  flex: none;
+  margin: var(--space-2) 0 var(--space-3);
+}
+
+.list {
+  margin: 0;
+  padding: var(--space-2) 0;
+  list-style: none;
+}
+
+.member {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: 52px;
+  padding: 0 var(--space-4);
+}
+
+.memberName {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font: var(--text-body);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mic {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  color: var(--text-tertiary);
+}
+
+.mic[data-state='off'] {
+  color: var(--danger-text);
+}
+
+.mic[data-state='speaking'] {
+  color: var(--success-text);
+}
+
+.mic[data-state='lost'] {
+  color: var(--warning-on-bg);
+}
+
+/* Мобильный лист: содержимое во всю ширину листа, с чатом — 70% высоты */
+.sheetBody {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  margin: 0 calc(-1 * var(--layout-page-padding)) calc(-1 * var(--space-6));
+}
+
+.sheetBody .list,
+.sheetBody .tabs {
+  padding-right: var(--layout-page-padding);
+  padding-left: var(--layout-page-padding);
+}
+
+.sheetBody .member {
+  padding: 0 var(--layout-page-padding);
+}
+
+.sheetBody .invite {
+  width: auto;
+  margin: var(--space-2) var(--layout-page-padding) var(--space-3);
+}
+
+.sheet:has(.sheetBody[data-tab='chat']) {
+  height: 70dvh;
+}
+
+.sheet:has(.sheetBody[data-tab='chat']) .sheetBody {
+  flex: 1;
+  height: 100%;
+}

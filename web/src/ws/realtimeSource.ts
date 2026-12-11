@@ -4,17 +4,28 @@
 //   subscribe(fn(frame, {recovered})) — все кадры-события в порядке провода
 //     (`ready`, `message.*`, `chat.*`, `call.*`, `error` без id; без `ack` и `pong`);
 //   send(frame) → boolean — без очереди;
-//   status() / onStatus(fn) — `open` → 'online', всё прочее → 'reconnecting'.
+//   status() / onStatus(fn) — `open` → 'online'; `idle` / `connecting` → 'connecting'
+//     (первое подключение, баннера «нет связи» нет); `reconnecting` / `offline` /
+//     `closed` → 'reconnecting' (связь была и пропала; `closed` — повтора не будет, но
+//     событий тоже нет, и экран должен это показать).
 // Подключение: `connectRealtimeSource(wsRealtimeSource)` в app/session/sessionEffects.ts.
 
 import type { FrameHandler } from './client'
 import { client } from './instance'
 import type { ClientMessage, WsStatus } from './types'
 
-export type RealtimeSourceStatus = 'online' | 'reconnecting'
+export type RealtimeSourceStatus = 'connecting' | 'online' | 'reconnecting'
 
 export function toRealtimeStatus(status: WsStatus): RealtimeSourceStatus {
-  return status.kind === 'open' ? 'online' : 'reconnecting'
+  switch (status.kind) {
+    case 'open':
+      return 'online'
+    case 'idle':
+    case 'connecting':
+      return 'connecting'
+    default:
+      return 'reconnecting'
+  }
 }
 
 export const wsRealtimeSource = {

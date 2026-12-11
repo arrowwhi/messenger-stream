@@ -9,7 +9,9 @@
 //   notifyTyping(chatId), useTypingUsers(chatId)
 //
 // Доставка синхронная, в порядке поступления от источника. Статус: без источника —
-// `connecting`; `navigator.onLine === false` — `offline`; иначе — статус источника.
+// `connecting`; `navigator.onLine === false` — `offline`; иначе — статус источника:
+// `connecting` (первое подключение), `online`, `reconnecting` (связь потеряна).
+// resetTyping() — сброс «печатает…» и текущего пользователя при выходе.
 //
 // Источник подключается в одном месте — connectRealtimeSource(source): клиент WebSocket
 // (`wsRealtimeSource` из `@/ws`) подключает `startSessionEffects()` в
@@ -33,6 +35,7 @@ export { useRealtimeEvent, useRealtimeReady, useRealtimeStatus } from './hooks'
 export {
   getTypingUsers,
   notifyTyping,
+  resetTyping,
   TYPING_SEND_INTERVAL_MS,
   TYPING_TTL_MS,
   useTypingUsers,

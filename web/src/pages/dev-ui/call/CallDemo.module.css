@@ -1,0 +1,222 @@
+.loading {
+  display: grid;
+  place-items: center;
+  height: 100dvh;
+  color: var(--text-secondary);
+}
+
+.fullWindow {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
+  background: var(--bg-app);
+  overflow: hidden;
+}
+
+/* Плавающая панель витрины: сворачивается в заголовок */
+.panel {
+  position: fixed;
+  bottom: calc(var(--space-3) + env(safe-area-inset-bottom));
+  left: var(--space-3);
+  z-index: var(--z-toast);
+  width: min(320px, calc(100vw - 24px));
+  max-height: calc(100dvh - 24px);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-lg);
+  background: var(--bg-raised);
+  box-shadow: var(--shadow-m);
+  overflow: auto;
+}
+
+.panel:not([open]) {
+  width: auto;
+}
+
+.summary {
+  padding: var(--space-2) var(--space-3);
+  font: var(--text-small-accent);
+  cursor: pointer;
+}
+
+.panelBody {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: 0 var(--space-3) var(--space-3);
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.fieldLabel {
+  color: var(--text-secondary);
+  font: var(--text-caption);
+}
+
+.select {
+  height: var(--control-m);
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  font: var(--text-small);
+}
+
+.buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+/* Заглушки списка чатов и переписки */
+.column {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.header {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-3);
+  height: var(--layout-header-height);
+  padding: 0 var(--space-2) 0 var(--layout-page-padding);
+  border-bottom: 1px solid var(--border-default);
+  background: var(--bg-surface);
+}
+
+.grow {
+  flex: 1;
+}
+
+.titleBlock {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.title {
+  overflow: hidden;
+  font: var(--text-title-s);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.subtitle {
+  color: var(--text-secondary);
+  font: var(--text-small);
+}
+
+.chatList {
+  margin: 0;
+  padding: var(--space-1) 0;
+  list-style: none;
+}
+
+.chat {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  height: 72px;
+  padding: 0 var(--layout-page-padding);
+}
+
+.chat[data-selected] {
+  background: var(--bg-selected);
+}
+
+.chatText {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.chatName {
+  overflow: hidden;
+  font: var(--text-body-accent);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chatPreview {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  overflow: hidden;
+  color: var(--text-secondary);
+  font: var(--text-small);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chatPreview[data-call] {
+  color: var(--success-text);
+}
+
+.feed {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  justify-content: flex-end;
+  gap: var(--space-3);
+  min-height: 0;
+  padding: var(--space-4) var(--layout-page-padding);
+  overflow-y: auto;
+}
+
+.message {
+  display: flex;
+  flex-direction: column;
+  align-self: flex-start;
+  max-width: min(520px, 78%);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-bubble);
+  background: var(--bubble-other);
+  font: var(--text-body);
+}
+
+.message[data-own] {
+  align-self: flex-end;
+  background: var(--bubble-own);
+}
+
+.messageAuthor {
+  color: var(--accent-text);
+  font: var(--text-small-accent);
+}
+
+.composer {
+  flex: none;
+  margin: var(--space-2) var(--layout-page-padding)
+    calc(var(--space-3) + env(safe-area-inset-bottom));
+  padding: var(--space-2) var(--space-4);
+  border-radius: var(--radius-full);
+  background: var(--bg-subtle);
+  color: var(--text-tertiary);
+}
+
+/* Мобильный: панель витрины над панелью управления звонком */
+@media (max-width: 767px) {
+  .panel {
+    bottom: calc(88px + env(safe-area-inset-bottom));
+  }
+}
+
+/* Низкий экран: панель витрины вверху справа, чтобы не закрывать плитки и кнопки */
+@media (max-height: 499px) {
+  .panel {
+    top: var(--space-2);
+    bottom: auto;
+    left: auto;
+    right: 72px;
+  }
+}
