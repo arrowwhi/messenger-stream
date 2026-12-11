@@ -713,7 +713,10 @@ type InvitePreview struct {
 
 // LoginRequest Вход.
 type LoginRequest struct {
-	Login    string `json:"login"`
+	Login string `json:"login"`
+
+	// Password Длину не проверяем отдельно: неподходящий пароль — просто
+	// `401 invalid_credentials`.
 	Password string `json:"password"`
 }
 
@@ -858,7 +861,10 @@ type RegisterRequest struct {
 	Login string `json:"login"`
 	Name  string `json:"name"`
 
-	// Password 8–72 байта.
+	// Password 8–72 байта в UTF-8, проверяет сервер (72 байта — ограничение
+	// bcrypt). JSON Schema считает символы, а не байты, поэтому
+	// верхней границы в схеме нет: слишком длинный пароль сервер
+	// отклоняет с `fields.password = too_long`.
 	Password string `json:"password"`
 }
 

@@ -651,7 +651,12 @@ export interface components {
             name: string;
             /** @description 3–32 символа из латиницы, цифр и `_`; приводится к нижнему регистру. */
             login: string;
-            /** @description 8–72 байта. */
+            /**
+             * @description 8–72 байта в UTF-8, проверяет сервер (72 байта — ограничение
+             *     bcrypt). JSON Schema считает символы, а не байты, поэтому
+             *     верхней границы в схеме нет: слишком длинный пароль сервер
+             *     отклоняет с `fields.password = too_long`.
+             */
             password: string;
             /** Format: email */
             email?: string | null;
@@ -659,6 +664,10 @@ export interface components {
         /** @description Вход. */
         LoginRequest: {
             login: string;
+            /**
+             * @description Длину не проверяем отдельно: неподходящий пароль — просто
+             *     `401 invalid_credentials`.
+             */
             password: string;
         };
         /** @description Изменение профиля; хотя бы одно поле. */
