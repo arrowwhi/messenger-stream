@@ -53,6 +53,9 @@ type env struct {
 	attempts int
 	// txErr — ошибка фиксации после успешной fn.
 	txErr error
+	// afterCommit — вызывается после успешной фиксации (например, отмена
+	// контекста запроса: клиент оборвал соединение).
+	afterCommit func()
 	// log — все публикации и вызовы CallRoster по порядку.
 	log []published
 }
@@ -88,6 +91,9 @@ func newEnv(t *testing.T) *env {
 				if err := fn(ctx); err != nil {
 					return err
 				}
+			}
+			if e.txErr == nil && e.afterCommit != nil {
+				e.afterCommit()
 			}
 			return e.txErr
 		})
@@ -823,13 +829,75 @@ func TestFlush_ViewErrorSkipsOnlyThatRecipient(t *testing.T) {
 	e.chats.EXPECT().CreateGroup(gomock.Any(), anna, "Друзья", []int64{boris}).Return(group, nil)
 	e.messages.EXPECT().InsertSystem(gomock.Any(), chatID, anna, gomock.Any()).Times(2)
 	e.members.EXPECT().CatchUp(gomock.Any(), chatID, []int64{anna, boris})
-	e.chats.EXPECT().GetView(gomock.Any(), chatID, anna).Return(chat.View{}, errDB)
+	// Первый вызов — ответ создателю внутри транзакции, второй — его
+	// chat.created после фиксации.
+	gomock.InOrder(
+		e.chats.EXPECT().GetView(gomock.Any(), chatID, anna).Return(view(group, anna), nil),
+		e.chats.EXPECT().GetView(gomock.Any(), chatID, anna).Return(chat.View{}, errDB),
+	)
 	e.chats.EXPECT().GetView(gomock.Any(), chatID, boris).Return(view(group, boris), nil)
-	e.chats.EXPECT().GetView(gomock.Any(), chatID, anna).Return(view(group, anna), nil)
 	if _, err := e.svc.CreateGroup(ctxTest, anna, "Друзья", []int64{boris}); err != nil {
 		t.Fatal(err)
 	}
 	wantLog(t, e.log, []published{{"ToUser", []int64{boris}, chat.ChatCreated{View: view(group, boris), ViewerID: boris}}})
+}
+
+// Клиент оборвал запрос сразу после фиксации: рассылка идёт на контексте без
+// отмены, вид чата читается и события уходят.
+func TestFlush_SurvivesCancelledRequest(t *testing.T) {
+	e := newEnv(t)
+	ctx, cancel := context.WithCancel(ctxTest)
+	defer cancel()
+	e.afterCommit = cancel
+	sys := chat.Message{
+		ID: 101, ChatID: chatID, AuthorID: anna, Kind: chat.KindSystem,
+		System: &chat.SystemEvent{Type: chat.EventMemberRemoved, UserID: vera},
+	}
+	e.chats.EXPECT().GetForUpdate(gomock.Any(), chatID).Return(group, nil)
+	e.member(chatID, anna)
+	e.members.EXPECT().Remove(gomock.Any(), chatID, vera)
+	e.messages.EXPECT().InsertSystem(gomock.Any(), chatID, anna, gomock.Any()).Return(sys, nil)
+	e.members.EXPECT().IDs(gomock.Any(), chatID).Return([]int64{anna, boris}, nil)
+	e.chats.EXPECT().GetView(gomock.Any(), chatID, gomock.Any()).Times(2).
+		DoAndReturn(func(ctx context.Context, _, userID int64) (chat.View, error) {
+			if err := ctx.Err(); err != nil {
+				return chat.View{}, err
+			}
+			return view(group, userID), nil
+		})
+	if err := e.svc.RemoveMember(ctx, anna, chatID, vera); err != nil {
+		t.Fatal(err)
+	}
+	if ctx.Err() == nil {
+		t.Fatal("request context must be cancelled by now")
+	}
+	wantLog(t, e.log, []published{
+		{"ToUser", []int64{vera}, chat.ChatRemoved{ChatID: chatID}},
+		{"ToUsers", []int64{anna, boris}, chat.MessageNew{Message: sys}},
+		{"ToUser", []int64{anna}, chat.ChatUpdated{View: view(group, anna), ViewerID: anna}},
+		{"ToUser", []int64{boris}, chat.ChatUpdated{View: view(group, boris), ViewerID: boris}},
+		{"RemoveUser", []int64{chatID, vera}, nil},
+	})
+}
+
+func TestMarkRead_SurvivesCancelledRequest(t *testing.T) {
+	e := newEnv(t)
+	ctx, cancel := context.WithCancel(ctxTest)
+	e.members.EXPECT().AdvanceRead(gomock.Any(), chatID, boris, int64(150)).
+		DoAndReturn(func(context.Context, int64, int64, int64) (bool, error) {
+			cancel() // указатель сдвинут, клиент ушёл
+			return true, nil
+		})
+	e.members.EXPECT().IDs(gomock.Any(), chatID).
+		DoAndReturn(func(ctx context.Context, _ int64) ([]int64, error) {
+			return []int64{anna, boris}, ctx.Err()
+		})
+	if err := e.svc.MarkRead(ctx, boris, chatID, 150); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.log) != 1 {
+		t.Errorf("published %+v, want chat.read", e.log)
+	}
 }
 
 func TestNewService_RequiresDeps(t *testing.T) {

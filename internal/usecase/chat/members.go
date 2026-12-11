@@ -29,6 +29,7 @@ func (s *Service) Members(ctx context.Context, me, chatID int64) ([]chat.MemberP
 // их last_message), прежним участникам — message.new и chat.updated.
 // Возвращает полный список участников.
 func (s *Service) AddMembers(ctx context.Context, me, chatID int64, userIDs []int64) ([]chat.MemberProfile, error) {
+	var res []chat.MemberProfile
 	err := s.inTx(ctx, func(ctx context.Context, out *outbox) error {
 		if _, err := s.lockGroupAsMember(ctx, chatID, me, true); err != nil {
 			return err
@@ -37,30 +38,42 @@ func (s *Service) AddMembers(ctx context.Context, me, chatID int64, userIDs []in
 		if errors.Is(err, chat.ErrUserNotFound) {
 			return chat.FieldError("user_ids", field.ErrNotFound)
 		}
-		if err != nil || len(added) == 0 {
-			return err
-		}
-		msg, err := s.messages.InsertSystem(ctx, chatID, me, chat.SystemEvent{Type: chat.EventMembersAdded, UserIDs: added})
 		if err != nil {
 			return err
 		}
-		if err := s.members.CatchUp(ctx, chatID, added); err != nil {
-			return err
+		if len(added) > 0 {
+			if err := s.announceAdded(ctx, out, chatID, me, added); err != nil {
+				return err
+			}
 		}
-		ids, err := s.members.IDs(ctx, chatID)
-		if err != nil {
-			return err
-		}
-		old := without(ids, added)
-		out.chatCreated(chatID, added)
-		out.send(old, chat.MessageNew{Message: msg})
-		out.chatUpdated(chatID, old)
-		return nil
+		res, err = s.members.List(ctx, chatID)
+		return err
 	})
 	if err != nil {
 		return nil, err
 	}
-	return s.members.List(ctx, chatID)
+	return res, nil
+}
+
+// announceAdded пишет members_added, подтягивает указатели новичков и ставит в
+// очередь события о добавлении.
+func (s *Service) announceAdded(ctx context.Context, out *outbox, chatID, me int64, added []int64) error {
+	msg, err := s.messages.InsertSystem(ctx, chatID, me, chat.SystemEvent{Type: chat.EventMembersAdded, UserIDs: added})
+	if err != nil {
+		return err
+	}
+	if err := s.members.CatchUp(ctx, chatID, added); err != nil {
+		return err
+	}
+	ids, err := s.members.IDs(ctx, chatID)
+	if err != nil {
+		return err
+	}
+	old := without(ids, added)
+	out.chatCreated(chatID, added)
+	out.send(old, chat.MessageNew{Message: msg})
+	out.chatUpdated(chatID, old)
+	return nil
 }
 
 // RemoveMember удаляет участника группы или (userID = me) выходит из неё.
@@ -102,6 +115,7 @@ func (s *Service) RemoveMember(ctx context.Context, me, chatID, userID int64) er
 // not_member, себе — user_id = self. Системное owner_changed, участникам —
 // message.new и chat.updated.
 func (s *Service) TransferOwnership(ctx context.Context, me, chatID, newOwnerID int64) (chat.View, error) {
+	var res chat.View
 	err := s.inTx(ctx, func(ctx context.Context, out *outbox) error {
 		if _, err := s.lockGroupAsMember(ctx, chatID, me, true); err != nil {
 			return err
@@ -115,10 +129,15 @@ func (s *Service) TransferOwnership(ctx context.Context, me, chatID, newOwnerID 
 			}
 			return err
 		}
-		return s.systemChange(ctx, out, chatID, me, chat.SystemEvent{Type: chat.EventOwnerChanged, UserID: newOwnerID})
+		if err := s.systemChange(ctx, out, chatID, me, chat.SystemEvent{Type: chat.EventOwnerChanged, UserID: newOwnerID}); err != nil {
+			return err
+		}
+		var err error
+		res, err = s.chats.GetView(ctx, chatID, me)
+		return err
 	})
 	if err != nil {
 		return chat.View{}, err
 	}
-	return s.chats.GetView(ctx, chatID, me)
+	return res, nil
 }

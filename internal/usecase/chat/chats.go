@@ -74,7 +74,7 @@ func (s *Service) CreateGroup(ctx context.Context, me int64, title string, membe
 	}
 	ids := uniqueIDs(memberIDs, me)
 
-	var chatID int64
+	var res chat.View
 	err := s.inTx(ctx, func(ctx context.Context, out *outbox) error {
 		c, err := s.chats.CreateGroup(ctx, me, title, ids)
 		if errors.Is(err, chat.ErrUserNotFound) {
@@ -83,7 +83,6 @@ func (s *Service) CreateGroup(ctx context.Context, me int64, title string, membe
 		if err != nil {
 			return err
 		}
-		chatID = c.ID
 		if _, err := s.messages.InsertSystem(ctx, c.ID, me, chat.SystemEvent{Type: chat.EventGroupCreated}); err != nil {
 			return err
 		}
@@ -97,12 +96,13 @@ func (s *Service) CreateGroup(ctx context.Context, me int64, title string, membe
 			return err
 		}
 		out.chatCreated(c.ID, everyone)
-		return nil
+		res, err = s.chats.GetView(ctx, c.ID, me)
+		return err
 	})
 	if err != nil {
 		return chat.View{}, err
 	}
-	return s.chats.GetView(ctx, chatID, me)
+	return res, nil
 }
 
 // Rename переименовывает группу (только владелец; у личного чата —
@@ -113,23 +113,27 @@ func (s *Service) Rename(ctx context.Context, me, chatID int64, title string) (c
 	if err := chat.ValidateTitle(title); err != nil {
 		return chat.View{}, chat.FieldError("title", err)
 	}
+	var res chat.View
 	err := s.inTx(ctx, func(ctx context.Context, out *outbox) error {
 		c, err := s.lockGroupAsMember(ctx, chatID, me, true)
 		if err != nil {
 			return err
 		}
-		if c.Title == title {
-			return nil
+		if c.Title != title {
+			if err := s.chats.Rename(ctx, chatID, title); err != nil {
+				return err
+			}
+			if err := s.systemChange(ctx, out, chatID, me, chat.SystemEvent{Type: chat.EventGroupRenamed, Title: title}); err != nil {
+				return err
+			}
 		}
-		if err := s.chats.Rename(ctx, chatID, title); err != nil {
-			return err
-		}
-		return s.systemChange(ctx, out, chatID, me, chat.SystemEvent{Type: chat.EventGroupRenamed, Title: title})
+		res, err = s.chats.GetView(ctx, chatID, me)
+		return err
 	})
 	if err != nil {
 		return chat.View{}, err
 	}
-	return s.chats.GetView(ctx, chatID, me)
+	return res, nil
 }
 
 // systemChange пишет системное сообщение об изменении группы и ставит в

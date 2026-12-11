@@ -3,6 +3,7 @@ package chat
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/arrowwhi/messenger-stream/internal/domain/chat"
 	"github.com/arrowwhi/messenger-stream/internal/domain/realtime"
@@ -58,7 +59,9 @@ func NewService(d Deps) (*Service, error) {
 
 // inTx выполняет fn в транзакции с очередью событий. Очередь обнуляется в
 // начале каждой попытки (fn может быть вызвана повторно) и рассылается только
-// после успешной фиксации.
+// после успешной фиксации — на контексте без отмены (detached). Всё, что нужно
+// для ответа вызывающему, fn читает внутри транзакции: после фиксации ошибка
+// чтения превратила бы выполненное изменение в 500.
 func (s *Service) inTx(ctx context.Context, fn func(ctx context.Context, out *outbox) error) error {
 	var out outbox
 	err := s.tx.WithinTx(ctx, func(ctx context.Context) error {
@@ -68,8 +71,21 @@ func (s *Service) inTx(ctx context.Context, fn func(ctx context.Context, out *ou
 	if err != nil {
 		return err
 	}
-	s.flush(ctx, &out)
+	pubCtx, cancel := detached(ctx)
+	defer cancel()
+	s.flush(pubCtx, &out)
 	return nil
+}
+
+// publishTimeout ограничивает рассылку после фиксации (чтение вида чата для
+// каждого получателя).
+const publishTimeout = 5 * time.Second
+
+// detached — контекст для работы после фиксации: изменение уже сделано, и
+// обрыв запроса клиентом не должен терять события для остальных. Значения
+// (логгер, request_id) сохраняются, отмена — нет; срок — publishTimeout.
+func detached(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), publishTimeout)
 }
 
 // memberOf проверяет участие пользователя: не участник — ErrChatNotFound

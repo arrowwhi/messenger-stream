@@ -131,6 +131,10 @@ func (s *Service) MarkRead(ctx context.Context, me, chatID, messageID int64) err
 	if !changed {
 		return nil
 	}
+	// Указатель уже сдвинут: обрыв запроса не должен терять chat.read
+	// (повтор клиента ничего не изменит и не разошлёт).
+	ctx, cancel := detached(ctx)
+	defer cancel()
 	ids, err := s.members.IDs(ctx, chatID)
 	if err != nil {
 		return err
