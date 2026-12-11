@@ -1,0 +1,21 @@
+title: Member
+description: Участник чата.
+type: object
+additionalProperties: false
+required: [user, is_owner, joined_at]
+properties:
+  user:
+    $ref: './User.yaml'
+  is_owner:
+    description: Владелец группы (метка «Создатель»).
+    type: boolean
+  joined_at:
+    type: string
+    format: date-time
+examples:
+  - user:
+      id: 1
+      login: anna
+      name: Анна Смирнова
+    is_owner: true
+    joined_at: '2026-12-01T09:00:00Z'

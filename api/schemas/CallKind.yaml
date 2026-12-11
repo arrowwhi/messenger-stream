@@ -1,0 +1,4 @@
+title: CallKind
+description: '`direct` — личный звонок с вызовом; `group` — комната группы, куда входят по желанию.'
+type: string
+enum: [direct, group]

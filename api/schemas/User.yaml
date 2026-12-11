@@ -1,0 +1,26 @@
+title: User
+description: |
+  Публичный профиль пользователя. Email и хеш пароля сюда никогда не попадают:
+  свой email пользователь видит только в `Me`.
+type: object
+additionalProperties: false
+required: [id, login, name]
+properties:
+  id:
+    description: Идентификатор пользователя.
+    type: integer
+    format: int64
+    minimum: 1
+  login:
+    description: Логин в нижнем регистре, уникален.
+    type: string
+    pattern: '^[a-z0-9_]{3,32}$'
+  name:
+    description: Отображаемое имя («как вас видят»).
+    type: string
+    minLength: 1
+    maxLength: 64
+examples:
+  - id: 1
+    login: anna
+    name: Анна Смирнова

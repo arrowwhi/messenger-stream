@@ -1,0 +1,16 @@
+title: SystemCallEnded
+description: |
+  Звонок состоялся и закончился. Одно событие и для личного («Звонок · 12 мин»),
+  и для группового («Звонок завершён · 34 мин») — вид выбирает клиент по типу чата.
+  Автор — кто завершил (в личном — положивший трубку, в группе — вышедший последним).
+type: object
+additionalProperties: false
+required: [event, duration_sec]
+properties:
+  event:
+    type: string
+    const: call_ended
+  duration_sec:
+    description: Длительность разговора в секундах (с перехода в active).
+    type: integer
+    minimum: 0

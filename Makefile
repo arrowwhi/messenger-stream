@@ -11,6 +11,21 @@ LDFLAGS     := -s -w \
 	-X '$(MODULE)/internal/app.commit=$(COMMIT)' \
 	-X '$(MODULE)/internal/app.buildTime=$(BUILD_TIME)'
 
+# Версии генераторов и линтеров контрактов (api/): закреплены, чтобы
+# make gen давал одинаковый результат локально и в CI.
+OAPI_CODEGEN_VERSION ?= v2.9.0
+REDOCLY_VERSION      ?= 2.90.0
+ASYNCAPI_VERSION     ?= 6.3.1
+OAPI_CODEGEN := go run github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen@$(OAPI_CODEGEN_VERSION)
+REDOCLY      := npx --yes @redocly/cli@$(REDOCLY_VERSION)
+ASYNCAPI     := npx --yes @asyncapi/cli@$(ASYNCAPI_VERSION)
+# Сгенерированные файлы (проверяет gen-check).
+GENERATED    := internal/transport/http/dto/api.gen.go web/src/api/generated
+# Телеметрия CLI выключена; AsyncAPI CLI читает настройку из файла.
+export REDOCLY_TELEMETRY := off
+export REDOCLY_SUPPRESS_UPDATE_NOTICE := true
+export ASYNCAPI_METRICS_CONFIG_PATH := $(CURDIR)/tmp/asyncapi-analytics.json
+
 .PHONY: help
 help: ## Список целей
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
@@ -61,6 +76,39 @@ test-integration: ## Интеграционные тесты (testcontainers, н
 .PHONY: lint
 lint: ## Линтер Go (golangci-lint v2)
 	golangci-lint run ./...
+
+# --- контракты API (api/) ---
+
+.PHONY: gen
+gen: gen-go gen-ts ## Перегенерировать код из api/ (Go-сервер и DTO, типы TypeScript)
+
+.PHONY: gen-go
+gen-go: ## Серверный интерфейс chi и DTO REST из api/openapi.yaml (oapi-codegen)
+	@mkdir -p tmp
+	@# oapi-codegen не именует схемы из соседних файлов — сначала собираем спецификацию в один файл.
+	$(REDOCLY) bundle api/openapi.yaml -o tmp/openapi.bundle.yaml
+	$(OAPI_CODEGEN) -config api/oapi-codegen.yaml tmp/openapi.bundle.yaml
+
+.PHONY: gen-ts
+gen-ts: ## Типы TypeScript из api/openapi.yaml и api/ws/protocol.yaml
+	@test -d web/node_modules || (cd web && npm ci --no-audit --no-fund)
+	cd web && npm run gen:api
+
+.PHONY: gen-check
+gen-check: gen ## Проверить, что сгенерированный код совпадает с api/ (для CI)
+	@if [ -n "$$(git status --porcelain -- $(GENERATED))" ]; then \
+		git status --porcelain -- $(GENERATED); git diff --stat -- $(GENERATED); \
+		echo "Сгенерированный код устарел: выполните make gen и закоммитьте изменения."; \
+		exit 1; \
+	fi
+
+.PHONY: api-lint
+api-lint: ## Линт спецификаций: Redocly (OpenAPI) и AsyncAPI CLI
+	$(REDOCLY) lint --config api/redocly.yaml api/openapi.yaml
+	@mkdir -p tmp
+	@test -f $(ASYNCAPI_METRICS_CONFIG_PATH) || \
+		printf '{"analyticsEnabled":"false","infoMessageShown":"true","userID":"none"}' > $(ASYNCAPI_METRICS_CONFIG_PATH)
+	$(ASYNCAPI) validate api/asyncapi.yaml
 
 .PHONY: fmt
 fmt: ## Форматирование Go (gofumpt) и фронтенда (prettier)

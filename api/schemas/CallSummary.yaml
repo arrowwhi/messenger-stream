@@ -1,0 +1,47 @@
+title: CallSummary
+description: |
+  Сводка идущего звонка — видна всем участникам чата (плашка «идёт звонок»,
+  превью в списке чатов). Личный звонок попадает в сводку только после
+  принятия вызова; пока идёт вызов, о нём знают лишь двое (`call.ring`).
+type: object
+additionalProperties: false
+required: [call_id, chat_id, kind, count, capacity, participants, started_at]
+properties:
+  call_id:
+    type: string
+    format: uuid
+  chat_id:
+    type: integer
+    format: int64
+  kind:
+    $ref: './CallKind.yaml'
+  count:
+    description: Занятые места, включая гостей и переподключающихся.
+    type: integer
+    minimum: 0
+    maximum: 5
+  capacity:
+    description: Вместимость комнаты — всегда 5.
+    type: integer
+    const: 5
+  participants:
+    type: array
+    maxItems: 5
+    items:
+      $ref: './CallParticipant.yaml'
+  started_at:
+    description: Начало разговора (для группы — первый вход; для личного — принятие вызова). От него считается таймер.
+    type: string
+    format: date-time
+examples:
+  - call_id: 7b6f1e2a-1c55-4d0e-8a7a-0f2b8f6b2c10
+    chat_id: 10
+    kind: group
+    count: 1
+    capacity: 5
+    participants:
+      - peer_id: Qm9sZWdLaW0xMjM0
+        user_id: 2
+        name: Олег Ким
+        is_guest: false
+    started_at: '2026-12-11T15:00:00Z'

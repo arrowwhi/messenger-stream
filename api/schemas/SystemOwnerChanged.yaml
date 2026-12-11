@@ -1,0 +1,13 @@
+title: SystemOwnerChanged
+description: Владелец передал группу другому участнику; автор сообщения — прежний владелец.
+type: object
+additionalProperties: false
+required: [event, user_id]
+properties:
+  event:
+    type: string
+    const: owner_changed
+  user_id:
+    description: Новый владелец.
+    type: integer
+    format: int64

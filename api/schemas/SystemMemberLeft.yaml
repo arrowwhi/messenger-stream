@@ -1,0 +1,9 @@
+title: SystemMemberLeft
+description: Участник сам покинул группу; автор сообщения — вышедший.
+type: object
+additionalProperties: false
+required: [event]
+properties:
+  event:
+    type: string
+    const: member_left

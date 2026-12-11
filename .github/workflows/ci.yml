@@ -41,6 +41,27 @@ jobs:
       # Docker на раннере ubuntu-latest уже есть — testcontainers поднимет postgres:17-alpine.
       - run: go test -race -count=1 -tags=integration ./internal/repository/...
 
+  api:
+    name: API contracts (spec lint, generated code up to date)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci --no-audit --no-fund
+        working-directory: web
+      # Redocly (OpenAPI) и AsyncAPI CLI; версии закреплены в Makefile.
+      - run: make api-lint
+      # oapi-codegen + openapi-typescript + json-schema-to-typescript; падает при diff.
+      - run: make gen-check
+
   frontend:
     name: Frontend (lint, typecheck, build)
     runs-on: ubuntu-latest

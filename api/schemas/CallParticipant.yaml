@@ -1,0 +1,24 @@
+title: CallParticipant
+description: Краткие сведения об участнике звонка (для плашки «идёт звонок» и страницы гостя).
+type: object
+additionalProperties: false
+required: [peer_id, user_id, name, is_guest]
+properties:
+  peer_id:
+    $ref: './PeerId.yaml'
+  user_id:
+    description: Пользователь; у гостя null.
+    type: [integer, 'null']
+    format: int64
+  name:
+    description: Имя пользователя или гостя.
+    type: string
+    minLength: 1
+    maxLength: 64
+  is_guest:
+    type: boolean
+examples:
+  - peer_id: Qm9sZWdLaW0xMjM0
+    user_id: 2
+    name: Олег Ким
+    is_guest: false

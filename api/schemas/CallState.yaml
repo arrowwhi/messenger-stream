@@ -1,0 +1,91 @@
+title: CallState
+description: |
+  Полное состояние комнаты — получает только участник звонка (событие
+  `call.state`): после входа (`call.join`, `call.accept`, `call.invite`) и
+  звонящий — ещё раз, когда личный вызов приняли (`ringing` → `active`). По
+  нему вошедший шлёт offer каждому из `peers`, кроме себя.
+type: object
+additionalProperties: false
+required:
+  - call_id
+  - chat_id
+  - kind
+  - state
+  - title
+  - started_at
+  - capacity
+  - self_peer_id
+  - peers
+  - screen_peer_id
+  - guest_link
+  - chat
+properties:
+  call_id:
+    type: string
+    format: uuid
+  chat_id:
+    type: integer
+    format: int64
+  kind:
+    $ref: './CallKind.yaml'
+  state:
+    description: '`ringing` — личный вызов ещё не принят; `active` — разговор идёт.'
+    type: string
+    enum: [ringing, active]
+  title:
+    description: Название группы (нужно гостю для шапки); у личного звонка null.
+    type: [string, 'null']
+    minLength: 1
+    maxLength: 64
+  started_at:
+    description: При `active` — начало разговора (от него считается таймер); при `ringing` — время вызова.
+    type: string
+    format: date-time
+  capacity:
+    type: integer
+    const: 5
+  self_peer_id:
+    $ref: './PeerId.yaml'
+  peers:
+    description: Все занятые места, включая своё.
+    type: array
+    maxItems: 5
+    items:
+      $ref: './CallPeer.yaml'
+  screen_peer_id:
+    description: Кто показывает экран, или null.
+    oneOf:
+      - $ref: './PeerId.yaml'
+      - type: 'null'
+  guest_link:
+    description: Гостевая ссылка комнаты; гостям и в личном звонке всегда null.
+    oneOf:
+      - $ref: './GuestLink.yaml'
+      - type: 'null'
+  chat:
+    description: Последние (до 200) сообщения чата звонка, по возрастанию id.
+    type: array
+    maxItems: 200
+    items:
+      $ref: './CallChatMessage.yaml'
+examples:
+  - call_id: 7b6f1e2a-1c55-4d0e-8a7a-0f2b8f6b2c10
+    chat_id: 10
+    kind: group
+    state: active
+    title: Поход на выходных
+    started_at: '2026-12-11T15:00:00Z'
+    capacity: 5
+    self_peer_id: QW5uYVNtaXJub3ZhMDE
+    peers:
+      - peer_id: QW5uYVNtaXJub3ZhMDE
+        user_id: 1
+        is_guest: false
+        name: Анна Смирнова
+        muted: false
+        mic_available: true
+        reconnecting: false
+        joined_at: '2026-12-11T15:00:00Z'
+    screen_peer_id: null
+    guest_link: null
+    chat: []

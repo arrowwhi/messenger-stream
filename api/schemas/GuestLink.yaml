@@ -1,0 +1,17 @@
+title: GuestLink
+description: Гостевая ссылка комнаты (одна на комнату). Видна только пользователям — участникам звонка.
+type: object
+additionalProperties: false
+required: [token, url]
+properties:
+  token:
+    description: Случайный токен ссылки.
+    type: string
+    pattern: '^[A-Za-z0-9_-]{16,64}$'
+  url:
+    description: Полный адрес страницы гостя `<PUBLIC_URL>/g/<token>`.
+    type: string
+    format: uri
+examples:
+  - token: Z3Vlc3RMaW5rVG9rZW4x
+    url: https://stream.local/g/Z3Vlc3RMaW5rVG9rZW4x

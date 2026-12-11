@@ -1,0 +1,22 @@
+title: ReplyPreview
+description: Цитата сообщения, на которое отвечают. Ответить можно только на текстовое сообщение того же чата.
+type: object
+additionalProperties: false
+required: [id, author_id, text]
+properties:
+  id:
+    description: Идентификатор исходного сообщения (для прокрутки к нему).
+    type: integer
+    format: int64
+  author_id:
+    type: integer
+    format: int64
+  text:
+    description: Текст исходного сообщения целиком; клиент обрезает до одной строки.
+    type: string
+    minLength: 1
+    maxLength: 4000
+examples:
+  - id: 498
+    author_id: 2
+    text: Во сколько встречаемся?

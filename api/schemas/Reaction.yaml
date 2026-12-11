@@ -1,0 +1,29 @@
+title: Reaction
+description: |
+  Реакции одного вида на сообщение. У пользователя на сообщение не больше одной
+  реакции. Поле `mine` вычисляется для получателя ответа или события.
+type: object
+additionalProperties: false
+required: [emoji, count, mine, user_ids]
+properties:
+  emoji:
+    $ref: './Emoji.yaml'
+  count:
+    description: Сколько человек поставили эту реакцию (равно длине `user_ids`).
+    type: integer
+    minimum: 1
+  mine:
+    description: Среди поставивших есть получатель.
+    type: boolean
+  user_ids:
+    description: Кто поставил, в порядке постановки (для поповера «кто поставил»).
+    type: array
+    minItems: 1
+    items:
+      type: integer
+      format: int64
+examples:
+  - emoji: '👍'
+    count: 2
+    mine: true
+    user_ids: [1, 2]

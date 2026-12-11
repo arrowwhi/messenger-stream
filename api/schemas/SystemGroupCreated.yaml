@@ -1,0 +1,9 @@
+title: SystemGroupCreated
+description: Группа создана; автор сообщения — создатель.
+type: object
+additionalProperties: false
+required: [event]
+properties:
+  event:
+    type: string
+    const: group_created

@@ -1,0 +1,747 @@
+$schema: http://json-schema.org/draft-07/schema#
+$id: protocol.yaml
+title: WsProtocol
+description: |
+  JSON Schema кадров WebSocket (`/ws` и `/ws/guest`). Каждый кадр — конверт
+  `{type, payload, id?}`; `definitions/Server*` — от сервера, `definitions/Client*`
+  — от клиента. Общие модели — `../schemas/*.yaml` (те же, что в REST).
+  Прозой протокол описан в `api/PROTOCOL.md`, каналы — в `api/asyncapi.yaml`.
+oneOf:
+  - $ref: '#/definitions/ServerMessage'
+  - $ref: '#/definitions/ClientMessage'
+
+definitions:
+  # ---------- общие куски ----------
+  RequestId:
+    title: RequestId
+    description: Идентификатор команды клиента; сервер вернёт его в `ack` или `error`.
+    type: string
+    minLength: 1
+    maxLength: 64
+  Id:
+    title: Id
+    type: integer
+    format: int64
+    minimum: 1
+  CallId:
+    title: CallId
+    type: string
+    format: uuid
+  Timestamp:
+    title: Timestamp
+    type: string
+    format: date-time
+  EmptyPayload:
+    title: EmptyPayload
+    type: object
+    additionalProperties: false
+    properties: {}
+  WsErrorCode:
+    title: WsErrorCode
+    description: |
+      `bad_request` — кадр не по схеме; `unauthorized` — нет аутентификации;
+      `forbidden` — нет прав (гость показывает экран, не участник чата);
+      `not_found` — чата или звонка нет; `room_full` — в комнате 5 человек;
+      `not_in_call` — команда звонка без входа в него; `screen_busy` — экран
+      уже показывает другой; `busy` — у вас уже есть неотвеченный вызов или в
+      чате уже идёт вызов; `call_ended` — звонок уже закончился;
+      `rate_limited` — слишком часто; `internal` — ошибка сервера.
+    type: string
+    enum:
+      - bad_request
+      - unauthorized
+      - forbidden
+      - not_found
+      - room_full
+      - not_in_call
+      - screen_busy
+      - busy
+      - call_ended
+      - rate_limited
+      - internal
+  SignalKind:
+    title: SignalKind
+    description: '`description` — SDP (offer/answer); `candidate` — ICE-кандидат.'
+    type: string
+    enum: [description, candidate]
+  SignalData:
+    title: SignalData
+    description: |
+      Непрозрачные для сервера данные WebRTC: для `description` —
+      `RTCSessionDescriptionInit` (`{type, sdp}`), для `candidate` —
+      `RTCIceCandidateInit` или null (кандидаты закончились). Сервер их не
+      разбирает; весь кадр — не больше 64 КБ.
+    type: [object, 'null']
+  CallEndReason:
+    title: CallEndReason
+    description: |
+      `declined` / `no_answer` / `busy` / `cancelled` — личный вызов не состоялся;
+      `hangup` — собеседник положил трубку; `ended` — комната закрылась
+      (вышел последний пользователь, оборвалась связь со вторым участником
+      личного звонка, рестарт сервера); `answered_elsewhere` /
+      `declined_elsewhere` — вызов принят или отклонён в другой вкладке.
+    type: string
+    enum:
+      - declined
+      - no_answer
+      - busy
+      - cancelled
+      - hangup
+      - ended
+      - answered_elsewhere
+      - declined_elsewhere
+  PeerLeftReason:
+    title: PeerLeftReason
+    description: '`left` — вышел сам; `lost` — связь не вернулась за 30 с; `replaced` — тот же человек вошёл с другого соединения.'
+    type: string
+    enum: [left, lost, replaced]
+
+  # ---------- полезные нагрузки: сервер → клиент ----------
+  ReadyPayload:
+    title: ReadyPayload
+    description: |
+      Первое событие после подключения. У пользователя `user_id` задан, `peer` =
+      null; у гостя наоборот, а `calls` содержит только его звонок.
+    type: object
+    additionalProperties: false
+    required: [user_id, peer, server_time, calls, ringing]
+    properties:
+      user_id:
+        type: [integer, 'null']
+        format: int64
+      peer:
+        oneOf:
+          - $ref: '../schemas/CallPeer.yaml'
+          - type: 'null'
+      server_time:
+        $ref: '#/definitions/Timestamp'
+      calls:
+        description: Идущие звонки в чатах пользователя.
+        type: array
+        items:
+          $ref: '../schemas/CallSummary.yaml'
+      ringing:
+        description: Входящие вызовы, которые сейчас звонят.
+        type: array
+        items:
+          $ref: '#/definitions/CallRingPayload'
+  MessageNewPayload:
+    title: MessageNewPayload
+    type: object
+    additionalProperties: false
+    required: [message]
+    properties:
+      message:
+        $ref: '../schemas/Message.yaml'
+  ChatReadPayload:
+    title: ChatReadPayload
+    type: object
+    additionalProperties: false
+    required: [chat_id, user_id, last_read_message_id]
+    properties:
+      chat_id:
+        $ref: '#/definitions/Id'
+      user_id:
+        $ref: '#/definitions/Id'
+      last_read_message_id:
+        type: integer
+        format: int64
+        minimum: 0
+  ChatTypingPayload:
+    title: ChatTypingPayload
+    type: object
+    additionalProperties: false
+    required: [chat_id, user_id]
+    properties:
+      chat_id:
+        $ref: '#/definitions/Id'
+      user_id:
+        $ref: '#/definitions/Id'
+  ChatPayload:
+    title: ChatPayload
+    description: Чат глазами получателя (`unread_count`, `peer` и др. вычислены для него).
+    type: object
+    additionalProperties: false
+    required: [chat]
+    properties:
+      chat:
+        $ref: '../schemas/Chat.yaml'
+  ChatRemovedPayload:
+    title: ChatRemovedPayload
+    type: object
+    additionalProperties: false
+    required: [chat_id]
+    properties:
+      chat_id:
+        $ref: '#/definitions/Id'
+  CallSummaryPayload:
+    title: CallSummaryPayload
+    type: object
+    additionalProperties: false
+    required: [chat_id, call]
+    properties:
+      chat_id:
+        $ref: '#/definitions/Id'
+      call:
+        description: Сводка звонка; null — звонок в чате закончился.
+        oneOf:
+          - $ref: '../schemas/CallSummary.yaml'
+          - type: 'null'
+  CallRingPayload:
+    title: CallRingPayload
+    type: object
+    additionalProperties: false
+    required: [call_id, chat_id, from, expires_at]
+    properties:
+      call_id:
+        $ref: '#/definitions/CallId'
+      chat_id:
+        $ref: '#/definitions/Id'
+      from:
+        $ref: '../schemas/User.yaml'
+      expires_at:
+        description: Когда вызов истечёт (`no_answer`), через 45 с после начала.
+        type: string
+        format: date-time
+  CallPeerPayload:
+    title: CallPeerPayload
+    type: object
+    additionalProperties: false
+    required: [call_id, peer]
+    properties:
+      call_id:
+        $ref: '#/definitions/CallId'
+      peer:
+        $ref: '../schemas/CallPeer.yaml'
+  CallPeerLeftPayload:
+    title: CallPeerLeftPayload
+    type: object
+    additionalProperties: false
+    required: [call_id, peer_id, reason]
+    properties:
+      call_id:
+        $ref: '#/definitions/CallId'
+      peer_id:
+        $ref: '../schemas/PeerId.yaml'
+      reason:
+        $ref: '#/definitions/PeerLeftReason'
+  CallScreenPayload:
+    title: CallScreenPayload
+    type: object
+    additionalProperties: false
+    required: [call_id, peer_id]
+    properties:
+      call_id:
+        $ref: '#/definitions/CallId'
+      peer_id:
+        description: Кто показывает экран; null — показ закончился.
+        oneOf:
+          - $ref: '../schemas/PeerId.yaml'
+          - type: 'null'
+  CallSignalPayload:
+    title: CallSignalPayload
+    type: object
+    additionalProperties: false
+    required: [call_id, from_peer_id, kind, data]
+    properties:
+      call_id:
+        $ref: '#/definitions/CallId'
+      from_peer_id:
+        $ref: '../schemas/PeerId.yaml'
+      kind:
+        $ref: '#/definitions/SignalKind'
+      data:
+        $ref: '#/definitions/SignalData'
+  CallChatPayload:
+    title: CallChatPayload
+    type: object
+    additionalProperties: false
+    required: [call_id, message]
+    properties:
+      call_id:
+        $ref: '#/definitions/CallId'
+      message:
+        $ref: '../schemas/CallChatMessage.yaml'
+  CallGuestLinkPayload:
+    title: CallGuestLinkPayload
+    type: object
+    additionalProperties: false
+    required: [call_id, link]
+    properties:
+      call_id:
+        $ref: '#/definitions/CallId'
+      link:
+        description: Новая ссылка; null — ссылку отозвали.
+        oneOf:
+          - $ref: '../schemas/GuestLink.yaml'
+          - type: 'null'
+  CallEndedPayload:
+    title: CallEndedPayload
+    type: object
+    additionalProperties: false
+    required: [call_id, chat_id, reason]
+    properties:
+      call_id:
+        $ref: '#/definitions/CallId'
+      chat_id:
+        $ref: '#/definitions/Id'
+      reason:
+        $ref: '#/definitions/CallEndReason'
+      duration_sec:
+        description: Длительность разговора; только если звонок был в состоянии active.
+        type: integer
+        minimum: 0
+  AckPayload:
+    title: AckPayload
+    description: Успешное выполнение команды с `id`. `call_id` — для `call.invite` и `call.join`.
+    type: object
+    additionalProperties: false
+    required: [id]
+    properties:
+      id:
+        $ref: '#/definitions/RequestId'
+      call_id:
+        $ref: '#/definitions/CallId'
+  ErrorPayload:
+    title: ErrorPayload
+    description: Ошибка команды. `id` — если команда его содержала.
+    type: object
+    additionalProperties: false
+    required: [code, message]
+    properties:
+      id:
+        $ref: '#/definitions/RequestId'
+      code:
+        $ref: '#/definitions/WsErrorCode'
+      message:
+        description: Текст для человека на русском.
+        type: string
+
+  # ---------- полезные нагрузки: клиент → сервер ----------
+  ChatIdPayload:
+    title: ChatIdPayload
+    type: object
+    additionalProperties: false
+    required: [chat_id]
+    properties:
+      chat_id:
+        $ref: '#/definitions/Id'
+  CallIdPayload:
+    title: CallIdPayload
+    type: object
+    additionalProperties: false
+    required: [call_id]
+    properties:
+      call_id:
+        $ref: '#/definitions/CallId'
+  CallJoinPayload:
+    title: CallJoinPayload
+    description: Пользователь передаёт `chat_id` группы; гость — пустой объект (его комната известна по токену).
+    type: object
+    additionalProperties: false
+    properties:
+      chat_id:
+        $ref: '#/definitions/Id'
+  CallSignalCommandPayload:
+    title: CallSignalCommandPayload
+    type: object
+    additionalProperties: false
+    required: [call_id, to_peer_id, kind, data]
+    properties:
+      call_id:
+        $ref: '#/definitions/CallId'
+      to_peer_id:
+        $ref: '../schemas/PeerId.yaml'
+      kind:
+        $ref: '#/definitions/SignalKind'
+      data:
+        $ref: '#/definitions/SignalData'
+  CallMediaPayload:
+    title: CallMediaPayload
+    type: object
+    additionalProperties: false
+    required: [call_id, muted, mic_available]
+    properties:
+      call_id:
+        $ref: '#/definitions/CallId'
+      muted:
+        type: boolean
+      mic_available:
+        type: boolean
+  CallChatSendPayload:
+    title: CallChatSendPayload
+    type: object
+    additionalProperties: false
+    required: [call_id, client_id, text]
+    properties:
+      call_id:
+        $ref: '#/definitions/CallId'
+      client_id:
+        description: UUID для идемпотентного повтора.
+        type: string
+        format: uuid
+      text:
+        type: string
+        minLength: 1
+        maxLength: 1000
+  GuestAuthPayload:
+    title: GuestAuthPayload
+    type: object
+    additionalProperties: false
+    required: [guest_token]
+    properties:
+      guest_token:
+        type: string
+        minLength: 1
+
+  # ---------- кадры: сервер → клиент ----------
+  ServerReady:
+    title: ServerReady
+    type: object
+    additionalProperties: false
+    required: [type, payload]
+    properties:
+      type: {const: ready}
+      payload: {$ref: '#/definitions/ReadyPayload'}
+  ServerMessageNew:
+    title: ServerMessageNew
+    type: object
+    additionalProperties: false
+    required: [type, payload]
+    properties:
+      type: {const: message.new}
+      payload: {$ref: '#/definitions/MessageNewPayload'}
+  ServerMessageReaction:
+    title: ServerMessageReaction
+    type: object
+    additionalProperties: false
+    required: [type, payload]
+    properties:
+      type: {const: message.reaction}
+      payload: {$ref: '../schemas/MessageReactions.yaml'}
+  ServerChatRead:
+    title: ServerChatRead
+    type: object
+    additionalProperties: false
+    required: [type, payload]
+    properties:
+      type: {const: chat.read}
+      payload: {$ref: '#/definitions/ChatReadPayload'}
+  ServerChatTyping:
+    title: ServerChatTyping
+    type: object
+    additionalProperties: false
+    required: [type, payload]
+    properties:
+      type: {const: chat.typing}
+      payload: {$ref: '#/definitions/ChatTypingPayload'}
+  ServerChatCreated:
+    title: ServerChatCreated
+    type: object
+    additionalProperties: false
+    required: [type, payload]
+    properties:
+      type: {const: chat.created}
+      payload: {$ref: '#/definitions/ChatPayload'}
+  ServerChatUpdated:
+    title: ServerChatUpdated
+    type: object
+    additionalProperties: false
+    required: [type, payload]
+    properties:
+      type: {const: chat.updated}
+      payload: {$ref: '#/definitions/ChatPayload'}
+  ServerChatRemoved:
+    title: ServerChatRemoved
+    type: object
+    additionalProperties: false
+    required: [type, payload]
+    properties:
+      type: {const: chat.removed}
+      payload: {$ref: '#/definitions/ChatRemovedPayload'}
+  ServerCallSummary:
+    title: ServerCallSummary
+    type: object
+    additionalProperties: false
+    required: [type, payload]
+    properties:
+      type: {const: call.summary}
+      payload: {$ref: '#/definitions/CallSummaryPayload'}
+  ServerCallRing:
+    title: ServerCallRing
+    type: object
+    additionalProperties: false
+    required: [type, payload]
+    properties:
+      type: {const: call.ring}
+      payload: {$ref: '#/definitions/CallRingPayload'}
+  ServerCallState:
+    title: ServerCallState
+    type: object
+    additionalProperties: false
+    required: [type, payload]
+    properties:
+      type: {const: call.state}
+      payload: {$ref: '../schemas/CallState.yaml'}
+  ServerCallPeerJoined:
+    title: ServerCallPeerJoined
+    type: object
+    additionalProperties: false
+    required: [type, payload]
+    properties:
+      type: {const: call.peer.joined}
+      payload: {$ref: '#/definitions/CallPeerPayload'}
+  ServerCallPeerUpdated:
+    title: ServerCallPeerUpdated
+    type: object
+    additionalProperties: false
+    required: [type, payload]
+    properties:
+      type: {const: call.peer.updated}
+      payload: {$ref: '#/definitions/CallPeerPayload'}
+  ServerCallPeerLeft:
+    title: ServerCallPeerLeft
+    type: object
+    additionalProperties: false
+    required: [type, payload]
+    properties:
+      type: {const: call.peer.left}
+      payload: {$ref: '#/definitions/CallPeerLeftPayload'}
+  ServerCallScreen:
+    title: ServerCallScreen
+    type: object
+    additionalProperties: false
+    required: [type, payload]
+    properties:
+      type: {const: call.screen}
+      payload: {$ref: '#/definitions/CallScreenPayload'}
+  ServerCallSignal:
+    title: ServerCallSignal
+    type: object
+    additionalProperties: false
+    required: [type, payload]
+    properties:
+      type: {const: call.signal}
+      payload: {$ref: '#/definitions/CallSignalPayload'}
+  ServerCallChat:
+    title: ServerCallChat
+    type: object
+    additionalProperties: false
+    required: [type, payload]
+    properties:
+      type: {const: call.chat}
+      payload: {$ref: '#/definitions/CallChatPayload'}
+  ServerCallGuestLink:
+    title: ServerCallGuestLink
+    type: object
+    additionalProperties: false
+    required: [type, payload]
+    properties:
+      type: {const: call.guest_link}
+      payload: {$ref: '#/definitions/CallGuestLinkPayload'}
+  ServerCallEnded:
+    title: ServerCallEnded
+    type: object
+    additionalProperties: false
+    required: [type, payload]
+    properties:
+      type: {const: call.ended}
+      payload: {$ref: '#/definitions/CallEndedPayload'}
+  ServerAck:
+    title: ServerAck
+    type: object
+    additionalProperties: false
+    required: [type, payload]
+    properties:
+      type: {const: ack}
+      payload: {$ref: '#/definitions/AckPayload'}
+  ServerError:
+    title: ServerError
+    type: object
+    additionalProperties: false
+    required: [type, payload]
+    properties:
+      type: {const: error}
+      payload: {$ref: '#/definitions/ErrorPayload'}
+  ServerPong:
+    title: ServerPong
+    type: object
+    additionalProperties: false
+    required: [type, payload]
+    properties:
+      type: {const: pong}
+      payload: {$ref: '#/definitions/EmptyPayload'}
+
+  ServerMessage:
+    title: ServerMessage
+    description: Любой кадр от сервера.
+    oneOf:
+      - $ref: '#/definitions/ServerReady'
+      - $ref: '#/definitions/ServerMessageNew'
+      - $ref: '#/definitions/ServerMessageReaction'
+      - $ref: '#/definitions/ServerChatRead'
+      - $ref: '#/definitions/ServerChatTyping'
+      - $ref: '#/definitions/ServerChatCreated'
+      - $ref: '#/definitions/ServerChatUpdated'
+      - $ref: '#/definitions/ServerChatRemoved'
+      - $ref: '#/definitions/ServerCallSummary'
+      - $ref: '#/definitions/ServerCallRing'
+      - $ref: '#/definitions/ServerCallState'
+      - $ref: '#/definitions/ServerCallPeerJoined'
+      - $ref: '#/definitions/ServerCallPeerUpdated'
+      - $ref: '#/definitions/ServerCallPeerLeft'
+      - $ref: '#/definitions/ServerCallScreen'
+      - $ref: '#/definitions/ServerCallSignal'
+      - $ref: '#/definitions/ServerCallChat'
+      - $ref: '#/definitions/ServerCallGuestLink'
+      - $ref: '#/definitions/ServerCallEnded'
+      - $ref: '#/definitions/ServerAck'
+      - $ref: '#/definitions/ServerError'
+      - $ref: '#/definitions/ServerPong'
+
+  # ---------- кадры: клиент → сервер ----------
+  ClientPing:
+    title: ClientPing
+    type: object
+    additionalProperties: false
+    required: [type, payload]
+    properties:
+      type: {const: ping}
+      id: {$ref: '#/definitions/RequestId'}
+      payload: {$ref: '#/definitions/EmptyPayload'}
+  ClientTyping:
+    title: ClientTyping
+    type: object
+    additionalProperties: false
+    required: [type, payload]
+    properties:
+      type: {const: typing}
+      id: {$ref: '#/definitions/RequestId'}
+      payload: {$ref: '#/definitions/ChatIdPayload'}
+  ClientCallInvite:
+    title: ClientCallInvite
+    type: object
+    additionalProperties: false
+    required: [type, payload]
+    properties:
+      type: {const: call.invite}
+      id: {$ref: '#/definitions/RequestId'}
+      payload: {$ref: '#/definitions/ChatIdPayload'}
+  ClientCallAccept:
+    title: ClientCallAccept
+    type: object
+    additionalProperties: false
+    required: [type, payload]
+    properties:
+      type: {const: call.accept}
+      id: {$ref: '#/definitions/RequestId'}
+      payload: {$ref: '#/definitions/CallIdPayload'}
+  ClientCallDecline:
+    title: ClientCallDecline
+    type: object
+    additionalProperties: false
+    required: [type, payload]
+    properties:
+      type: {const: call.decline}
+      id: {$ref: '#/definitions/RequestId'}
+      payload: {$ref: '#/definitions/CallIdPayload'}
+  ClientCallCancel:
+    title: ClientCallCancel
+    type: object
+    additionalProperties: false
+    required: [type, payload]
+    properties:
+      type: {const: call.cancel}
+      id: {$ref: '#/definitions/RequestId'}
+      payload: {$ref: '#/definitions/CallIdPayload'}
+  ClientCallJoin:
+    title: ClientCallJoin
+    type: object
+    additionalProperties: false
+    required: [type, payload]
+    properties:
+      type: {const: call.join}
+      id: {$ref: '#/definitions/RequestId'}
+      payload: {$ref: '#/definitions/CallJoinPayload'}
+  ClientCallLeave:
+    title: ClientCallLeave
+    type: object
+    additionalProperties: false
+    required: [type, payload]
+    properties:
+      type: {const: call.leave}
+      id: {$ref: '#/definitions/RequestId'}
+      payload: {$ref: '#/definitions/CallIdPayload'}
+  ClientCallSignal:
+    title: ClientCallSignal
+    type: object
+    additionalProperties: false
+    required: [type, payload]
+    properties:
+      type: {const: call.signal}
+      id: {$ref: '#/definitions/RequestId'}
+      payload: {$ref: '#/definitions/CallSignalCommandPayload'}
+  ClientCallMedia:
+    title: ClientCallMedia
+    type: object
+    additionalProperties: false
+    required: [type, payload]
+    properties:
+      type: {const: call.media}
+      id: {$ref: '#/definitions/RequestId'}
+      payload: {$ref: '#/definitions/CallMediaPayload'}
+  ClientCallScreenStart:
+    title: ClientCallScreenStart
+    type: object
+    additionalProperties: false
+    required: [type, payload]
+    properties:
+      type: {const: call.screen.start}
+      id: {$ref: '#/definitions/RequestId'}
+      payload: {$ref: '#/definitions/CallIdPayload'}
+  ClientCallScreenStop:
+    title: ClientCallScreenStop
+    type: object
+    additionalProperties: false
+    required: [type, payload]
+    properties:
+      type: {const: call.screen.stop}
+      id: {$ref: '#/definitions/RequestId'}
+      payload: {$ref: '#/definitions/CallIdPayload'}
+  ClientCallChatSend:
+    title: ClientCallChatSend
+    type: object
+    additionalProperties: false
+    required: [type, payload]
+    properties:
+      type: {const: call.chat.send}
+      id: {$ref: '#/definitions/RequestId'}
+      payload: {$ref: '#/definitions/CallChatSendPayload'}
+  ClientGuestAuth:
+    title: ClientGuestAuth
+    type: object
+    additionalProperties: false
+    required: [type, payload]
+    properties:
+      type: {const: guest.auth}
+      id: {$ref: '#/definitions/RequestId'}
+      payload: {$ref: '#/definitions/GuestAuthPayload'}
+
+  ClientMessage:
+    title: ClientMessage
+    description: Любой кадр от клиента.
+    oneOf:
+      - $ref: '#/definitions/ClientPing'
+      - $ref: '#/definitions/ClientTyping'
+      - $ref: '#/definitions/ClientCallInvite'
+      - $ref: '#/definitions/ClientCallAccept'
+      - $ref: '#/definitions/ClientCallDecline'
+      - $ref: '#/definitions/ClientCallCancel'
+      - $ref: '#/definitions/ClientCallJoin'
+      - $ref: '#/definitions/ClientCallLeave'
+      - $ref: '#/definitions/ClientCallSignal'
+      - $ref: '#/definitions/ClientCallMedia'
+      - $ref: '#/definitions/ClientCallScreenStart'
+      - $ref: '#/definitions/ClientCallScreenStop'
+      - $ref: '#/definitions/ClientCallChatSend'
+      - $ref: '#/definitions/ClientGuestAuth'

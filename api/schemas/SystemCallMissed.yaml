@@ -1,0 +1,20 @@
+title: SystemCallMissed
+description: |
+  Личный вызов не состоялся. Автор — звонивший: у него клиент пишет
+  «Исходящий звонок · нет ответа», у вызываемого — «Пропущенный звонок» с
+  кнопкой «Перезвонить». Для вызываемого это чужое сообщение — оно входит в
+  непрочитанные.
+type: object
+additionalProperties: false
+required: [event, reason]
+properties:
+  event:
+    type: string
+    const: call_missed
+  reason:
+    description: |
+      `no_answer` — не ответили за 45 с; `declined` — отклонили;
+      `cancelled` — звонивший отменил; `busy` — у вызываемого уже был другой
+      неотвеченный вызов.
+    type: string
+    enum: [no_answer, declined, cancelled, busy]
