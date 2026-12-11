@@ -41,7 +41,7 @@ export type ApiMissingOperations = AssertNone<Exclude<Op, OpsOf<typeof api>>>
 export type { Body, Op, PathParams, Query, Result, S } from './contract'
 export { ApiError, fieldErrors, isAborted, isApiError } from './errors'
 export type { ApiErrorCode, FieldErrors } from './errors'
-export { lastRequestSeq, onUnauthorized } from './http'
+export { DEFAULT_TIMEOUT_MS, lastRequestSeq, onUnauthorized } from './http'
 export type { RequestOptions, UnauthorizedInfo } from './http'
 export { createClientId, withRetry } from './idempotency'
 export type { RetryOptions } from './idempotency'
