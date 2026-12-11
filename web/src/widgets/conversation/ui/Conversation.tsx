@@ -1,0 +1,60 @@
+import { useEffect, useRef } from 'react'
+import type { S } from '@/api'
+import { chatTitle, getChat } from '@/entities/chat'
+import { useConversationStore } from '@/entities/message'
+import { Composer, useResumeSending } from '@/features/send-message'
+import { useRealtimeStatus } from '@/shared/realtime'
+import { useConversationLive } from '../model/useConversationLive'
+import { ChatUnavailable } from './ChatUnavailable'
+import { ConnectionBanner } from './ConnectionBanner'
+import { ConversationHeader } from './ConversationHeader'
+import { MessageFeed, type MessageFeedHandle } from './MessageFeed'
+import styles from './Conversation.module.css'
+
+export interface ConversationProps {
+  chat: S['Chat']
+  meId: number
+}
+
+/**
+ * Экран переписки: шапка, баннер связи, лента, поле ввода. Монтируется заново для
+ * каждого чата (key = chatId у страницы).
+ */
+export function Conversation({ chat, meId }: ConversationProps) {
+  const chatId = chat.id
+  const status = useConversationStore((s) => s.status)
+  const networkDown = useConversationStore((s) => s.networkDown)
+  const live = useRealtimeStatus()
+  const feedRef = useRef<MessageFeedHandle>(null)
+
+  useConversationLive(chatId, meId)
+  useResumeSending(meId)
+
+  // Открыть окно: с непрочитанными — вокруг указателя прочтения, иначе последние.
+  useEffect(() => {
+    const store = useConversationStore.getState()
+    const current = getChat(chatId)
+    void store.open(chatId, {
+      unreadCount: current?.unread_count ?? 0,
+      myLastReadId: current?.my_last_read_message_id ?? 0,
+    })
+    return () => useConversationStore.getState().close()
+  }, [chatId])
+
+  if (status === 'unavailable') return <ChatUnavailable />
+
+  return (
+    <section className={styles.pane} aria-label={chatTitle(chat)}>
+      <ConversationHeader chat={chat} />
+      {/* Поле при этом доступно: отправленное ждёт «отправляется» и уходит после восстановления */}
+      {(live !== 'online' || networkDown) && <ConnectionBanner />}
+      <MessageFeed ref={feedRef} chat={chat} meId={meId} />
+      <Composer
+        key={chatId}
+        chatId={chatId}
+        meId={meId}
+        onSent={() => feedRef.current?.ownMessageSent()}
+      />
+    </section>
+  )
+}

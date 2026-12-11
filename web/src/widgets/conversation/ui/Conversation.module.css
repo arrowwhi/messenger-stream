@@ -1,0 +1,43 @@
+/* Колонка переписки: высота от 100dvh каркаса, поле ввода — в потоке внизу */
+.pane {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--bg-app);
+}
+
+.headerSkeleton {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-3);
+  height: var(--layout-header-height);
+  padding: 0 var(--layout-page-padding);
+  border-bottom: 1px solid var(--border-default);
+  background: var(--bg-surface);
+}
+
+.feedSkeleton {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  width: 100%;
+  max-width: var(--layout-content-max);
+  margin: 0 auto;
+  padding: var(--space-4) var(--layout-page-padding);
+}
+
+.own {
+  align-self: flex-end;
+}
+
+.center {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  justify-content: center;
+}

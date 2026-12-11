@@ -1,0 +1,53 @@
+/* Шапка чата: 64 на десктопе, 56 на мобильном, 48 на низком экране (--layout-header-height) */
+.header {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  height: var(--layout-header-height);
+  padding: 0 var(--space-2) 0 var(--layout-page-padding);
+  border-bottom: 1px solid var(--border-default);
+  background: var(--bg-surface);
+}
+
+.avatar {
+  margin-right: var(--space-1);
+}
+
+.titles {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.title,
+.subtitle {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.title {
+  font: var(--text-title-s);
+}
+
+.subtitle {
+  color: var(--text-secondary);
+  font: var(--text-small);
+}
+
+/* «Назад» — только в мобильной раскладке */
+.back {
+  display: none;
+}
+
+@media (max-width: 767px) {
+  .header {
+    padding-left: var(--space-1);
+  }
+
+  .back {
+    display: inline-grid;
+  }
+}

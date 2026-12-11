@@ -1,0 +1,202 @@
+/* Пузырь сообщения (DESIGN.md §2.2). Ширина — до min(520px, 78%) колонки сообщений. */
+.row {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--space-2);
+  padding-top: var(--space-0-5);
+}
+
+/* Новая серия отделена сильнее */
+.row[data-first] {
+  padding-top: var(--space-2);
+}
+
+.row[data-own] {
+  justify-content: flex-end;
+}
+
+.avatarSlot {
+  flex: none;
+  width: 32px;
+}
+
+.column {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-1);
+  min-width: 0;
+  max-width: min(520px, 78%);
+}
+
+.row[data-own] .column {
+  align-items: flex-end;
+}
+
+.bubble {
+  max-width: 100%;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-bubble);
+  background: var(--bubble-other);
+  color: var(--text-primary);
+}
+
+.row[data-own] .bubble {
+  background: var(--bubble-own);
+}
+
+/* Хвост — «острый» нижний угол у последнего в серии */
+.bubble[data-tail] {
+  border-bottom-left-radius: var(--radius-bubble-tail);
+}
+
+.row[data-own] .bubble[data-tail] {
+  border-bottom-left-radius: var(--radius-bubble);
+  border-bottom-right-radius: var(--radius-bubble-tail);
+}
+
+.author {
+  display: block;
+  overflow: hidden;
+  color: var(--text-secondary);
+  font: var(--text-small-accent);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.text {
+  font: var(--text-body);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Время и отметка — справа в последней строке, при нехватке места — на новой */
+.meta {
+  display: inline-flex;
+  float: right;
+  align-items: center;
+  gap: var(--space-0-5);
+  margin: 6px 0 -4px var(--space-2);
+  color: var(--text-tertiary);
+  font: var(--text-caption);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  user-select: none;
+}
+
+.row[data-own] .meta {
+  color: var(--bubble-own-meta);
+}
+
+.mark {
+  display: inline-flex;
+}
+
+.mark[data-status='read'] {
+  color: var(--bubble-own-accent);
+}
+
+.mark[data-status='failed'] {
+  color: var(--danger-text);
+}
+
+/* Цитата ответа: полоса слева, имя, одна строка */
+.quote {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  margin: var(--space-1) 0 var(--space-1);
+  padding: var(--space-0-5) 0 var(--space-0-5) var(--space-2);
+  border-left: 2px solid var(--accent-text);
+}
+
+.row[data-own] .quote {
+  border-left-color: var(--bubble-own-accent);
+}
+
+.quoteName {
+  overflow: hidden;
+  color: var(--accent-text);
+  font: var(--text-small-accent);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row[data-own] .quoteName {
+  color: var(--bubble-own-accent);
+}
+
+.quoteText {
+  overflow: hidden;
+  color: var(--text-secondary);
+  font: var(--text-small);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row[data-own] .quoteText {
+  color: var(--bubble-own-meta);
+}
+
+/* Чипы реакций (только показ; постановка — PR B) */
+.reactions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: 24px;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-chip);
+  background: var(--bg-surface);
+  font: var(--text-small);
+}
+
+.chip[data-mine] {
+  border-color: var(--accent-text);
+  background: var(--bg-selected);
+}
+
+.chipCount {
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.chip[data-mine] .chipCount {
+  color: var(--accent-text);
+}
+
+.failed {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--danger-text);
+  font: var(--text-caption);
+}
+
+.retry {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent-text);
+  font: var(--text-caption-accent);
+  cursor: pointer;
+}
+
+.retry:hover {
+  text-decoration: underline;
+}
+
+@media (pointer: coarse) {
+  .retry {
+    min-height: var(--touch-target);
+  }
+}

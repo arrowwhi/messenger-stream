@@ -1,30 +1,60 @@
-import { useNavigate, useParams } from 'react-router'
-import { EmptyState, IconButton } from '@/shared/ui'
-import styles from './Chats.module.css'
+import { useEffect, useState } from 'react'
+import { useParams } from 'react-router'
+import { isAborted, isApiError } from '@/api'
+import { ensureChat, useChat } from '@/entities/chat'
+import { useSessionStore } from '@/entities/session'
+import { ChatUnavailable, Conversation, ConversationPlaceholder } from '@/widgets/conversation'
 
-/** Заглушка переписки /chats/:chatId (этап 2). */
+/** id чата из адреса: только положительное целое, иначе null. */
+function parseChatId(raw: string | undefined): number | null {
+  if (!raw || !/^[1-9]\d{0,15}$/.test(raw)) return null
+  const id = Number(raw)
+  return Number.isSafeInteger(id) ? id : null
+}
+
+type LoadState = 'loading' | 'error' | 'unavailable'
+
+/** Чат по id: берётся из стора чатов, при прямой ссылке — догружается. */
+function ChatScreen({ chatId, meId }: { chatId: number; meId: number }) {
+  const chat = useChat(chatId)
+  const known = chat !== undefined
+  const [load, setLoad] = useState<{ state: LoadState; attempt: number }>({
+    state: 'loading',
+    attempt: 0,
+  })
+
+  useEffect(() => {
+    if (known) return
+    let active = true
+    ensureChat(chatId).catch((e: unknown) => {
+      if (!active || isAborted(e)) return
+      const unavailable = isApiError(e, 'not_found') || isApiError(e, 'forbidden')
+      setLoad((s) => ({ ...s, state: unavailable ? 'unavailable' : 'error' }))
+    })
+    return () => {
+      active = false
+    }
+  }, [chatId, known, load.attempt])
+
+  if (chat) return <Conversation key={chatId} chat={chat} meId={meId} />
+  if (load.state === 'unavailable') return <ChatUnavailable />
+  if (load.state === 'error') {
+    return (
+      <ConversationPlaceholder
+        onRetry={() => setLoad((s) => ({ state: 'loading', attempt: s.attempt + 1 }))}
+      />
+    )
+  }
+  return <ConversationPlaceholder />
+}
+
+/** /chats/:chatId — переписка. */
 export function ChatPage() {
-  const { chatId = '' } = useParams()
-  const navigate = useNavigate()
-  return (
-    <section className={styles.pane}>
-      <header className={styles.header}>
-        <IconButton
-          icon="arrowLeft"
-          label="Назад к чатам"
-          className={styles.back}
-          onClick={() => navigate('/chats')}
-        />
-        <h1 className={styles.title}>Чат {chatId}</h1>
-        <IconButton
-          icon="more"
-          label="Информация о чате"
-          onClick={() => navigate(`/chats/${encodeURIComponent(chatId)}/info`)}
-        />
-      </header>
-      <div className={styles.body}>
-        <EmptyState icon="chat" title="Сообщений пока нет" text="Переписка появится на этапе 2" />
-      </div>
-    </section>
-  )
+  const { chatId: raw } = useParams()
+  const chatId = parseChatId(raw)
+  const meId = useSessionStore((s) => s.user?.id ?? null)
+
+  if (chatId === null) return <ChatUnavailable />
+  if (meId === null) return <ConversationPlaceholder />
+  return <ChatScreen key={chatId} chatId={chatId} meId={meId} />
 }
