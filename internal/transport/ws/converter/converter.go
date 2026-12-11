@@ -1,6 +1,8 @@
 // Package converter — мапперы domain → dto для WebSocket. Общие с REST модели
 // (сообщение, чат, сводка звонка, участник, гостевая ссылка) переводит
-// transport/http/converter; здесь — только то, что есть лишь в протоколе WS:
+// transport/http/converter; здесь — то, что есть лишь в протоколе WS:
+// доменные события в кадры (Event: события чатов message.new,
+// message.reaction, chat.read, chat.created, chat.updated, chat.removed),
 // состояние комнаты, чат звонка, вызов, завершение, ready, коды ошибок.
 package converter
 
