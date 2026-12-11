@@ -7,14 +7,15 @@ import type { S } from './contract'
  * Код ошибки: коды контракта (`ErrorCode`) плюс клиентские:
  * `network` — запрос не дошёл (нет сети, сервер недоступен);
  * `aborted` — запрос отменён через AbortSignal;
+ * `timeout` — сервер не ответил за отведённое время (запрос оборван клиентом);
  * `http_error` — ответ не в формате контракта (не JSON, неизвестная форма).
  */
-export type ApiErrorCode = S['ErrorCode'] | 'network' | 'aborted' | 'http_error'
+export type ApiErrorCode = S['ErrorCode'] | 'network' | 'aborted' | 'timeout' | 'http_error'
 
 export type FieldErrors = Partial<Record<string, S['FieldErrorCode']>>
 
 export class ApiError extends Error {
-  /** HTTP-статус; 0 — ответа не было (`network`, `aborted`). */
+  /** HTTP-статус; 0 — ответа не было (`network`, `aborted`, `timeout`). */
   readonly status: number
   readonly code: ApiErrorCode
   /** Ошибки по полям запроса (`validation_failed`, `login_taken`). */

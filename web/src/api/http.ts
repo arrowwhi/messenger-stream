@@ -11,9 +11,17 @@ import { ApiError, errorFromResponse } from './errors'
 export { ApiError, isAborted, isApiError, fieldErrors } from './errors'
 export type { ApiErrorCode, FieldErrors } from './errors'
 
+/** Таймаут запроса `call` по умолчанию, мс. */
+export const DEFAULT_TIMEOUT_MS = 15_000
+
 export interface RequestOptions {
   /** Отмена запроса: отменённый запрос завершается ApiError с кодом `aborted`. */
   signal?: AbortSignal
+  /**
+   * Таймаут всего запроса (ответ и чтение тела), мс; по умолчанию DEFAULT_TIMEOUT_MS,
+   * `0` — без таймаута. По истечении запрос обрывается с ApiError `timeout`.
+   */
+  timeoutMs?: number
   /** Токен гостя: уходит в `Authorization: Bearer`, 401 по нему не сбрасывает сессию. */
   guestToken?: string
 }
@@ -105,9 +113,39 @@ function isAbortError(err: unknown, signal: AbortSignal | undefined): boolean {
 }
 
 /**
+ * Сигнал запроса: отмена вызывающим или таймаут. Связка вручную, без AbortSignal.any и
+ * AbortSignal.timeout, — чтобы отличать таймаут от отмены и работать в старых Safari.
+ * `cleanup` снимает таймер и подписку, когда запрос завершён.
+ */
+function linkSignal(
+  outer: AbortSignal | undefined,
+  timeoutMs: number,
+): { signal: AbortSignal | undefined; timedOut: () => boolean; cleanup: () => void } {
+  if (timeoutMs <= 0) return { signal: outer, timedOut: () => false, cleanup: () => {} }
+  const controller = new AbortController()
+  let expired = false
+  const onAbort = () => controller.abort(outer?.reason)
+  if (outer?.aborted) controller.abort(outer.reason)
+  else outer?.addEventListener('abort', onAbort, { once: true })
+  const timer = setTimeout(() => {
+    expired = true
+    controller.abort(new DOMException('Таймаут запроса', 'TimeoutError'))
+  }, timeoutMs)
+  return {
+    signal: controller.signal,
+    timedOut: () => expired && outer?.aborted !== true,
+    cleanup: () => {
+      clearTimeout(timer)
+      outer?.removeEventListener('abort', onAbort)
+    },
+  }
+}
+
+/**
  * Вызов операции контракта по имени. Путь и метод берутся из ROUTES, типы аргументов
  * и результата — из generated/rest.ts. Ошибки — только ApiError: ответы сервера с
- * ошибкой, `network`, `aborted`, `http_error`.
+ * ошибкой, `network`, `aborted` (отменил вызывающий), `timeout` (истёк `timeoutMs`),
+ * `http_error`.
  */
 export async function call<K extends Op>(
   op: K,
@@ -127,7 +165,7 @@ export async function call<K extends Op>(
   if (body !== undefined) headers.set('Content-Type', 'application/json')
   if (opts.guestToken) headers.set('Authorization', `Bearer ${opts.guestToken}`)
 
-  const { signal } = opts
+  const link = linkSignal(opts.signal, opts.timeoutMs ?? DEFAULT_TIMEOUT_MS)
   let response: Response
   let text: string
   try {
@@ -136,12 +174,15 @@ export async function call<K extends Op>(
       headers,
       body: body === undefined ? undefined : JSON.stringify(body),
       credentials: 'same-origin',
-      signal,
+      signal: link.signal,
     })
     text = await response.text()
   } catch (err) {
-    if (isAbortError(err, signal)) throw new ApiError(0, 'aborted', 'Запрос отменён')
+    if (link.timedOut()) throw new ApiError(0, 'timeout', 'Сервер не ответил вовремя')
+    if (isAbortError(err, opts.signal)) throw new ApiError(0, 'aborted', 'Запрос отменён')
     throw new ApiError(0, 'network', 'Нет связи с сервером')
+  } finally {
+    link.cleanup()
   }
 
   let parsed: unknown = undefined
