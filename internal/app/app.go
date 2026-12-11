@@ -82,7 +82,7 @@ func Run(ctx context.Context, envFile string) error {
 	// --- websocket: временный эхо-обработчик до хаба этапа 2 ---
 	// Захваченные соединения http.Server при остановке не закрывает — это
 	// делает хук остановки.
-	wsEcho := ws.NewEcho()
+	wsEcho := ws.NewEcho(ws.EchoConfig{})
 
 	// --- http ---
 	srv, err := transporthttp.NewServer(cfg.HTTP, transporthttp.DefaultTimeouts(cfg.App.ShutdownTimeout), checks,

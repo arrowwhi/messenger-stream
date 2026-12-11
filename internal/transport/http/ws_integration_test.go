@@ -43,7 +43,7 @@ func TestWS_ThroughServer(t *testing.T) {
 	addr := freeAddr(t)
 	host, port, _ := net.SplitHostPort(addr)
 
-	echo := ws.NewEcho()
+	echo := ws.NewEcho(ws.EchoConfig{})
 	srv, err := NewServer(config.HTTP{Host: host, Port: port}, Timeouts{
 		Read:       wsTestHTTPTimeout,
 		ReadHeader: wsTestHTTPTimeout,
