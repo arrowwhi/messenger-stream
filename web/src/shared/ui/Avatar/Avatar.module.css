@@ -1,0 +1,55 @@
+.avatar {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--radius-full);
+  color: var(--text-on-accent);
+  font: 600 15px/1 var(--font-sans);
+  letter-spacing: 0.01em;
+  user-select: none;
+  transition: outline-color var(--duration-fast) ease;
+}
+
+.avatar[data-size='24'] {
+  width: 24px;
+  height: 24px;
+  font-size: 12px;
+}
+
+.avatar[data-size='32'] {
+  width: 32px;
+  height: 32px;
+  font-size: 12px;
+}
+
+.avatar[data-size='48'] {
+  width: 48px;
+  height: 48px;
+  font-size: 17px;
+}
+
+.avatar[data-size='72'] {
+  width: 72px;
+  height: 72px;
+  font-size: 24px;
+}
+
+.avatar[data-size='96'] {
+  width: 96px;
+  height: 96px;
+  font-size: 32px;
+}
+
+/* «Говорит»: кольцо с прозрачным зазором — работает на любом фоне */
+.avatar[data-speaking] {
+  outline: 2px solid var(--success-text);
+  outline-offset: 2px;
+}
+
+.avatar[data-speaking][data-size='72'],
+.avatar[data-speaking][data-size='96'] {
+  outline-width: 3px;
+  outline-offset: 3px;
+}

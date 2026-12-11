@@ -1,0 +1,111 @@
+.root {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.label {
+  color: var(--text-primary);
+  font: var(--text-small-accent);
+}
+
+.control {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: var(--control-m);
+  padding: 0 var(--space-1) 0 var(--space-3);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  transition:
+    border-color var(--duration-fast) ease,
+    box-shadow var(--duration-fast) ease;
+}
+
+.control[data-size='l'] {
+  height: var(--control-l);
+  padding-left: var(--space-4);
+}
+
+.control:hover:not([data-disabled]),
+.control[data-preview='hover'] {
+  border-color: var(--text-secondary);
+}
+
+/* Фокус: граница border/focus 2 px (вторая — тенью, чтобы поле не прыгало) */
+.control:focus-within,
+.control[data-preview='focus'] {
+  border-color: var(--border-focus);
+  box-shadow: 0 0 0 1px var(--border-focus);
+  outline: none;
+}
+
+.control[data-invalid] {
+  border-color: var(--danger-text);
+}
+
+.control[data-invalid]:focus-within {
+  box-shadow: 0 0 0 1px var(--danger-text);
+}
+
+.control[data-disabled] {
+  border-color: var(--border-default);
+  background: var(--bg-subtle);
+}
+
+.iconLeft {
+  flex: none;
+  color: var(--text-tertiary);
+}
+
+.input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  padding-right: var(--space-2);
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font: var(--text-body);
+  outline: none;
+}
+
+.input::placeholder {
+  color: var(--text-tertiary);
+  opacity: 1;
+}
+
+.input:disabled {
+  color: var(--text-disabled);
+  cursor: not-allowed;
+}
+
+.input:read-only {
+  text-overflow: ellipsis;
+}
+
+/* Убираем встроенные кнопки браузера: свои «очистить» и «показать пароль» */
+.input::-ms-reveal,
+.input::-webkit-search-cancel-button {
+  display: none;
+}
+
+.hint {
+  color: var(--text-tertiary);
+  font: var(--text-small);
+}
+
+.error {
+  color: var(--danger-text);
+  font: var(--text-small);
+}
+
+/* Мобильный: 16 px, чтобы iOS не увеличивал страницу при фокусе */
+@media (max-width: 767px) {
+  .input {
+    font: var(--text-body-16);
+  }
+}

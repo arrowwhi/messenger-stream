@@ -1,0 +1,91 @@
+.button {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: var(--control-m);
+  height: var(--control-m);
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-full);
+  background-color: transparent;
+  background-image: linear-gradient(
+    var(--state-layer, transparent),
+    var(--state-layer, transparent)
+  );
+  color: var(--text-secondary);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+
+.button[data-size='32'] {
+  width: var(--control-s);
+  height: var(--control-s);
+}
+
+.button[data-size='48'] {
+  width: var(--control-l);
+  height: var(--control-l);
+}
+
+.button[data-variant='secondary'] {
+  background-color: var(--bg-subtle);
+  color: var(--text-primary);
+}
+
+.button[data-variant='primary'] {
+  background-color: var(--accent-solid);
+  color: var(--text-on-accent);
+}
+
+.button:hover:not(:disabled, [data-loading]),
+.button[data-preview='hover'] {
+  --state-layer: var(--state-hover);
+  color: var(--text-primary);
+}
+
+.button:active:not(:disabled, [data-loading]),
+.button[data-preview='pressed'] {
+  --state-layer: var(--state-pressed);
+  color: var(--text-primary);
+}
+
+.button[data-variant='primary']:hover:not(:disabled, [data-loading]),
+.button[data-variant='primary'][data-preview='hover'] {
+  --state-layer: transparent;
+  background-color: var(--accent-solid-hover);
+  color: var(--text-on-accent);
+}
+
+.button[data-variant='primary']:active:not(:disabled, [data-loading]),
+.button[data-variant='primary'][data-preview='pressed'] {
+  --state-layer: var(--state-hover);
+  background-color: var(--accent-solid-hover);
+  color: var(--text-on-accent);
+}
+
+.button:disabled {
+  color: var(--text-disabled);
+  cursor: not-allowed;
+}
+
+.button[data-variant='secondary']:disabled,
+.button[data-variant='primary']:disabled {
+  background-color: var(--bg-subtle);
+}
+
+.button[data-loading] {
+  cursor: progress;
+}
+
+/* Сенсорный экран: невидимая область нажатия не меньше 44×44 */
+@media (pointer: coarse) {
+  .button::after {
+    content: '';
+    position: absolute;
+    inset: min(0px, calc((100% - var(--touch-target)) / 2));
+  }
+}

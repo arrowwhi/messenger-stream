@@ -1,0 +1,20 @@
+.link {
+  border-radius: 2px;
+  color: var(--accent-text);
+  font-weight: 500;
+  text-decoration: underline;
+  text-decoration-color: transparent;
+  text-underline-offset: 3px;
+  transition: text-decoration-color var(--duration-fast) ease;
+}
+
+.link:hover,
+.link[data-preview='hover'] {
+  text-decoration-color: currentColor;
+}
+
+.link:active,
+.link[data-preview='pressed'] {
+  text-decoration-color: currentColor;
+  opacity: 0.8;
+}

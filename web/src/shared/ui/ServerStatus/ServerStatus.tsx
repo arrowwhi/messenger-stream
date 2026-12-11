@@ -1,4 +1,4 @@
-import { useServerStatus, type ServerStatus as Status } from '../hooks/useServerStatus'
+import { useServerStatus, type ServerStatus as Status } from '@/shared/hooks/useServerStatus'
 import styles from './ServerStatus.module.css'
 
 const LABELS: Record<Status, string> = {

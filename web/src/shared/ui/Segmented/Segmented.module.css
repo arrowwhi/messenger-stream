@@ -1,0 +1,78 @@
+.root {
+  display: inline-flex;
+  gap: var(--space-0-5);
+  max-width: 100%;
+  padding: var(--space-0-5);
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+}
+
+.root[data-full-width] {
+  display: flex;
+  width: 100%;
+}
+
+.option {
+  display: inline-flex;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  min-width: 0;
+  height: calc(var(--control-m) - 4px);
+  padding: 0 var(--space-3);
+  border: 0;
+  border-radius: calc(var(--radius-md) - 2px);
+  background-color: transparent;
+  background-image: linear-gradient(
+    var(--state-layer, transparent),
+    var(--state-layer, transparent)
+  );
+  color: var(--text-secondary);
+  font: var(--text-small-accent);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+
+.root[data-size='s'] .option {
+  height: calc(var(--control-s) - 4px);
+}
+
+.label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.option:hover,
+.option[data-preview='hover'] {
+  --state-layer: var(--state-hover);
+  color: var(--text-primary);
+}
+
+.option:active,
+.option[data-preview='pressed'] {
+  --state-layer: var(--state-pressed);
+}
+
+/*
+ * Выбранный пункт — токены «выбранного» из DESIGN.md §1.1: bg/selected и
+ * accent/text (контраст 5,5:1 и 5,6:1). bg/raised не годится: в тёмной теме он
+ * темнее подложки bg/subtle, и сегмент выглядит утопленным.
+ */
+.option[aria-checked='true'] {
+  --state-layer: transparent;
+  background-color: var(--bg-selected);
+  color: var(--accent-text);
+}
+
+/* Сенсорный экран: область нажатия не меньше 44 px */
+@media (pointer: coarse) {
+  .option,
+  .root[data-size='s'] .option {
+    height: var(--touch-target);
+  }
+}

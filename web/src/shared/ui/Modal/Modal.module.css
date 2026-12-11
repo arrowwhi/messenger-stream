@@ -1,0 +1,165 @@
+/* Пока открыто модальное окно, страница под ним не прокручивается */
+:global(html):has(.modal[open]) {
+  overflow: hidden;
+}
+
+.modal {
+  width: min(var(--layout-modal-m), calc(100% - 32px));
+  max-width: none;
+  max-height: calc(100dvh - 32px);
+  padding: 0;
+  border: 1px solid var(--border-raised);
+  border-radius: var(--radius-lg);
+  background: var(--bg-raised);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-l);
+  overflow: hidden;
+}
+
+.modal[open] {
+  display: flex;
+  flex-direction: column;
+  animation: modal-in var(--duration-base) var(--easing-out);
+}
+
+.modal[data-width='400'] {
+  width: min(var(--layout-modal-s), calc(100% - 32px));
+}
+
+.modal::backdrop {
+  background: var(--bg-overlay);
+}
+
+.header {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 64px;
+  padding: var(--space-3) var(--space-3) var(--space-3) var(--space-6);
+}
+
+.title {
+  flex: 1;
+  min-width: 0;
+  font: var(--text-title-m);
+  overflow-wrap: anywhere;
+}
+
+.back {
+  display: none;
+}
+
+.body {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 0 var(--space-6) var(--space-6);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.footer {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  padding: var(--space-4) var(--space-6);
+  border-top: 1px solid var(--border-default);
+}
+
+.handle {
+  display: none;
+}
+
+@keyframes modal-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+}
+
+@keyframes sheet-in {
+  from {
+    transform: translateY(100%);
+  }
+}
+
+/* Мобильный: нижний лист или полноэкранная страница */
+@media (max-width: 767px) {
+  .modal[data-mobile='sheet'] {
+    width: 100%;
+    max-height: calc(100dvh - 32px);
+    margin: auto 0 0;
+    border-width: 1px 0 0;
+    border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+
+  .modal[data-mobile='sheet'][open] {
+    animation: sheet-in var(--duration-slow) var(--easing-out);
+  }
+
+  .modal[data-mobile='sheet'] .handle {
+    display: block;
+    flex: none;
+    width: 36px;
+    height: 4px;
+    margin: var(--space-2) auto 0;
+    border-radius: var(--radius-full);
+    background: var(--border-strong);
+  }
+
+  .modal[data-mobile='sheet'] .header {
+    min-height: 56px;
+    padding-left: var(--layout-page-padding);
+  }
+
+  .modal[data-mobile='page'] {
+    width: 100%;
+    height: 100dvh;
+    max-height: 100dvh;
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
+      env(safe-area-inset-left);
+  }
+
+  .modal[data-mobile='page'] .header {
+    min-height: var(--layout-header-height);
+    padding: 0 var(--space-2) 0 var(--space-1);
+    border-bottom: 1px solid var(--border-default);
+  }
+
+  .modal[data-mobile='page'] .title {
+    font: var(--text-title-s);
+  }
+
+  .modal[data-mobile='page'] .back {
+    display: inline-grid;
+  }
+
+  .modal[data-mobile='page'] .close {
+    display: none;
+  }
+
+  .body {
+    padding: 0 var(--layout-page-padding) var(--space-6);
+  }
+
+  .modal[data-mobile='page'] .body {
+    padding-top: var(--space-4);
+  }
+
+  .footer {
+    padding: var(--space-3) var(--layout-page-padding);
+  }
+
+  /* Кнопки в ряд на всю ширину, размер L */
+  .footer > * {
+    flex: 1 1 0;
+    height: var(--control-l);
+  }
+}
