@@ -33,3 +33,9 @@ const ChatHasBeforeSQL = chatHasBeforeSQL
 func ChatReactionsSQL(messageIDs []int64) (string, []any, error) {
 	return chatReactionsSQL(messageIDs)
 }
+
+// SetChatHistoryTestHook задаёт функцию, которую History вызывает перед первым
+// запросом; nil снимает её.
+func SetChatHistoryTestHook(fn func()) {
+	chatHistoryTestHook = fn
+}

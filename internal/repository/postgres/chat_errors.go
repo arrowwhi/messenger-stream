@@ -11,6 +11,9 @@ import (
 	"github.com/arrowwhi/messenger-stream/internal/domain/chat"
 )
 
+// Перевод ошибок pgx в ошибки переписки живёт здесь, а общий errors.go не
+// правится, пока параллельно идут задачи аккаунтов.
+
 // chatConstraintErrors — какие нарушения ограничений схемы (имена из
 // migrations/00002_schema.sql) означают доменную ошибку переписки.
 var chatConstraintErrors = map[string]error{

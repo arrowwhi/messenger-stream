@@ -46,6 +46,8 @@ func (r *ChatRepo) OpenDirect(ctx context.Context, creatorID, peerID int64) (cha
 		created bool
 	)
 	err = r.pool.InTx(ctx, func(ctx context.Context) error {
+		// Транзакция может повториться: результаты прошлой попытки не в счёт.
+		c, created = chat.Chat{}, false
 		var row chatRow
 		err := chatQueryRow(ctx, r.pool, "chat.open_direct_insert", infrapg.Builder().
 			Insert("chats").
@@ -91,6 +93,7 @@ func (r *ChatRepo) CreateGroup(ctx context.Context, ownerID int64, title string,
 
 	var c chat.Chat
 	err := r.pool.InTx(ctx, func(ctx context.Context) error {
+		c = chat.Chat{}
 		var row chatRow
 		err := chatQueryRow(ctx, r.pool, "chat.create_group", infrapg.Builder().
 			Insert("chats").

@@ -9,6 +9,7 @@ import (
 
 	"github.com/arrowwhi/messenger-stream/internal/domain/chat"
 	"github.com/arrowwhi/messenger-stream/internal/domain/field"
+	"github.com/arrowwhi/messenger-stream/internal/repository/postgres"
 )
 
 func TestChatMessageRepo(t *testing.T) {
@@ -265,6 +266,50 @@ func TestChatMessageRepo(t *testing.T) {
 		chatMust(t, "empty chat", err)
 		if len(page.Items) != 0 || page.Items == nil || page.HasMoreBefore || page.HasMoreAfter {
 			t.Errorf("empty chat page = %+v", page)
+		}
+	})
+
+	// Сообщения, зафиксированные между запросами History, не дают ложного
+	// HasMoreAfter=false: last_message_id читается после страницы. Хук
+	// вставляет сообщения детерминированно перед первым запросом History —
+	// если last_message_id прочитать до страницы, тест падает.
+	t.Run("HasMoreAfterWithCommitBetweenQueries", func(t *testing.T) {
+		db.reset(t)
+		ctx := chatCtx(t)
+		u := chatFixtureNUsers(t, db, 2)
+		g := chatFixtureGroup(t, db, u[0], u[1])
+		empty := chatFixtureGroup(t, db, u[0], u[1])
+		first := chatFixtureText(t, db, g.ID, u[0])
+
+		var inserted []int64
+		insertOnce := func(chatID int64, n int) {
+			fired := false
+			postgres.SetChatHistoryTestHook(func() {
+				if fired {
+					return
+				}
+				fired = true
+				for range n {
+					inserted = append(inserted, chatFixtureText(t, db, chatID, u[1]).ID)
+				}
+			})
+		}
+		t.Cleanup(func() { postgres.SetChatHistoryTestHook(nil) })
+
+		zero := int64(0)
+		insertOnce(g.ID, 2)
+		page, err := db.messages.History(ctx, g.ID, chat.HistoryQuery{After: &zero, Limit: 2})
+		chatMust(t, "History after", err)
+		if got := chatMessageIDs(page.Items); !reflect.DeepEqual(got, []int64{first.ID, inserted[0]}) || !page.HasMoreAfter {
+			t.Errorf("after: items %v has_more_after=%v; want [%d %d] true", got, page.HasMoreAfter, first.ID, inserted[0])
+		}
+
+		inserted = nil
+		insertOnce(empty.ID, 1)
+		page, err = db.messages.History(ctx, empty.ID, chat.HistoryQuery{Limit: 2})
+		chatMust(t, "History latest", err)
+		if got := chatMessageIDs(page.Items); !reflect.DeepEqual(got, inserted) || page.HasMoreAfter {
+			t.Errorf("latest: items %v has_more_after=%v; want %v false", got, page.HasMoreAfter, inserted)
 		}
 	})
 

@@ -36,6 +36,8 @@ func (r *ChatMessageRepo) InsertText(ctx context.Context, in chat.NewText) (chat
 		created bool
 	)
 	err := r.pool.InTx(ctx, func(ctx context.Context) error {
+		// Транзакция может повториться: результаты прошлой попытки не в счёт.
+		msg, created = chat.Message{}, false
 		if _, err := chatGet(ctx, r.pool, in.ChatID, true); err != nil {
 			return err
 		}
@@ -154,6 +156,7 @@ func (r *ChatMessageRepo) InsertSystem(ctx context.Context, chatID, actorID int6
 	}
 	var msg chat.Message
 	err = r.pool.InTx(ctx, func(ctx context.Context) error {
+		msg = chat.Message{}
 		if _, err := chatGet(ctx, r.pool, chatID, true); err != nil {
 			return err
 		}
@@ -291,13 +294,18 @@ func chatHistorySQL(chatID int64, p chatHistoryPlan) (string, []any, error) {
 	return q.ToSql()
 }
 
+// chatHistoryTestHook вызывается в History перед первым запросом; задаётся
+// только тестами (chat_export_test.go), чтобы детерминированно вставить
+// сообщения между запросами истории. В рабочем коде всегда nil.
+var chatHistoryTestHook func()
+
 // chatHasBeforeSQL — ближайшее сообщение не новее курсора (признак
 // has_more_before для режима after). Не EXISTS: для большого чата планировщик
 // выбирал под EXISTS последовательное сканирование до первого совпадения, а
 // упорядоченный LIMIT 1 спускается по messages_chat_id_id_idx сразу к ответу.
 const chatHasBeforeSQL = "SELECT id FROM messages WHERE chat_id = $1 AND id <= $2 ORDER BY id DESC LIMIT 1"
 
-// History возвращает страницу истории чата: last_message_id чата, страница,
+// History возвращает страницу истории чата: страница, last_message_id чата,
 // для режима after — признак более ранних сообщений, реакции пачкой.
 func (r *ChatMessageRepo) History(ctx context.Context, chatID int64, q chat.HistoryQuery) (chat.HistoryPage, error) {
 	p, err := chatPlanHistory(q)
@@ -305,14 +313,8 @@ func (r *ChatMessageRepo) History(ctx context.Context, chatID int64, q chat.Hist
 		return chat.HistoryPage{}, err
 	}
 
-	// last_message_id — максимум id сообщений чата; поддерживается под
-	// блокировкой чата, поэтому has_more_after сравнивается с ним, без EXISTS.
-	var lastMessageID *int64
-	err = chatQueryRow(ctx, r.pool, "chat.history_last_message", infrapg.Builder().
-		Select("last_message_id").From("chats").Where(sq.Eq{"id": chatID}),
-	).Scan(&lastMessageID)
-	if err != nil {
-		return chat.HistoryPage{}, mapChatError("history last message", err, chat.ErrChatNotFound)
+	if chatHistoryTestHook != nil {
+		chatHistoryTestHook()
 	}
 
 	sql, args, err := chatHistorySQL(chatID, p)
@@ -329,6 +331,20 @@ func (r *ChatMessageRepo) History(ctx context.Context, chatID int64, q chat.Hist
 	}
 	slices.SortFunc(items, func(a, b chat.Message) int { return cmp.Compare(a.ID, b.ID) })
 
+	// last_message_id — максимум id сообщений чата; поддерживается под
+	// блокировкой чата, поэтому has_more_after сравнивается с ним, без EXISTS.
+	// Читается ПОСЛЕ страницы: он только растёт, значит не меньше id любого
+	// элемента страницы, и сообщение, зафиксированное между запросами, не
+	// потеряется (has_more_after будет true). Прочитанный до страницы, он мог
+	// бы оказаться меньше последнего элемента и дать ложный false.
+	var lastMessageID *int64
+	err = chatQueryRow(ctx, r.pool, "chat.history_last_message", infrapg.Builder().
+		Select("last_message_id").From("chats").Where(sq.Eq{"id": chatID}),
+	).Scan(&lastMessageID)
+	if err != nil {
+		return chat.HistoryPage{}, mapChatError("history last message", err, chat.ErrChatNotFound)
+	}
+
 	var page chat.HistoryPage
 	// upper — наибольший id, покрытый страницей (для пустой — граница курсора).
 	var upper int64
@@ -338,7 +354,7 @@ func (r *ChatMessageRepo) History(ctx context.Context, chatID int64, q chat.Hist
 			page.HasMoreBefore = true
 			items = items[1:]
 		}
-		upper = chatDeref(lastMessageID)
+		// Пустая страница последних: чат был пуст, всё, что есть теперь, — позже.
 		if p.mode == chatHistoryBefore {
 			upper = p.cursor - 1
 		}

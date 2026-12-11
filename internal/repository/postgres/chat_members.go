@@ -122,6 +122,8 @@ func (r *ChatMemberRepo) Add(ctx context.Context, chatID int64, userIDs []int64)
 	ids := chatUniqueIDs(userIDs, 0)
 	var added []int64
 	err := r.pool.InTx(ctx, func(ctx context.Context) error {
+		// Транзакция может повториться: результаты прошлой попытки не в счёт.
+		added = nil
 		c, err := r.lockGroup(ctx, chatID)
 		if err != nil {
 			return err
