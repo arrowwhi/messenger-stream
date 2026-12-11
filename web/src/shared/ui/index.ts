@@ -4,6 +4,7 @@
 
 export * from './Avatar'
 export * from './AuthCard'
+export * from './BottomSheet'
 export * from './Button'
 export * from './CheckCircle'
 export * from './ConfirmDialog'

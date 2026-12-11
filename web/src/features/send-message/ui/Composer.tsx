@@ -10,9 +10,12 @@ import {
 import { useSessionStore } from '@/entities/session'
 import { useIsMobile } from '@/shared/hooks/useBreakpoint'
 import { useMediaQuery } from '@/shared/hooks/useMediaQuery'
+import { notifyTyping } from '@/shared/realtime'
 import { IconButton } from '@/shared/ui'
 import { clearDraft, readDraft, writeDraft } from '../lib/drafts'
+import { cancelReply, useReplyDraft } from '../model/replyDraft'
 import { MESSAGE_MAX_LENGTH, sendMessage } from '../model/sendQueue'
+import { ReplyPanel } from './ReplyPanel'
 import styles from './Composer.module.css'
 
 /** Счётчик символов появляется ближе к лимиту. */
@@ -27,9 +30,7 @@ export interface ComposerProps {
   meId: number
   /** Сообщение поставлено в отправку (лента прокручивается вниз). */
   onSent?: () => void
-  /**
-   * Место над полем: панель «Ответ на…» и строка «печатает…» (наполняются в PR B).
-   */
+  /** Место над полем: строка «печатает…». Панель ответа поле рисует само, под ней. */
   top?: ReactNode
 }
 
@@ -39,11 +40,13 @@ function length(text: string): number {
 }
 
 /**
- * Поле сообщения: авторост до 6 строк, Enter / Shift+Enter, черновик на чат.
+ * Поле сообщения: авторост до 6 строк, Enter / Shift+Enter, черновик на чат, ответ на
+ * сообщение (панель над полем), кадр «печатает…» при вводе.
  * Монтируется заново для каждого чата (key = chatId у родителя).
  */
 export function Composer({ chatId, meId, onSent, top }: ComposerProps) {
   const [text, setText] = useState(() => readDraft(meId, chatId))
+  const reply = useReplyDraft(chatId)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const latest = useRef(text)
   const touch = useMediaQuery(TOUCH_QUERY)
@@ -78,9 +81,16 @@ export function Composer({ chatId, meId, onSent, top }: ComposerProps) {
     [meId, chatId],
   )
 
+  // «Ответить» у сообщения: фокус — в поле (на телефоне поднимается клавиатура).
+  const replyId = reply?.id
+  useEffect(() => {
+    if (replyId !== undefined) textareaRef.current?.focus({ preventScroll: true })
+  }, [replyId])
+
   const submit = () => {
     if (!canSend) return
-    sendMessage(chatId, trimmed, meId)
+    sendMessage(chatId, trimmed, meId, reply ?? undefined)
+    cancelReply(chatId)
     setText('')
     latest.current = ''
     clearDraft(meId, chatId)
@@ -93,7 +103,18 @@ export function Composer({ chatId, meId, onSent, top }: ComposerProps) {
     textareaRef.current?.focus()
   }
 
+  const onChange = (value: string) => {
+    setText(value)
+    // Троттлинг (не чаще раза в 3 с на чат) — внутри слоя realtime.
+    if (value.trim() !== '') notifyTyping(chatId)
+  }
+
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key === 'Escape' && reply) {
+      event.preventDefault()
+      cancelReply(chatId)
+      return
+    }
     if (event.key !== 'Enter' || event.shiftKey || touch) return
     // Во время набора через IME (китайский, японский…) Enter подтверждает слово.
     if (event.nativeEvent.isComposing || event.keyCode === 229) return
@@ -105,6 +126,15 @@ export function Composer({ chatId, meId, onSent, top }: ComposerProps) {
     <form className={styles.root} onSubmit={onSubmit}>
       <div className={styles.column}>
         {top && <div className={styles.top}>{top}</div>}
+        {reply && (
+          <ReplyPanel
+            reply={reply}
+            onCancel={() => {
+              cancelReply(chatId)
+              textareaRef.current?.focus()
+            }}
+          />
+        )}
         <div className={styles.row}>
           <div className={styles.field} data-invalid={tooLong || undefined}>
             <textarea
@@ -117,7 +147,7 @@ export function Composer({ chatId, meId, onSent, top }: ComposerProps) {
               aria-invalid={tooLong || undefined}
               aria-describedby={count >= COUNTER_FROM ? `composer-count-${chatId}` : undefined}
               enterKeyHint={touch ? 'enter' : 'send'}
-              onChange={(event) => setText(event.target.value)}
+              onChange={(event) => onChange(event.target.value)}
               onKeyDown={onKeyDown}
             />
             {count >= COUNTER_FROM && (

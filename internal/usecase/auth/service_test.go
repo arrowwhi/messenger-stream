@@ -487,6 +487,25 @@ func TestLogoutAndCleanup(t *testing.T) {
 	}
 }
 
+func TestActiveSessions(t *testing.T) {
+	e := newEnv(t)
+	// Пустой список — без запроса.
+	if got, err := e.svc.ActiveSessions(ctxTest, nil); got != nil || err != nil {
+		t.Errorf("ActiveSessions(nil) = %v, %v", got, err)
+	}
+
+	e.sessions.EXPECT().ActiveIDs(gomock.Any(), []int64{1, 2, 3}, now).Return([]int64{3, 1}, nil)
+	got, err := e.svc.ActiveSessions(ctxTest, []int64{1, 2, 3})
+	if err != nil || len(got) != 2 || got[0] != 3 || got[1] != 1 {
+		t.Errorf("ActiveSessions = %v, %v", got, err)
+	}
+
+	e.sessions.EXPECT().ActiveIDs(gomock.Any(), []int64{4}, now).Return(nil, errDB)
+	if _, err := e.svc.ActiveSessions(ctxTest, []int64{4}); !errors.Is(err, errDB) {
+		t.Errorf("ActiveSessions = %v", err)
+	}
+}
+
 // --- профиль ---
 
 func ptr(s string) *string { return &s }

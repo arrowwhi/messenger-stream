@@ -16,10 +16,11 @@
 //   упавшее получает «Не отправлено. Повторить», следующие ждут за ним со статусом
 //   «отправляется». «Повторить» или досылка после восстановления связи продолжают очередь
 //   с упавшего.
-// - Постоянная ошибка (422 — текст не прошёл проверку, 409 — конфликт client_id) очередь
-//   не держит: упавшее помечается ошибкой и пропускается, следующие уходят.
+// - Постоянная ошибка (422 — текст не прошёл проверку или исходного сообщения ответа нет,
+//   409 — конфликт client_id) очередь не держит: упавшее помечается ошибкой и
+//   пропускается, следующие уходят.
 
-import { api, createClientId, isApiError, withRetry } from '@/api'
+import { api, createClientId, fieldErrors, isApiError, withRetry, type S } from '@/api'
 import { applyMessage } from '@/entities/chat'
 import { getConversation, type PendingMessage } from '@/entities/message'
 import { useSessionStore } from '@/entities/session'
@@ -71,6 +72,7 @@ function scheduleProbe(): void {
 function permanentError(e: unknown): string | null {
   if (!isApiError(e)) return null
   if (e.code === 'network' || e.status >= 500 || e.status === 429) return null
+  if (fieldErrors(e).reply_to_id) return 'Исходное сообщение недоступно'
   return e.message
 }
 
@@ -155,13 +157,22 @@ async function pump(chatId: number, meId: number): Promise<void> {
   }
 }
 
-/** Отправить текст: сразу появляется пузырь «отправляется». Текст уже обрезан по краям. */
-export function sendMessage(chatId: number, text: string, meId: number): void {
+/**
+ * Отправить текст: сразу появляется пузырь «отправляется» (с цитатой, если это ответ).
+ * Текст уже обрезан по краям.
+ */
+export function sendMessage(
+  chatId: number,
+  text: string,
+  meId: number,
+  replyTo?: S['ReplyPreview'],
+): void {
   ensureSubscribed()
   getConversation().addPending({
     clientId: createClientId(),
     chatId,
     text,
+    ...(replyTo ? { replyToId: replyTo.id, replyTo } : {}),
     status: 'queued',
     createdAt: new Date().toISOString(),
   })

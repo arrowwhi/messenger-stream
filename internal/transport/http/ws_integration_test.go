@@ -95,7 +95,7 @@ func TestWS_HubThroughServer(t *testing.T) {
 		Write:      wsTestHTTPTimeout,
 		Idle:       wsTestHTTPTimeout,
 		Shutdown:   wsTestShutdownTimeout,
-	}, health.New(), hub.Shutdown)
+	}, 0, health.New(), hub.Shutdown)
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}
@@ -205,6 +205,108 @@ func TestWS_HubThroughServer(t *testing.T) {
 	// всех трёх соединениях, чтобы ни одна горутина сервера не писала в лог
 	// после возврата os.Stdout.
 	logs.waitForCount(testCtx, t, `"path":"/ws"`, 3)
+}
+
+// TestWS_SessionRecheck: сброс пароля (как командой администратора — сервис
+// напрямую, без хаба) удаляет сессии в базе, и перепроверка хаба закрывает
+// открытое соединение пользователя кодом 4401; соединение другого
+// пользователя остаётся.
+func TestWS_SessionRecheck(t *testing.T) {
+	testCtx, cancelTest := context.WithTimeout(context.Background(), wsTestOverallTimeout)
+	defer cancelTest()
+
+	pool := startWSTestPostgres(testCtx, t)
+	hasher, err := password.New(password.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authSvc, err := auth.NewService(auth.Deps{
+		Users:    postgres.NewUserRepo(pool),
+		Sessions: postgres.NewSessionRepo(pool),
+		Invites:  postgres.NewInviteRepo(pool),
+		Tx:       postgres.NewTransactor(pool),
+		Hasher:   hasher,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, login := range []string{"anna", "boris"} {
+		if _, err := authSvc.CreateUser(testCtx, login, login, "", wsTestPassword); err != nil {
+			t.Fatalf("create %s: %v", login, err)
+		}
+	}
+
+	hub, err := ws.NewHub(ws.Deps{
+		Auth:     authSvc,
+		Members:  postgres.NewChatMemberRepo(pool),
+		Sessions: authSvc,
+	}, ws.HubConfig{SessionCheckInterval: 100 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	addr := freeAddr(t)
+	host, port, _ := net.SplitHostPort(addr)
+	srv, err := NewServer(config.HTTP{Host: host, Port: port}, DefaultTimeouts(wsTestShutdownTimeout), health.New(), hub.Shutdown)
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	RegisterRoutes(srv.Router(), RouterDeps{
+		SPA:     handler.NewSPA(fstest.MapFS{"index.html": {Data: []byte(testIndex)}}),
+		WS:      hub,
+		WSGuest: hub.GuestHandler(),
+		API:     &APIDeps{Auth: authSvc, WSSessions: hub},
+	})
+
+	runCtx, stopServer := context.WithCancel(testCtx)
+	runErr := make(chan error, 1)
+	runDone := make(chan struct{})
+	go func() {
+		defer close(runDone)
+		runErr <- srv.Run(runCtx)
+	}()
+	checkDone := make(chan struct{})
+	go func() {
+		defer close(checkDone)
+		hub.RunSessionCheck(runCtx)
+	}()
+	t.Cleanup(func() {
+		stopServer()
+		for _, done := range []chan struct{}{runDone, checkDone} {
+			select {
+			case <-done:
+			case <-time.After(wsTestShutdownTimeout + time.Second):
+			}
+		}
+	})
+
+	base := "http://" + addr
+	waitHealthy(testCtx, t, base+"/healthz", runErr)
+
+	annaWS := wsDial(testCtx, t, addr, wsLogin(testCtx, t, base, "anna"))
+	borisWS := wsDial(testCtx, t, addr, wsLogin(testCtx, t, base, "boris"))
+	wsExpect(testCtx, t, annaWS, wsdto.TypeReady, new(json.RawMessage))
+	wsExpect(testCtx, t, borisWS, wsdto.TypeReady, new(json.RawMessage))
+
+	// Несколько проходов перепроверки с живыми сессиями ничего не закрывают.
+	select {
+	case <-time.After(350 * time.Millisecond):
+	case <-testCtx.Done():
+		t.Fatal("test timed out")
+	}
+	for _, c := range []*websocket.Conn{annaWS, borisWS} {
+		wsSend(testCtx, t, c, `{"type":"ping","payload":{}}`)
+		wsExpect(testCtx, t, c, wsdto.TypePong, new(json.RawMessage))
+	}
+
+	if _, err := authSvc.ResetPassword(testCtx, "anna", "another-horse-battery"); err != nil {
+		t.Fatalf("ResetPassword: %v", err)
+	}
+	if _, _, err := annaWS.Read(testCtx); websocket.CloseStatus(err) != wsdto.CloseUnauthorized {
+		t.Fatalf("after password reset: %v, want close 4401", err)
+	}
+	wsSend(testCtx, t, borisWS, `{"type":"ping","payload":{}}`)
+	wsExpect(testCtx, t, borisWS, wsdto.TypePong, new(json.RawMessage))
 }
 
 // startWSTestPostgres поднимает PostgreSQL 17 в контейнере и применяет миграции.

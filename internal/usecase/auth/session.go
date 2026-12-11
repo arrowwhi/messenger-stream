@@ -77,3 +77,18 @@ func (s *Service) DeleteExpiredSessions(ctx context.Context) (int64, error) {
 	}
 	return n, nil
 }
+
+// ActiveSessions — те из ids, сессии которых есть и не истекли (порядок не
+// задан). Хаб WebSocket раз в несколько минут сверяет так сессии живых
+// соединений: исчезнувшие (выход, сброс пароля командой администратора,
+// истечение, фоновая чистка) закрываются.
+func (s *Service) ActiveSessions(ctx context.Context, ids []int64) ([]int64, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	active, err := s.sessions.ActiveIDs(ctx, ids, s.now())
+	if err != nil {
+		return nil, fmt.Errorf("active sessions: %w", err)
+	}
+	return active, nil
+}

@@ -1,0 +1,52 @@
+/* Баннер состояния, вид «инфо» (DESIGN.md §2.2, C3): над списком чатов */
+.banner {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 38px;
+  padding: var(--space-1) var(--space-1) var(--space-1) var(--layout-page-padding);
+  border-bottom: 1px solid var(--border-default);
+  background: var(--bg-selected);
+  color: var(--text-primary);
+  font: var(--text-small);
+}
+
+.icon {
+  flex: none;
+  color: var(--accent-text);
+}
+
+.text {
+  flex: 1;
+  min-width: 0;
+}
+
+.action {
+  flex: none;
+  min-height: 32px;
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background-color: transparent;
+  background-image: linear-gradient(
+    var(--state-layer, transparent),
+    var(--state-layer, transparent)
+  );
+  color: var(--accent-text);
+  font: var(--text-small-accent);
+  cursor: pointer;
+}
+
+.action:hover {
+  --state-layer: var(--state-hover);
+}
+
+.action:active {
+  --state-layer: var(--state-pressed);
+}
+
+@media (pointer: coarse) {
+  .action {
+    min-height: var(--touch-target);
+  }
+}

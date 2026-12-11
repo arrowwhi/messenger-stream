@@ -4,7 +4,7 @@ go 1.27.0
 
 require (
 	github.com/Masterminds/squirrel v1.5.4
-	github.com/arrowwhi/infrastructure v0.0.0-20261211073407-135bf74039f1
+	github.com/arrowwhi/infrastructure v0.0.0-20261211203907-4cec9e2e06ab
 	github.com/coder/websocket v1.8.16
 	github.com/go-chi/chi/v5 v5.5.0
 	github.com/jackc/pgx/v5 v5.10.0

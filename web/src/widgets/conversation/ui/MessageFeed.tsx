@@ -15,7 +15,10 @@
 //   браузера (overflow-anchor) не складывается: если браузер уже сдвинул, она нулевая;
 //   а изменения высоты выше экрана после вставки (имена, шрифт) держит уже он;
 // - новые сообщения — вниз, только если пользователь был у низа (порог 80 px);
-//   своё отправленное — вниз всегда.
+//   своё отправленное — вниз всегда;
+// - переход по цитате: исходное в окне — плавная прокрутка к нему; нет — окно заменяется
+//   на `around=<id>` (jumpTo), и исходное держится по центру, как разделитель
+//   непрочитанных, пока пользователь не тронет ленту. Исходное подсвечивается ~1.5 с.
 
 import {
   useCallback,
@@ -28,11 +31,32 @@ import {
   type Ref,
 } from 'react'
 import type { S } from '@/api'
-import { buildFeed, useConversationStore, usePendingMessages } from '@/entities/message'
+import {
+  buildFeed,
+  myReaction,
+  useConversationStore,
+  usePendingMessages,
+  type Emoji,
+  type FeedMessage,
+} from '@/entities/message'
+import { reactToMessage } from '@/features/react-to-message'
 import { useReadTracking } from '@/features/read-tracking'
-import { retryMessage } from '@/features/send-message'
-import { Button, CountBadge, Divider, EmptyState, Icon, Skeleton, Spinner } from '@/shared/ui'
-import { MessageBubble } from './MessageBubble'
+import { retryMessage, startReply } from '@/features/send-message'
+import { useMediaQuery } from '@/shared/hooks/useMediaQuery'
+import {
+  BottomSheet,
+  Button,
+  CountBadge,
+  Divider,
+  EmptyState,
+  Icon,
+  Skeleton,
+  Spinner,
+  toast,
+} from '@/shared/ui'
+import { MessageBubble, type MessageActions } from './MessageBubble'
+import { ReactionPicker } from './ReactionPicker'
+import { ReactorsList } from './ReactorsList'
 import { SystemMessage } from './SystemMessage'
 import styles from './MessageFeed.module.css'
 
@@ -40,6 +64,11 @@ import styles from './MessageFeed.module.css'
 const BOTTOM_THRESHOLD = 80
 /** Подгружать старое заранее — когда до верха осталось столько, px. */
 const PRELOAD_MARGIN = 600
+/** Подсветка исходного сообщения после перехода по цитате, мс. */
+const HIGHLIGHT_MS = 1500
+/** Нет наведения — телефон или планшет: действия по долгому нажатию, списки листом. */
+const TOUCH_QUERY = '(hover: none)'
+const REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)'
 
 export interface MessageFeedHandle {
   /** Своё сообщение поставлено в отправку: показать низ ленты. */
@@ -50,6 +79,39 @@ export interface MessageFeedProps {
   chat: S['Chat']
   meId: number
   ref?: Ref<MessageFeedHandle>
+}
+
+/** Строка, которую лента держит на месте: разделитель — у верха, исходное цитаты — по центру. */
+interface Pin {
+  key: string
+  align: 'top' | 'center'
+}
+
+/** Лист на сенсорных экранах: действия над сообщением или «кто поставил». */
+type Sheet =
+  { type: 'actions'; messageId: number } | { type: 'reactors'; messageId: number; emoji: Emoji }
+
+/** Строка ленты с сообщением по его id. */
+function messageRowNode(list: HTMLElement | null, messageId: number): HTMLElement | null {
+  const bubble = list?.querySelector<HTMLElement>(`[data-mid="${messageId}"]`)
+  return bubble?.closest<HTMLElement>('[data-row-key]') ?? null
+}
+
+/** Положение прокрутки, при котором строка стоит у верха или по центру видимой области. */
+function pinTop(scroller: HTMLElement, node: HTMLElement, align: Pin['align']): number {
+  if (align === 'top') return Math.max(0, node.offsetTop - 8)
+  return Math.max(0, node.offsetTop - (scroller.clientHeight - node.offsetHeight) / 2)
+}
+
+function copyText(text: string): void {
+  if (!navigator.clipboard) {
+    toast.show({ tone: 'error', text: 'Не удалось скопировать' })
+    return
+  }
+  navigator.clipboard.writeText(text).then(
+    () => toast.show({ tone: 'success', text: 'Текст скопирован' }),
+    () => toast.show({ tone: 'error', text: 'Не удалось скопировать' }),
+  )
 }
 
 /** Первая видимая строка ленты и её отступ от верха видимой области. */
@@ -108,11 +170,14 @@ export function MessageFeed({ chat, meId, ref }: MessageFeedProps) {
   const newerStatus = useConversationStore((s) => s.newerStatus)
   const unreadAfterId = useConversationStore((s) => s.unreadAfterId)
   const windowSeq = useConversationStore((s) => s.windowSeq)
+  const jumping = useConversationStore((s) => s.jumping)
   const loadOlder = useConversationStore((s) => s.loadOlder)
   const loadNewer = useConversationStore((s) => s.loadNewer)
   const jumpToLatest = useConversationStore((s) => s.jumpToLatest)
   const retryOpen = useConversationStore((s) => s.retryOpen)
+  const jumpTo = useConversationStore((s) => s.jumpTo)
   const pending = usePendingMessages(chatId)
+  const touch = useMediaQuery(TOUCH_QUERY)
 
   const rows = useMemo(
     () =>
@@ -146,18 +211,33 @@ export function MessageFeed({ chat, meId, ref }: MessageFeedProps) {
    * пользователь сам не тронет ленту: высоты строк уточняются после первой отрисовки
    * (шрифт, имена авторов), и без этого разделитель уезжает.
    */
-  const pin = useRef<string | null>(null)
+  const pin = useRef<Pin | null>(null)
+  /** Переход по цитате ждёт окна `around`: после его отрисовки встать на это сообщение. */
+  const jumpTarget = useRef<number | null>(null)
   const topVisible = useRef(false)
   const bottomVisible = useRef(false)
 
   const [nearBottom, setNearBottom] = useState(true)
+  const [highlightId, setHighlightId] = useState<number | null>(null)
+  const highlightTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const [sheet, setSheet] = useState<Sheet | null>(null)
+  // Сообщение или реакция листа пропали (окно сменилось, реакцию сняли) — сбросить само
+  // состояние, а не только скрыть лист: иначе он откроется снова, когда данные вернутся.
+  if (sheet && !sheetTargetExists(sheet, items)) setSheet(null)
 
   useReadTracking(scrollerRef, chatId, meId, rows)
 
-  const onRetry = useCallback(
-    (clientId: string) => retryMessage(chatId, clientId, meId),
-    [chatId, meId],
-  )
+  useEffect(() => () => clearTimeout(highlightTimer.current), [])
+
+  const highlight = useCallback((messageId: number) => {
+    clearTimeout(highlightTimer.current)
+    // Сброс и повторная установка в следующем кадре перезапускают анимацию подсветки.
+    setHighlightId(null)
+    requestAnimationFrame(() => {
+      setHighlightId(messageId)
+      highlightTimer.current = setTimeout(() => setHighlightId(null), HIGHLIGHT_MS)
+    })
+  }, [])
 
   const scrollToBottom = useCallback(() => {
     const el = scrollerRef.current
@@ -179,10 +259,71 @@ export function MessageFeed({ chat, meId, ref }: MessageFeedProps) {
 
   const alignPin = useCallback(() => {
     const el = scrollerRef.current
-    const node = pin.current ? rowNode(listRef.current, pin.current) : null
-    if (!el || !node) return
-    el.scrollTop = Math.max(0, node.offsetTop - 8)
+    const current = pin.current
+    const node = current ? rowNode(listRef.current, current.key) : null
+    if (!el || !node || !current) return
+    el.scrollTop = pinTop(el, node, current.align)
   }, [])
+
+  /** Переход по цитате к исходному сообщению. */
+  const goToMessage = useCallback(
+    async (messageId: number) => {
+      const el = scrollerRef.current
+      const node = messageRowNode(listRef.current, messageId)
+      if (el && node) {
+        pin.current = null
+        jumpTarget.current = null
+        const smooth = !window.matchMedia(REDUCED_MOTION_QUERY).matches
+        el.scrollTo({ top: pinTop(el, node, 'center'), behavior: smooth ? 'smooth' : 'auto' })
+        highlight(messageId)
+        return
+      }
+      jumpTarget.current = messageId
+      const result = await jumpTo(messageId)
+      if (jumpTarget.current === messageId) {
+        // Окно не менялось (сообщение успело появиться в нём или его нет вовсе).
+        jumpTarget.current = null
+        const found = result === 'ok' ? messageRowNode(listRef.current, messageId) : null
+        if (found && scrollerRef.current) {
+          scrollerRef.current.scrollTop = pinTop(scrollerRef.current, found, 'center')
+        }
+      }
+      if (result === 'ok') highlight(messageId)
+      else if (result === 'missing') toast.show({ text: 'Сообщение недоступно' })
+      else if (result === 'error')
+        toast.show({ tone: 'error', text: 'Не удалось загрузить сообщение' })
+    },
+    [jumpTo, highlight],
+  )
+
+  const goToMessageRef = useRef(goToMessage)
+  useLayoutEffect(() => {
+    goToMessageRef.current = goToMessage
+  })
+
+  // Действия пузыря: один объект на ленту, чтобы memo пузырей не сбрасывался.
+  const actions = useMemo<MessageActions>(
+    () => ({
+      onRetry: (clientId) => retryMessage(chatId, clientId, meId),
+      onReply: (message: FeedMessage) => {
+        setSheet(null)
+        if (message.id === null) return
+        startReply(chatId, { id: message.id, author_id: message.authorId, text: message.text })
+      },
+      onReact: (message, emoji) => {
+        setSheet(null)
+        if (message.id !== null) reactToMessage(chatId, message.id, emoji, meId)
+      },
+      onQuote: (messageId) => void goToMessageRef.current(messageId),
+      onOpenSheet: (message) => {
+        if (message.id !== null) setSheet({ type: 'actions', messageId: message.id })
+      },
+      onOpenReactors: (message, emoji) => {
+        if (message.id !== null) setSheet({ type: 'reactors', messageId: message.id, emoji })
+      },
+    }),
+    [chatId, meId],
+  )
 
   /** Пользователь сам взялся за ленту — больше не держим разделитель. */
   const releasePin = () => {
@@ -211,8 +352,16 @@ export function MessageFeed({ chat, meId, ref }: MessageFeedProps) {
         ? el.querySelector<HTMLElement>('[data-row-key="unread"]')
         : null
       firstPositioning.current = false
-      if (divider) {
-        pin.current = 'unread'
+      const target = jumpTarget.current
+      jumpTarget.current = null
+      const targetNode = target !== null ? messageRowNode(listRef.current, target) : null
+      if (targetNode?.dataset.rowKey) {
+        // Окно `around` для перехода по цитате: исходное — по центру.
+        pin.current = { key: targetNode.dataset.rowKey, align: 'center' }
+        stick.current = false
+        alignPin()
+      } else if (divider) {
+        pin.current = { key: 'unread', align: 'top' }
         stick.current = false
         alignPin()
       } else {
@@ -366,7 +515,10 @@ export function MessageFeed({ chat, meId, ref }: MessageFeedProps) {
                   first={row.first}
                   last={row.last}
                   group={group}
-                  onRetry={onRetry}
+                  meId={meId}
+                  touch={touch}
+                  highlighted={row.message.id !== null && row.message.id === highlightId}
+                  actions={actions}
                 />
               )}
             </div>
@@ -394,7 +546,7 @@ export function MessageFeed({ chat, meId, ref }: MessageFeedProps) {
         aria-live="polite"
         aria-relevant="additions"
         aria-label="Сообщения"
-        aria-busy={status === 'loading' || olderStatus === 'loading' || undefined}
+        aria-busy={status === 'loading' || olderStatus === 'loading' || jumping || undefined}
         tabIndex={0}
         onScroll={onScroll}
         onWheel={releasePin}
@@ -409,6 +561,11 @@ export function MessageFeed({ chat, meId, ref }: MessageFeedProps) {
           {body}
         </div>
       </div>
+      {jumping && (
+        <div className={styles.jumping}>
+          <Spinner size={20} label="Загружаем сообщение" />
+        </div>
+      )}
       {showDown && (
         <button
           type="button"
@@ -420,6 +577,84 @@ export function MessageFeed({ chat, meId, ref }: MessageFeedProps) {
           <CountBadge count={unread} className={styles.downBadge} />
         </button>
       )}
+      {touch && (
+        <FeedSheet
+          // Свой <dialog> на каждый лист: событие close закрытого листа приходит задачей
+          // позже и не должно закрыть следующий, открытый сразу за ним (лист действий →
+          // «кто поставил»).
+          key={sheet ? `${sheet.type}:${sheet.messageId}` : 'none'}
+          sheet={sheet}
+          items={items}
+          meId={meId}
+          actions={actions}
+          onClose={() => setSheet(null)}
+        />
+      )}
     </div>
+  )
+}
+
+/** Есть ли в окне то, что показывает лист: текстовое сообщение и (для списка) реакция. */
+function sheetTargetExists(sheet: Sheet, items: readonly S['Message'][]): boolean {
+  const message = items.find((m) => m.id === sheet.messageId)
+  if (!message || message.kind !== 'text') return false
+  return sheet.type !== 'reactors' || message.reactions.some((r) => r.emoji === sheet.emoji)
+}
+
+interface FeedSheetProps {
+  sheet: Sheet | null
+  items: readonly S['Message'][]
+  meId: number
+  actions: MessageActions
+  onClose: () => void
+}
+
+/**
+ * Нижний лист ленты на сенсорных экранах: действия по долгому нажатию (реакции,
+ * «Ответить», «Копировать текст») или список поставивших реакцию. Данные сообщения
+ * берутся из окна — лист обновляется вместе с ним.
+ */
+function FeedSheet({ sheet, items, meId, actions, onClose }: FeedSheetProps) {
+  const message = sheet ? items.find((m) => m.id === sheet.messageId) : undefined
+  const open = sheet !== null && message !== undefined && message.kind === 'text'
+  const feedMessage: FeedMessage | null =
+    open && message
+      ? {
+          key: `m:${message.id}`,
+          id: message.id,
+          clientId: message.client_id,
+          authorId: message.author_id,
+          text: message.text ?? '',
+          replyTo: message.reply_to,
+          reactions: message.reactions,
+          createdAt: message.created_at,
+          own: message.author_id === meId,
+          status: null,
+        }
+      : null
+  const reaction =
+    sheet?.type === 'reactors' ? message?.reactions.find((r) => r.emoji === sheet.emoji) : undefined
+  const isReactors = sheet?.type === 'reactors'
+
+  return (
+    <BottomSheet
+      open={open && (!isReactors || reaction !== undefined)}
+      onClose={onClose}
+      label={isReactors ? 'Кто поставил реакцию' : 'Действия с сообщением'}
+    >
+      {feedMessage && !isReactors && (
+        <ReactionPicker
+          variant="sheet"
+          selected={myReaction(feedMessage.reactions, meId)}
+          onPick={(emoji) => actions.onReact(feedMessage, emoji)}
+          onReply={() => actions.onReply(feedMessage)}
+          onCopy={() => {
+            onClose()
+            copyText(feedMessage.text)
+          }}
+        />
+      )}
+      {reaction && <ReactorsList reaction={reaction} meId={meId} />}
+    </BottomSheet>
   )
 }

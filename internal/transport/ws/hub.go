@@ -36,6 +36,10 @@ const (
 	DefaultWriteTimeout     = 10 * time.Second
 	DefaultCommandTimeout   = 5 * time.Second
 	DefaultCloseGrace       = 2 * time.Second
+
+	DefaultSessionCheckInterval = 5 * time.Minute
+	DefaultSessionCheckBatch    = 500
+	DefaultSessionCheckTimeout  = 10 * time.Second
 )
 
 // Причины закрытия (видны клиенту в кадре закрытия, техническое поле).
@@ -87,6 +91,12 @@ type HubConfig struct {
 	// CloseGrace — сколько ждать рукопожатия закрытия, прежде чем разорвать
 	// соединение принудительно.
 	CloseGrace time.Duration
+	// SessionCheckInterval — как часто сверять сессии живых соединений с
+	// хранилищем (RunSessionCheck); SessionCheckBatch — id сессий в одном
+	// запросе; SessionCheckTimeout — срок одного запроса.
+	SessionCheckInterval time.Duration
+	SessionCheckBatch    int
+	SessionCheckTimeout  time.Duration
 }
 
 func (c HubConfig) withDefaults() HubConfig {
@@ -106,6 +116,9 @@ func (c HubConfig) withDefaults() HubConfig {
 	setDefault(&c.WriteTimeout, DefaultWriteTimeout)
 	setDefault(&c.CommandTimeout, DefaultCommandTimeout)
 	setDefault(&c.CloseGrace, DefaultCloseGrace)
+	setDefault(&c.SessionCheckInterval, DefaultSessionCheckInterval)
+	setDefault(&c.SessionCheckBatch, DefaultSessionCheckBatch)
+	setDefault(&c.SessionCheckTimeout, DefaultSessionCheckTimeout)
 	return c
 }
 
@@ -116,12 +129,14 @@ func setDefault[T int | int64 | float64 | time.Duration](v *T, def T) {
 }
 
 // Deps — зависимости хаба. Auth и Members обязательны; Guests и Ready до
-// этапов звонков и гостей можно не задавать — работают заглушки.
+// этапов звонков и гостей можно не задавать — работают заглушки. Без Sessions
+// сессии живых соединений не перепроверяются (RunSessionCheck сразу выходит).
 type Deps struct {
-	Auth    Authenticator
-	Members MemberStore
-	Guests  GuestAuthenticator
-	Ready   ReadyProvider
+	Auth     Authenticator
+	Members  MemberStore
+	Guests   GuestAuthenticator
+	Ready    ReadyProvider
+	Sessions SessionChecker
 	// Cookies выставляет продлённую cookie сессии в ответе на апгрейд.
 	Cookies middleware.Cookies
 }
@@ -142,12 +157,13 @@ type handlerEntry struct {
 // Origin хаб не проверяет (проверка библиотеки выключена): маршруты /ws и
 // /ws/guest обёрнуты middleware.RequireOrigin, который отвечает 403 до апгрейда.
 type Hub struct {
-	cfg     HubConfig
-	auth    Authenticator
-	members MemberStore
-	guests  GuestAuthenticator
-	ready   ReadyProvider
-	cookies middleware.Cookies
+	cfg      HubConfig
+	auth     Authenticator
+	members  MemberStore
+	guests   GuestAuthenticator
+	ready    ReadyProvider
+	sessions SessionChecker
+	cookies  middleware.Cookies
 
 	// handlers и disconnect заполняются до первого подключения и дальше
 	// только читаются.
@@ -213,6 +229,7 @@ func NewHub(deps Deps, cfg HubConfig) (*Hub, error) {
 		members:  deps.Members,
 		guests:   deps.Guests,
 		ready:    deps.Ready,
+		sessions: deps.Sessions,
 		cookies:  deps.Cookies,
 		handlers: make(map[dto.Type]handlerEntry),
 		perUser:  make(map[int64]int),

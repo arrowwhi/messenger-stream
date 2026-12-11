@@ -176,3 +176,42 @@ func (mr *MockMemberStoreMockRecorder) IDs(ctx, chatID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "IDs", reflect.TypeOf((*MockMemberStore)(nil).IDs), ctx, chatID)
 }
+
+// MockSessionChecker is a mock of SessionChecker interface.
+type MockSessionChecker struct {
+	ctrl     *gomock.Controller
+	recorder *MockSessionCheckerMockRecorder
+	isgomock struct{}
+}
+
+// MockSessionCheckerMockRecorder is the mock recorder for MockSessionChecker.
+type MockSessionCheckerMockRecorder struct {
+	mock *MockSessionChecker
+}
+
+// NewMockSessionChecker creates a new mock instance.
+func NewMockSessionChecker(ctrl *gomock.Controller) *MockSessionChecker {
+	mock := &MockSessionChecker{ctrl: ctrl}
+	mock.recorder = &MockSessionCheckerMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockSessionChecker) EXPECT() *MockSessionCheckerMockRecorder {
+	return m.recorder
+}
+
+// ActiveSessions mocks base method.
+func (m *MockSessionChecker) ActiveSessions(ctx context.Context, ids []int64) ([]int64, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ActiveSessions", ctx, ids)
+	ret0, _ := ret[0].([]int64)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ActiveSessions indicates an expected call of ActiveSessions.
+func (mr *MockSessionCheckerMockRecorder) ActiveSessions(ctx, ids any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ActiveSessions", reflect.TypeOf((*MockSessionChecker)(nil).ActiveSessions), ctx, ids)
+}

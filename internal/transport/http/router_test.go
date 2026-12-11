@@ -34,7 +34,7 @@ func newTestHandler(t *testing.T, dbErr error) http.Handler {
 	checks := health.New()
 	checks.Register("postgres", func(context.Context) error { return dbErr })
 
-	srv, err := NewServer(config.HTTP{Host: "127.0.0.1", Port: "0"}, DefaultTimeouts(time.Second), checks)
+	srv, err := NewServer(config.HTTP{Host: "127.0.0.1", Port: "0"}, DefaultTimeouts(time.Second), 0, checks)
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}
