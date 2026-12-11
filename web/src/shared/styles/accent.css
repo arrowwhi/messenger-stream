@@ -1,0 +1,40 @@
+/*
+ * Акцентный цвет (сейчас индиго, DESIGN.md §1.1) и всё, что из него выведено,
+ * для обеих тем. Чтобы сменить акцент, достаточно поправить этот файл —
+ * компоненты берут цвета только из этих переменных.
+ *
+ * Меняя значения, проверьте контраст (DESIGN.md §1.1): text/on-accent на
+ * accent/solid ≥ 4,5:1, accent/text на bg/surface и bg/selected ≥ 4,5:1,
+ * bubble/own-meta и bubble/own-accent на bubble/own ≥ 4,5:1.
+ */
+
+:root,
+[data-theme='light'] {
+  --accent-solid: #4655d9;
+  --accent-solid-hover: #3b49c4;
+  --accent-text: #3f4dcc;
+
+  --bg-selected: #e6e9fb;
+  --border-focus: #4655d9;
+
+  --bubble-own: #dde2ff;
+  --bubble-own-meta: #5a6172;
+  --bubble-own-accent: #3f4dcc;
+
+  --avatar-6: #4655d9;
+}
+
+[data-theme='dark'] {
+  --accent-solid: #5563e8;
+  --accent-solid-hover: #4a58db;
+  --accent-text: #9aa4ff;
+
+  --bg-selected: #2a3050;
+  --border-focus: #9aa4ff;
+
+  --bubble-own: #323a75;
+  --bubble-own-meta: #c5cbe8;
+  --bubble-own-accent: #c3c9ff;
+
+  --avatar-6: #4655d9;
+}

@@ -1,6 +1,6 @@
 # Stream
 
-Закрытый мессенджер для друзей: личные и групповые чаты, голосовые звонки до 5 человек напрямую между браузерами и показ экрана. Один сервис на Go (REST, WebSocket, встроенный фронтенд на React), PostgreSQL, выкатка через Coolify.
+Закрытый мессенджер для друзей: личные и групповые чаты, голосовые звонки до 5 человек напрямую между браузерами и показ экрана. Один сервис на Go (REST, WebSocket, встроенный фронтенд на React), PostgreSQL, выкатка через Coolify готового образа из GHCR.
 
 - Что строим и этапы — [`PLAN.md`](PLAN.md)
 - Интерфейс и дизайн-система — [`DESIGN.md`](DESIGN.md)
@@ -59,6 +59,17 @@ Vite проксирует `/api`, `/ws`, `/healthz` и `/ready` на `:8080`, п
 Фронтенд (`cd web`): `npm run dev`, `npm run build`, `npm run lint`, `npm run typecheck`, `npm run format`, `npm run format:check`.
 
 Подкоманды бинарника: `app` или `app serve` — запустить сервис; `app healthcheck` — проверить `/healthz` запущенного сервиса (используется в `HEALTHCHECK` образа); `app version` — версия.
+
+## Выкатка
+
+Образ собирается в GitHub Actions, а не на сервере. При пуше в `main`, когда прошли все проверки, задание `publish` в [`ci.yml`](.github/workflows/ci.yml) публикует образ в GHCR с тегами `ghcr.io/arrowwhi/messenger-stream:latest` и `ghcr.io/arrowwhi/messenger-stream:<sha коммита>` и вызывает API Coolify. Coolify скачивает готовый образ `latest` и перезапускает контейнер.
+
+- Нужен секрет репозитория `COOLIFY_TOKEN` — токен API Coolify; без него задание `publish` падает.
+- Пакет `messenger-stream` в GHCR должен быть публичным: Coolify скачивает образ без учётных данных.
+- Здоровье проверяет встроенный в образ `HEALTHCHECK` (`/app healthcheck`). Проверка здоровья Coolify выключена: в distroless нет ни оболочки, ни curl.
+- Откат — сменить в настройках приложения Coolify тег образа с `latest` на sha предыдущего рабочего коммита и передеплоить. После устранения проблемы тег нужно вернуть на `latest`: иначе следующие пуши будут публиковать образ, задание `publish` будет зелёным, а прод останется на старом sha.
+
+Подробнее — в [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md#9-сборка-и-выкатка).
 
 ## Переменные окружения
 

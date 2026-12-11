@@ -1,0 +1,102 @@
+.viewport {
+  position: fixed;
+  inset: auto auto calc(var(--space-4) + env(safe-area-inset-bottom))
+    calc(var(--space-4) + env(safe-area-inset-left));
+  z-index: var(--z-toast);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  width: min(400px, calc(100vw - 32px));
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  overflow: visible;
+  pointer-events: none;
+}
+
+/* Без Popover API — обычный фиксированный слой; пустой не мешает кликам */
+.viewport[data-fallback] {
+  display: flex;
+}
+
+.region {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.region:empty {
+  display: none;
+}
+
+.toast {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--control-l);
+  padding: var(--space-1) var(--space-1) var(--space-1) var(--space-4);
+  border: 1px solid var(--border-raised);
+  border-radius: var(--radius-md);
+  background: var(--bg-raised);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-m);
+  pointer-events: auto;
+  animation: toast-in var(--duration-base) var(--easing-out);
+}
+
+.toast[data-tone='success'] {
+  border-color: transparent;
+  background: var(--success-bg);
+  color: var(--success-on-bg);
+}
+
+.toast[data-tone='error'] {
+  border-color: transparent;
+  background: var(--danger-bg);
+  color: var(--danger-on-bg);
+}
+
+.icon {
+  flex: none;
+}
+
+.text {
+  flex: 1;
+  min-width: 0;
+  padding: var(--space-2) 0;
+  font: var(--text-small-accent);
+  overflow-wrap: anywhere;
+}
+
+/* Кнопки внутри цветного тоста — цветом текста тоста */
+.toast[data-tone='success'] button,
+.toast[data-tone='error'] button {
+  color: inherit;
+}
+
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+/* Мобильный: сверху на всю ширину с полями */
+@media (max-width: 767px) {
+  .viewport {
+    inset: calc(var(--space-2) + env(safe-area-inset-top)) var(--layout-page-padding) auto;
+    width: auto;
+  }
+
+  .toast {
+    animation-name: toast-in-top;
+  }
+}
+
+@keyframes toast-in-top {
+  from {
+    opacity: 0;
+    transform: translateY(-8px);
+  }
+}

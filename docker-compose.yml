@@ -2,7 +2,7 @@
 #   make up              — всё целиком (http://localhost:8080)
 #   make compose-infra   — только postgres, приложение — через make run / make dev
 # Порты меняются переменными APP_PORT и POSTGRES_PORT (например, в .env).
-# В проде этот файл не используется: Coolify собирает deployments/docker/Dockerfile.
+# В проде этот файл не используется: образ собирает CI и публикует в GHCR, Coolify деплоит готовый образ.
 name: messenger-stream
 
 services:

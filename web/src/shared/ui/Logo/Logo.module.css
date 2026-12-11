@@ -1,0 +1,37 @@
+.root {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--text-primary);
+}
+
+.mark {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: var(--control-s);
+  height: var(--control-s);
+  border-radius: var(--radius-md);
+  background: var(--accent-solid);
+  color: var(--text-on-accent);
+  font: var(--text-title-s);
+}
+
+.name {
+  font: var(--text-title-s);
+}
+
+.root[data-size='l'] {
+  gap: var(--space-3);
+}
+
+.root[data-size='l'] .mark {
+  width: var(--control-l);
+  height: var(--control-l);
+  border-radius: var(--radius-lg);
+  font: var(--text-title-l);
+}
+
+.root[data-size='l'] .name {
+  font: var(--text-title-l);
+}
