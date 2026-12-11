@@ -430,7 +430,10 @@ export const handlers: { [K in Op]: Handler<K> } = {
     const target = req.path.user_id
     requireGroup(chat)
     if (target === userId) {
-      if (chat.owner_id === userId) throw httpError('owner_must_transfer')
+      // Владелец выходит, только если остался один, — тогда группа удаляется целиком
+      if (chat.owner_id === userId && db.memberIds(chat.id).length > 1) {
+        throw httpError('owner_must_transfer')
+      }
     } else {
       requireOwner(chat, userId)
       if (!db.memberIds(chat.id).includes(target)) throw httpError('not_found')

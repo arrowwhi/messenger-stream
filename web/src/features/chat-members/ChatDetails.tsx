@@ -41,7 +41,11 @@ type Chat = S['Chat']
 type Member = S['Member']
 
 type Confirm =
-  { kind: 'remove'; user: S['User'] } | { kind: 'transfer'; user: S['User'] } | { kind: 'leave' }
+  | { kind: 'remove'; user: S['User'] }
+  | { kind: 'transfer'; user: S['User'] }
+  | { kind: 'leave' }
+  // Владелец — единственный участник: выход удаляет группу вместе с перепиской
+  | { kind: 'delete' }
 
 function isUnavailable(e: unknown): boolean {
   return isApiError(e, 'not_found') || isApiError(e, 'forbidden')
@@ -216,6 +220,7 @@ function GroupDetails({ chat, me, onLocal, onServer, onLeaving, onLeft }: GroupD
 
   const memberIds = new Set((members ?? []).map((m) => m.user.id))
   const count = members?.length ?? chat.member_count
+  const soleOwner = isOwner && count === 1
 
   const removeMember = async (user: S['User']) => {
     setConfirm(null)
@@ -371,7 +376,16 @@ function GroupDetails({ chat, me, onLocal, onServer, onLeaving, onLeft }: GroupD
         )}
       </section>
 
-      {isOwner ? (
+      {soleOwner ? (
+        <Button
+          variant="dangerText"
+          iconLeft="logOut"
+          className={styles.leave}
+          onClick={() => setConfirm({ kind: 'delete' })}
+        >
+          Выйти и удалить группу
+        </Button>
+      ) : isOwner ? (
         <p className={styles.hint}>Чтобы покинуть группу, сначала передайте её другому участнику</p>
       ) : (
         <Button
@@ -432,6 +446,13 @@ function confirmTexts(confirm: Confirm | null): {
       title: 'Передать группу?',
       text: `Создателем станет ${confirm.user.name}. Вы останетесь участником`,
       confirmLabel: 'Передать',
+    }
+  }
+  if (confirm?.kind === 'delete') {
+    return {
+      title: 'Удалить группу?',
+      text: 'Вы единственный участник. Группа и вся переписка будут удалены без возможности восстановления',
+      confirmLabel: 'Выйти и удалить',
     }
   }
   return {
