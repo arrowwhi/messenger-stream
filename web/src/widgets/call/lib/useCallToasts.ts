@@ -11,11 +11,12 @@ import { endText } from '../CallEnded'
 
 /**
  * Тосты звонка: разовые события (E3, E9, F1) и итог (E10 «Вы вышли из звонка»,
- * «Звонок завершён», «Звонок продолжается на другом устройстве»). Ставится один раз
- * на страницу звонка.
+ * «Звонок завершён», «Звонок продолжается на другом устройстве»). Ставится через
+ * CallHost — один раз на всё время звонка, а не на страницу, которая перемонтируется.
  */
 export function useCallToasts(): void {
   const setDeviceMenuOpen = useCallUi((s) => s.setDeviceMenuOpen)
+  const setCollapsed = useCallUi((s) => s.setCollapsed)
 
   useCallEvents((event: CallEvent) => {
     const name = event.peerName ? firstName(event.peerName) : null
@@ -30,7 +31,14 @@ export function useCallToasts(): void {
         toast.show({
           tone: 'error',
           text: 'Микрофон отключён. Выберите другое устройство',
-          action: { label: 'Выбрать', onClick: () => setDeviceMenuOpen(true) },
+          action: {
+            label: 'Выбрать',
+            // Меню устройств — в панели управления развёрнутого звонка
+            onClick: () => {
+              setCollapsed(false)
+              setDeviceMenuOpen(true)
+            },
+          },
         })
         break
       case 'screen_busy':

@@ -1,4 +1,3 @@
-import { useState } from 'react'
 import {
   isStagePhase,
   useCallSnapshot,
@@ -6,9 +5,8 @@ import {
   type CallJoinTarget,
 } from '@/features/call/model'
 import { Button } from '@/shared/ui'
-import { CallEnded, CallStage, MicGate, RoomFullDialog, useCallToasts } from '@/widgets/call'
+import { CallEnded, CallStage, MicGate, RoomFullDialog } from '@/widgets/call'
 import styles from './CallPage.module.css'
-import { useResetUiOnNewCall } from './useResetUiOnNewCall'
 
 export interface CallPageProps {
   /** Куда входим: чат группы или личного звонка. */
@@ -21,30 +19,26 @@ export interface CallPageProps {
  * Звонок участника в области переписки (слот callStage каркаса). Свёрнутый звонок
  * (CollapsedCallBar) и входящий вызов (IncomingCallCard) ставит каркас — они видны на
  * любом экране. Пока звонок свёрнут или ещё не начат, страница рисует только окна
- * входа (E8) и «Комната заполнена» (E7).
+ * входа (E8) и «Комната заполнена» (E7). Тосты и сброс состояния — в CallHost, который
+ * каркас ставит один раз на всё время звонка (страница при сворачивании перемонтируется).
  */
 export function CallPage({ target, onClose }: CallPageProps) {
-  useCallToasts()
-  useResetUiOnNewCall()
   const phase = useCallSnapshot((s) => s.phase)
   const endReason = useCallSnapshot((s) => s.endReason)
-  const callId = useCallSnapshot((s) => s.callId)
   const collapsed = useCallUi((s) => s.collapsed)
-  const [dismissedRoomFull, setDismissedRoomFull] = useState<string | null>(null)
+  const roomFullDismissed = useCallUi((s) => s.roomFullDismissed)
+  const dismissRoomFull = useCallUi((s) => s.dismissRoomFull)
 
   const roomFull = phase === 'ended' && endReason === 'room_full'
   const closeRoomFull = () => {
-    setDismissedRoomFull(callId ?? '')
+    dismissRoomFull()
     onClose?.()
   }
 
   return (
     <>
       <MicGate target={target} />
-      <RoomFullDialog
-        open={roomFull && dismissedRoomFull !== (callId ?? '')}
-        onClose={closeRoomFull}
-      />
+      <RoomFullDialog open={roomFull && !roomFullDismissed} onClose={closeRoomFull} />
       {isStagePhase(phase) && !collapsed && <CallStage />}
       {phase === 'ended' && !roomFull && (
         <div className={styles.ended}>

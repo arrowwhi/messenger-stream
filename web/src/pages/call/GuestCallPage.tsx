@@ -1,7 +1,6 @@
 import { isStagePhase, useCallSnapshot } from '@/features/call/model'
-import { CallEnded, CallStage, MicGate, useCallToasts } from '@/widgets/call'
+import { CallEnded, CallHost, CallStage, MicGate } from '@/widgets/call'
 import styles from './CallPage.module.css'
-import { useResetUiOnNewCall } from './useResetUiOnNewCall'
 
 const GUEST_TARGET = { guest: true } as const
 
@@ -11,13 +10,13 @@ const GUEST_TARGET = { guest: true } as const
  * Вход гостя (F2–F3) — вне этой страницы.
  */
 export function GuestCallPage() {
-  useCallToasts()
-  useResetUiOnNewCall()
   const phase = useCallSnapshot((s) => s.phase)
   const endReason = useCallSnapshot((s) => s.endReason)
 
   return (
     <div className={styles.guest}>
+      {/* У гостя нет каркаса: страница и есть всё время звонка */}
+      <CallHost />
       <MicGate target={GUEST_TARGET} />
       {isStagePhase(phase) && <CallStage />}
       {phase === 'ended' && <CallEnded reason={endReason} guest />}

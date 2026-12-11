@@ -19,6 +19,8 @@ export interface CallUiState {
   fullscreen: boolean
   /** Id последнего прочитанного сообщения чата звонка; null — ничего не прочитано. */
   chatSeenId: string | null
+  /** Окно «Комната заполнена» (E7) закрыто — до следующего входа не показывать. */
+  roomFullDismissed: boolean
 
   setCollapsed: (collapsed: boolean) => void
   openPanel: (tab: CallPanelTab) => void
@@ -27,6 +29,7 @@ export interface CallUiState {
   setGuestLinkOpen: (open: boolean) => void
   setFullscreen: (fullscreen: boolean) => void
   markChatSeen: (messageId: string | null) => void
+  dismissRoomFull: () => void
   reset: () => void
 }
 
@@ -37,6 +40,7 @@ const initial = {
   guestLinkOpen: false,
   fullscreen: false,
   chatSeenId: null,
+  roomFullDismissed: false,
 } satisfies Partial<CallUiState>
 
 export const useCallUi = create<CallUiState>()((set) => ({
@@ -48,5 +52,6 @@ export const useCallUi = create<CallUiState>()((set) => ({
   setGuestLinkOpen: (guestLinkOpen) => set({ guestLinkOpen }),
   setFullscreen: (fullscreen) => set({ fullscreen }),
   markChatSeen: (chatSeenId) => set({ chatSeenId }),
+  dismissRoomFull: () => set({ roomFullDismissed: true }),
   reset: () => set(initial),
 }))
