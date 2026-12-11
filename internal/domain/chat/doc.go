@@ -8,6 +8,8 @@
 // прочитано, когда его прочёл хотя бы один участник. Контракт API —
 // api/openapi.yaml, схема хранения — migrations/00002_schema.sql.
 //
-// Порты хранилищ появятся вместе с usecase chat на этапе 2 PLAN.md.
-// Только стандартная библиотека.
+// Порты хранилищ (ports.go: Transactor, ChatStore, MemberStore, MessageStore,
+// ReactionStore) и ошибки хранилища (errors.go) объявлены здесь, у
+// потребителя; реализует их repository/postgres, использует usecase chat
+// (этап 2 PLAN.md). Только стандартная библиотека.
 package chat
