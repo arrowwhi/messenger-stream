@@ -12,6 +12,8 @@ import (
 type RouterDeps struct {
 	// SPA отдаёт встроенный фронтенд на всех путях, не занятых API.
 	SPA http.Handler
+	// API — зависимости REST API; nil — только /api/* → 404 (тесты без базы).
+	API *APIDeps
 }
 
 // RegisterRoutes регистрирует маршруты сервиса на роутере сервера.
@@ -21,11 +23,12 @@ type RouterDeps struct {
 // попадают в SPA.
 func RegisterRoutes(r chi.Router, d RouterDeps) {
 	r.Route("/api", func(api chi.Router) {
-		// Этап 1: /api/auth/*, /api/invites, /api/me; этап 2: /api/chats/* …
-		// Middleware сессии и проверки Origin подключаются здесь же (пакет middleware).
+		// Здесь — только то, что не нашёл роутер контракта (registerAPI ниже):
+		// неизвестный адрес или метод под /api.
 		api.NotFound(handler.APINotFound)
 		api.MethodNotAllowed(handler.APINotFound)
 	})
+	registerAPI(r, d.API) // операции контракта: api_routes.go
 
 	// /ws появится на этапе 2 (пакет transport/ws).
 

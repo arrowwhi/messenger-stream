@@ -8,23 +8,18 @@ import (
 	"net/http"
 
 	"github.com/arrowwhi/messenger-stream/internal/pkg/logger"
+	"github.com/arrowwhi/messenger-stream/internal/transport/http/converter"
+	"github.com/arrowwhi/messenger-stream/internal/transport/http/dto"
 )
 
-// Коды ошибок API — стабильные строки, на которые опирается фронтенд.
-// Список пополняется вместе с API (этап 1 и дальше).
-const (
-	CodeNotFound = "not_found"
-)
+// CodeNotFound — код ошибки «нет такого адреса API» (dto.ErrorCodeNotFound).
+// Нетипизированная константа: её сравнивают и с dto.ErrorCode, и со строкой
+// из разобранного JSON.
+const CodeNotFound = "not_found"
 
-// errorResponse — единый формат ошибки API: {"error": {"code": "...", "message": "..."}}.
-type errorResponse struct {
-	Error errorBody `json:"error"`
-}
-
-type errorBody struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
-}
+// errorResponse — единый формат ошибки API (схема Error контракта):
+// {"error": {"code": "...", "message": "...", "fields"?: {...}}}.
+type errorResponse = dto.Error
 
 // WriteJSON пишет тело как JSON с указанным статусом. body == nil — пустое тело.
 func WriteJSON(w http.ResponseWriter, r *http.Request, status int, body any) {
@@ -43,8 +38,13 @@ func WriteJSON(w http.ResponseWriter, r *http.Request, status int, body any) {
 
 // WriteError пишет ошибку API. message показывается пользователю, поэтому
 // в нём не должно быть внутренних подробностей — они остаются в логе.
-func WriteError(w http.ResponseWriter, r *http.Request, status int, code, message string) {
-	WriteJSON(w, r, status, errorResponse{Error: errorBody{Code: code, Message: message}})
+func WriteError(w http.ResponseWriter, r *http.Request, status int, code dto.ErrorCode, message string) {
+	writeErrorBody(w, r, status, converter.Error(code, message, nil))
+}
+
+// writeErrorBody пишет готовый конверт ошибки.
+func writeErrorBody(w http.ResponseWriter, r *http.Request, status int, body errorResponse) {
+	WriteJSON(w, r, status, body)
 }
 
 // APINotFound отвечает на неизвестные адреса под /api: JSON, а не страница

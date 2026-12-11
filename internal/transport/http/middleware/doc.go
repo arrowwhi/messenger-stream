@@ -1,8 +1,12 @@
 // Package middleware — middleware сервиса поверх штатных из инфраструктуры
 // (Recoverer, RequestID, RealIP, access-лог):
-//   - сессия: токен из cookie → пользователь в контексте запроса, иначе 401;
-//   - проверка Origin на изменяющих запросах и при открытии WebSocket (защита от CSRF
-//     вместе с SameSite=Lax), эталон — PUBLIC_URL.
+//   - Session / RequireSession: токен из cookie stream_session → пользователь и
+//     сессия в контексте запроса (UserFrom, SessionFrom), иначе 401; продлённая
+//     сессия перевыставляет cookie. Публичные операции (security: [] в
+//     api/openapi.yaml) перечислены в PublicOperations;
+//   - Origin: проверка заголовка Origin на изменяющих запросах (защита от CSRF
+//     вместе с SameSite=Lax), эталон — origin PUBLIC_URL, в dev без него — Host;
+//   - Cookies: сборка Set-Cookie сессии (HttpOnly, SameSite=Lax, Secure при https).
 //
-// Заглушка: пакет наполняется на этапе 1 PLAN.md.
+// Ошибки отдаются в едином формате контракта {"error": {"code", "message"}}.
 package middleware
