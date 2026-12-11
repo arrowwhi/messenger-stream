@@ -26,6 +26,7 @@ import (
 	"github.com/arrowwhi/messenger-stream/internal/transport/http/handler"
 	"github.com/arrowwhi/messenger-stream/internal/transport/ws"
 	"github.com/arrowwhi/messenger-stream/internal/usecase/auth"
+	"github.com/arrowwhi/messenger-stream/internal/usecase/ice"
 	"github.com/arrowwhi/messenger-stream/web"
 )
 
@@ -115,11 +116,17 @@ func Run(ctx context.Context, envFile string) error {
 		logger.Warn(ctx).Msg("frontend is not embedded (web/dist is empty): serving a stub page")
 	}
 
+	iceSvc, err := newICEService(ctx, cfg.ICE)
+	if err != nil {
+		return err
+	}
+
 	transporthttp.RegisterRoutes(srv.Router(), transporthttp.RouterDeps{
 		SPA: spa,
 		WS:  wsEcho,
 		API: &transporthttp.APIDeps{
 			Auth:          authSvc,
+			ICE:           iceSvc,
 			PublicOrigin:  cfg.HTTP.PublicOrigin,
 			SecureCookies: cfg.HTTP.SecureCookies(),
 		},
@@ -174,6 +181,25 @@ func newAuthService(pool *postgres.Pool, bcryptCost int) (*auth.Service, error) 
 	})
 	if err != nil {
 		return nil, fmt.Errorf("build auth service: %w", err)
+	}
+	return svc, nil
+}
+
+// newICEService собирает выдачу конфигурации ICE. Без TURN предупреждает в
+// логе: звонки тогда проходят только при прямой связности. Секрет в лог не
+// пишется.
+func newICEService(ctx context.Context, c config.ICE) (*ice.Service, error) {
+	svc, err := ice.NewService(ice.Config{
+		STUNURLs: c.STUNURLs,
+		TURNURLs: c.TURNURLs,
+		Secret:   c.TURNSecret,
+		TTL:      c.TURNTTL,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("build ice service: %w", err)
+	}
+	if !svc.TURNEnabled() {
+		logger.Warn(ctx).Msg("turn is not configured: calls work only with direct connectivity")
 	}
 	return svc, nil
 }

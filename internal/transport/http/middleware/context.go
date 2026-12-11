@@ -32,3 +32,25 @@ func SessionFrom(ctx context.Context) (user.Session, bool) {
 	p, ok := ctx.Value(principalKey{}).(principal)
 	return p.session, ok
 }
+
+// Guest — гость звонка, вошедший по токену guestBearer.
+type Guest struct {
+	// ID — стабильный идентификатор гостя на время звонка, без двоеточия
+	// (он попадает в имя TURN «<срок>:g-<ID>»).
+	ID string
+}
+
+// guestKey — ключ контекста для гостя.
+type guestKey struct{}
+
+// WithGuest кладёт гостя в контекст запроса. Нужен middleware сессии и
+// тестам обработчиков.
+func WithGuest(ctx context.Context, g Guest) context.Context {
+	return context.WithValue(ctx, guestKey{}, g)
+}
+
+// GuestFrom возвращает гостя; ok — false, если запрос пришёл не от гостя.
+func GuestFrom(ctx context.Context) (Guest, bool) {
+	g, ok := ctx.Value(guestKey{}).(Guest)
+	return g, ok
+}
