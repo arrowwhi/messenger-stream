@@ -28,11 +28,15 @@ export default defineConfig(({ mode }) => {
       // Фронтенд ходит в API по относительным адресам — и в разработке, и в проде,
       // поэтому CORS не нужен: в разработке запросы проксирует Vite, в проде
       // фронтенд отдаёт сам Go-сервис.
+      //
+      // Только объектная форма: короткая запись `'/api': backend` включает в Vite
+      // changeOrigin и подменяет Host на адрес бэкенда. Без PUBLIC_URL бэкенд сверяет
+      // Origin (http://localhost:5173) с Host, и вход падал бы с 403 origin_invalid.
       proxy: {
-        '/api': backend,
+        '/api': { target: backend },
         '/ws': { target: backend, ws: true },
-        '/healthz': backend,
-        '/ready': backend,
+        '/healthz': { target: backend },
+        '/ready': { target: backend },
       },
     },
   }
