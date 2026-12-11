@@ -1,10 +1,12 @@
 // Сессия: кто я и действия входа/выхода. Только данные и действия — без роутера и
 // WebSocket: на экран входа переводит страж маршрутов, глядя на `status`.
 //
-// Любой ответ 401 `unauthorized` (кроме запросов гостя) сбрасывает сессию в `anonymous`.
+// Ответ 401 `unauthorized` (кроме запросов гостя) сбрасывает сессию в `anonymous`, если
+// запрос начат после последнего успешного входа или регистрации: запоздавший 401 на
+// запрос, ушедший ещё без cookie, только что открытую сессию не трогает.
 
 import { create } from 'zustand'
-import { api, isApiError, onUnauthorized } from '../../api'
+import { api, isApiError, lastRequestSeq, onUnauthorized } from '../../api'
 import type { Body, S } from '../../api'
 
 /** `unknown` — ещё не проверяли (до bootstrap) или проверка не удалась не из-за сессии. */
@@ -35,10 +37,14 @@ export interface SessionState {
 let epoch = 0
 // Из нескольких одновременных bootstrap применяется только последний.
 let bootstrapSeq = 0
+// Номер последнего запроса, начатого до последнего успешного входа или регистрации:
+// 401 на такие запросы (ушли ещё без cookie) сессию не сбрасывает.
+let authenticatedAfterSeq = 0
 
 export const useSessionStore = create<SessionState>()((set) => {
   const authenticate = (user: S['Me']) => {
     epoch++
+    authenticatedAfterSeq = lastRequestSeq()
     set({ status: 'authenticated', user })
   }
   const reset = () => {
@@ -93,5 +99,9 @@ export const useSessionStore = create<SessionState>()((set) => {
   }
 })
 
-// Потеря сессии на любом запросе — сброс. Подписка одна на модуль.
-onUnauthorized(() => useSessionStore.getState().reset())
+// Потеря сессии — сброс. Подписка одна на модуль. Запоздавший 401 на запрос, начатый до
+// последнего входа, не сбрасывает только что открытую сессию.
+onUnauthorized(({ requestSeq }) => {
+  if (requestSeq <= authenticatedAfterSeq) return
+  useSessionStore.getState().reset()
+})

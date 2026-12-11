@@ -114,9 +114,12 @@ await useSessionStore.getState().login({ login, password })
 ```
 
 Действия: `bootstrap(signal?)` (GET /api/me при старте: 401 → `anonymous`), `login`,
-`register`, `logout`, `updateProfile`, `reset`. Любой ответ 401 `unauthorized` (кроме
+`register`, `logout`, `updateProfile`, `reset`. Ответ 401 `unauthorized` (кроме
 запросов гостя с `guestToken`) сбрасывает хранилище в `anonymous`; на экран входа
-переводит страж маршрутов по `status`. `invalid_credentials` при входе сессию не трогает.
+переводит страж маршрутов по `status`. Исключение — запоздавший 401 на запрос, начатый до
+последнего успешного входа или регистрации (ушёл ещё без cookie): он сессию не трогает.
+Своим подписчикам `onUnauthorized((info) => …)` передаёт `info.requestSeq`, сравнить его
+можно с `lastRequestSeq()`, запомненным в нужный момент. `invalid_credentials` при входе сессию не трогает.
 
 ## Подставной сервер
 

@@ -29,23 +29,44 @@ function send(input: string, init: RequestInit): Promise<Response> {
   return transport ? transport(input, init) : fetch(input, init)
 }
 
-const unauthorizedListeners = new Set<() => void>()
+/** Сведения о запросе, получившем 401. */
+export interface UnauthorizedInfo {
+  /** Номер запроса: монотонный счётчик, назначается при старте `call` (см. lastRequestSeq). */
+  requestSeq: number
+}
+
+type UnauthorizedListener = (info: UnauthorizedInfo) => void
+
+const unauthorizedListeners = new Set<UnauthorizedListener>()
+
+// Номер последнего начатого запроса `call`.
+let requestSeq = 0
+
+/**
+ * Номер последнего начатого запроса. Запомнив его в момент входа, можно отличить 401 от
+ * запроса, стартовавшего ещё без сессии (`info.requestSeq <= отметка`), от настоящей
+ * потери сессии.
+ */
+export function lastRequestSeq(): number {
+  return requestSeq
+}
 
 /**
  * Подписка на потерю сессии: любой ответ 401 `unauthorized` (кроме запросов гостя).
- * `invalid_credentials` при входе подписчиков не вызывает. Возвращает отписку.
+ * `invalid_credentials` при входе подписчиков не вызывает. Слушатель получает номер
+ * запроса (аргумент можно не принимать). Возвращает отписку.
  */
-export function onUnauthorized(fn: () => void): () => void {
+export function onUnauthorized(fn: UnauthorizedListener): () => void {
   unauthorizedListeners.add(fn)
   return () => {
     unauthorizedListeners.delete(fn)
   }
 }
 
-function notifyUnauthorized(): void {
+function notifyUnauthorized(info: UnauthorizedInfo): void {
   for (const fn of [...unauthorizedListeners]) {
     try {
-      fn()
+      fn(info)
     } catch (err) {
       console.error('onUnauthorized listener failed', err)
     }
@@ -93,6 +114,7 @@ export async function call<K extends Op>(
   args: CallArgs<K>,
   opts: RequestOptions = {},
 ): Promise<Result<K>> {
+  const seq = ++requestSeq
   const route: { method: string; path: string } = ROUTES[op]
   const { path, query, body } = args as {
     path?: Record<string, unknown>
@@ -134,7 +156,7 @@ export async function call<K extends Op>(
 
   if (!response.ok) {
     const error = errorFromResponse(response.status, parsed, response.headers)
-    if (error.code === 'unauthorized' && !opts.guestToken) notifyUnauthorized()
+    if (error.code === 'unauthorized' && !opts.guestToken) notifyUnauthorized({ requestSeq: seq })
     throw error
   }
 
