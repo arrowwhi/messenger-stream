@@ -153,6 +153,15 @@ __stream.mock.set({ fail: [{ op: '*', code: 'unauthorized' }] }) // до mock.re
 __stream.mock.reset() // переключатели по умолчанию
 ```
 
+Живые события (`shared/realtime`) в подставном режиме даёт `src/mocks/live`: изменения
+`db` приходят кадрами `message.new`, `chat.read`, `chat.created|updated|removed`,
+`message.reaction`. Остальное — вручную:
+
+```js
+__stream.live.emit({ type: 'chat.typing', payload: { chat_id: 10, user_id: 2 } }) // «печатает…»
+__stream.live.setStatus('reconnecting') // баннер «Нет соединения»; 'online' — связь вернулась
+```
+
 Переключатели хранятся в `localStorage` (`stream.mock.controls`), вход — в
 `sessionStorage` (так имитируется cookie). Статус принудительной ошибки выводится из
 кода (`rate_limited` → 429 с `retry_after`).

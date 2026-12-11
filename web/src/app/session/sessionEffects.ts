@@ -9,17 +9,23 @@
 // лишних подписок и соединений.
 
 import type { S } from '@/api'
+import { resetChats, startChatsSync } from '@/entities/chat'
 import { useSessionStore, type SessionStatus } from '@/entities/session'
+import { putUsers, resetUsers } from '@/entities/user'
 import { AUTH_TEXT, isLogoutInProgress } from '@/features/auth'
 import { toast } from '@/shared/ui'
+
+let stopChatsSync: (() => void) | null = null
 
 /**
  * Сессия открыта (вход, регистрация или удачная проверка при старте).
  *
- * Точка подключения WebSocket (Ф2): здесь клиент впишет `ws.connectUser()`.
+ * Точка подключения WebSocket (Ф2): здесь клиент впишет `ws.connectUser()` и
+ * `connectRealtimeSource(wsRealtimeSource)` (shared/realtime — единственный фасад событий).
  */
 function onSessionOpened(user: S['Me']): void {
-  void user
+  putUsers([user])
+  stopChatsSync = startChatsSync()
 }
 
 /**
@@ -29,7 +35,12 @@ function onSessionOpened(user: S['Me']): void {
  * авторизации на стороне WebSocket клиент сообщит подпиской в startSessionEffects:
  * `ws.onAuthLost(() => useSessionStore.getState().reset())` (с отпиской в cleanup).
  */
-function onSessionClosed(): void {}
+function onSessionClosed(): void {
+  stopChatsSync?.()
+  stopChatsSync = null
+  resetChats()
+  resetUsers()
+}
 
 /** Почему сессия закончилась в последний раз; null — не заканчивалась после входа. */
 export type SessionEndReason = 'logout' | 'expired'
@@ -68,6 +79,8 @@ export function startSessionEffects(): () => void {
     const prev = status
     status = state.status
     transition(prev, status)
+    // Смена имени в профиле сразу видна в кэше имён (превью «Вы», шапка списка).
+    if (state.status === 'authenticated' && state.user) putUsers([state.user])
   })
   return () => {
     unsubscribe()
