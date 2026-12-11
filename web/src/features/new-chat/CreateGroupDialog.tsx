@@ -1,8 +1,14 @@
-import { useState, type FormEvent } from 'react'
+import { useId, useRef, useState, type FormEvent } from 'react'
 import { useNavigate } from 'react-router'
 import { api, fieldErrors, isApiError, type S } from '@/api'
 import { upsertChat } from '@/features/chat-members/chatSync'
-import { SEARCH_MAX, UserSearchResults, UserSelectRow, useUserSearch } from '@/features/user-picker'
+import {
+  SEARCH_MAX,
+  UserSearchResults,
+  UserSelectRow,
+  useFocusOnOpen,
+  useUserSearch,
+} from '@/features/user-picker'
 import { useIsMobile } from '@/shared/hooks/useBreakpoint'
 import { Button, EmptyState, Icon, Modal, TextField, toast } from '@/shared/ui'
 import {
@@ -26,12 +32,6 @@ export interface CreateGroupDialogProps {
  * Десктоп — окно 480, мобильный — страница с «Создать» в шапке.
  */
 export function CreateGroupDialog({ open, onClose, onCreated }: CreateGroupDialogProps) {
-  return open ? <CreateGroupForm onClose={onClose} onCreated={onCreated} /> : null
-}
-
-const FORM_ID = 'create-group-form'
-
-function CreateGroupForm({ onClose, onCreated }: Omit<CreateGroupDialogProps, 'open'>) {
   const navigate = useNavigate()
   const isMobile = useIsMobile()
   const [title, setTitle] = useState('')
@@ -40,7 +40,24 @@ function CreateGroupForm({ onClose, onCreated }: Omit<CreateGroupDialogProps, 'o
   const [query, setQuery] = useState('')
   const [selected, setSelected] = useState<S['User'][]>([])
   const [submitting, setSubmitting] = useState(false)
-  const search = useUserSearch(query, true)
+  // Окно всегда смонтировано; при каждом открытии — с чистого листа
+  const [wasOpen, setWasOpen] = useState(open)
+  if (open !== wasOpen) {
+    setWasOpen(open)
+    if (open) {
+      setTitle('')
+      setTitleError(undefined)
+      setMembersError(undefined)
+      setQuery('')
+      setSelected([])
+      setSubmitting(false)
+    }
+  }
+  const search = useUserSearch(query, open)
+  const titleRef = useRef<HTMLInputElement>(null)
+  // На десктопе сразу печатаем; на телефоне клавиатура не выскакивает сама
+  useFocusOnOpen(titleRef, open && !isMobile)
+  const formId = `create-group-${useId().replace(/:/g, '')}`
 
   const selectedIds = new Set(selected.map((u) => u.id))
   const canSubmit = normalizeGroupTitle(title) !== ''
@@ -87,7 +104,7 @@ function CreateGroupForm({ onClose, onCreated }: Omit<CreateGroupDialogProps, 'o
   const createButton = (
     <Button
       type="submit"
-      form={FORM_ID}
+      form={formId}
       size={isMobile ? 's' : 'm'}
       variant={isMobile ? 'text' : 'primary'}
       disabled={!canSubmit}
@@ -99,7 +116,7 @@ function CreateGroupForm({ onClose, onCreated }: Omit<CreateGroupDialogProps, 'o
 
   return (
     <Modal
-      open
+      open={open}
       onClose={onClose}
       title="Создание группы"
       width={480}
@@ -116,9 +133,10 @@ function CreateGroupForm({ onClose, onCreated }: Omit<CreateGroupDialogProps, 'o
         )
       }
     >
-      <form id={FORM_ID} className={styles.form} onSubmit={(e) => void submit(e)} noValidate>
+      <form id={formId} className={styles.form} onSubmit={(e) => void submit(e)} noValidate>
         <TextField
           label="Название группы"
+          ref={titleRef}
           size={isMobile ? 'l' : 'm'}
           value={title}
           error={titleError}

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { api, type S } from '@/api'
 import { upsertChat } from '@/features/chat-members/chatSync'
@@ -8,6 +8,7 @@ import {
   SEARCH_MAX,
   UserNavigateRow,
   UserSearchResults,
+  useFocusOnOpen,
   useUserSearch,
 } from '@/features/user-picker'
 import { useIsMobile } from '@/shared/hooks/useBreakpoint'
@@ -27,16 +28,26 @@ export interface NewChatDialogProps {
  * Десктоп — окно 480, мобильный — страница с «Назад».
  */
 export function NewChatDialog({ open, onClose }: NewChatDialogProps) {
-  return open ? <NewChat onClose={onClose} /> : null
-}
-
-function NewChat({ onClose }: { onClose: () => void }) {
   const navigate = useNavigate()
   const isMobile = useIsMobile()
   const [query, setQuery] = useState('')
   const [openingId, setOpeningId] = useState<number | null>(null)
   const [groupOpen, setGroupOpen] = useState(false)
-  const search = useUserSearch(query, true)
+  // Окно всегда смонтировано (так Modal корректно открывается и закрывается); при
+  // каждом открытии — с чистого листа
+  const [wasOpen, setWasOpen] = useState(open)
+  if (open !== wasOpen) {
+    setWasOpen(open)
+    if (open) {
+      setQuery('')
+      setOpeningId(null)
+      setGroupOpen(false)
+    }
+  }
+  const search = useUserSearch(query, open)
+  const searchRef = useRef<HTMLInputElement>(null)
+  // На десктопе сразу печатаем; на телефоне клавиатура не выскакивает сама
+  useFocusOnOpen(searchRef, open && !isMobile)
   const invite = useCreateInvite()
 
   const openDirect = async (user: S['User']) => {
@@ -56,10 +67,11 @@ function NewChat({ onClose }: { onClose: () => void }) {
 
   return (
     <>
-      <Modal open onClose={onClose} title="Новый чат" width={480} mobile="page">
+      <Modal open={open} onClose={onClose} title="Новый чат" width={480} mobile="page">
         <div className={styles.form}>
           <TextField
             aria-label="Поиск по имени или логину"
+            ref={searchRef}
             placeholder="Поиск"
             iconLeft="search"
             clearable

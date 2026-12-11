@@ -412,13 +412,18 @@ function confirmTexts(confirm: Confirm | null): {
   text?: string
   confirmLabel: string
 } {
+  // Имена не склоняем, поэтому имя — в тексте, где падеж не нужен
   if (confirm?.kind === 'remove') {
-    return { title: `Удалить ${confirm.user.name} из группы?`, confirmLabel: 'Удалить' }
+    return {
+      title: 'Удалить из группы?',
+      text: `${confirm.user.name} больше не увидит эту группу`,
+      confirmLabel: 'Удалить',
+    }
   }
   if (confirm?.kind === 'transfer') {
     return {
-      title: `Передать группу ${confirm.user.name}?`,
-      text: 'Вы останетесь участником',
+      title: 'Передать группу?',
+      text: `Создателем станет ${confirm.user.name}. Вы останетесь участником`,
       confirmLabel: 'Передать',
     }
   }
