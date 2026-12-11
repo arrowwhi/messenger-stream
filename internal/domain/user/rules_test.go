@@ -66,6 +66,13 @@ func TestValidatePassword(t *testing.T) {
 		// 36 двухбайтовых символов = 72 байта — ещё можно; 37 — уже нет.
 		{strings.Repeat("ж", 36), nil},
 		{strings.Repeat("ж", 37), field.ErrTooLong},
+		// Минимум — в символах: 4 двухбайтовых символа = 8 байт, но коротко.
+		{"абвг", field.ErrTooShort},
+		{"абвгдеё", field.ErrTooShort},
+		{"абвгдеёж", nil},
+		// 18 четырёхбайтовых символов = 72 байта — можно; 19 = 76 байт — нет.
+		{strings.Repeat("😀", 18), nil},
+		{strings.Repeat("😀", 19), field.ErrTooLong},
 	}
 	for _, tt := range tests {
 		if got := user.ValidatePassword(tt.in); !errors.Is(got, tt.want) {

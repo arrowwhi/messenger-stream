@@ -10,10 +10,11 @@ import (
 
 // Лимиты из контракта API (api/openapi.yaml, раздел «Лимиты длины»).
 const (
-	LoginMinLen    = 3
-	LoginMaxLen    = 32
-	NameMaxLen     = 64
-	EmailMaxLen    = 254
+	LoginMinLen = 3
+	LoginMaxLen = 32
+	NameMaxLen  = 64
+	EmailMaxLen = 254
+	// PasswordMinLen — в символах Unicode.
 	PasswordMinLen = 8
 	// PasswordMaxLen — в байтах: bcrypt игнорирует всё после 72-го байта.
 	PasswordMaxLen = 72
@@ -51,14 +52,15 @@ func ValidateName(name string) error {
 	return field.Length(name, 1, NameMaxLen)
 }
 
-// ValidatePassword проверяет длину пароля в байтах: 8–72.
+// ValidatePassword проверяет длину пароля: не меньше 8 символов Unicode
+// (как minLength в схеме) и не больше 72 байт в UTF-8 (предел bcrypt).
 func ValidatePassword(password string) error {
-	switch n := len(password); {
-	case n == 0:
+	switch {
+	case password == "":
 		return field.ErrRequired
-	case n < PasswordMinLen:
+	case utf8.RuneCountInString(password) < PasswordMinLen:
 		return field.ErrTooShort
-	case n > PasswordMaxLen:
+	case len(password) > PasswordMaxLen:
 		return field.ErrTooLong
 	}
 	return nil

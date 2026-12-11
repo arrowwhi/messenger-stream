@@ -861,10 +861,10 @@ type RegisterRequest struct {
 	Login string `json:"login"`
 	Name  string `json:"name"`
 
-	// Password 8–72 байта в UTF-8, проверяет сервер (72 байта — ограничение
-	// bcrypt). JSON Schema считает символы, а не байты, поэтому
-	// верхней границы в схеме нет: слишком длинный пароль сервер
-	// отклоняет с `fields.password = too_long`.
+	// Password Не меньше 8 символов (`minLength`, как и на сервере) и не больше
+	// 72 байт в UTF-8 (ограничение bcrypt). JSON Schema не умеет считать
+	// байты, поэтому верхней границы в схеме нет: её проверяет сервер и
+	// отклоняет слишком длинный пароль с `fields.password = too_long`.
 	Password string `json:"password"`
 }
 
