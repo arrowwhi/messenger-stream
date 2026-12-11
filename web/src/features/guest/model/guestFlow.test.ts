@@ -1,0 +1,325 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { ApiError } from '@/api'
+import { GuestFlow } from './guestFlow'
+import { PREVIEW, SESSION, fakeDeps, flush, type FakeDeps } from './testing'
+import type { GuestFlowState } from './types'
+
+const LINK = 'demo'
+const KEY = `stream.guest.${LINK}`
+
+let flow: GuestFlow | null = null
+
+function setup(prepare?: (deps: FakeDeps) => void) {
+  const deps = fakeDeps()
+  prepare?.(deps)
+  flow = new GuestFlow(LINK, deps)
+  return { deps, flow }
+}
+
+function kind(f: GuestFlow): GuestFlowState['kind'] {
+  return f.getState().kind
+}
+
+/** Проверка → форма → сессия → ready → звонок (фаза preparing у контроллера). */
+async function enterCall(f: GuestFlow, deps: FakeDeps, name = 'Катя') {
+  f.start()
+  await flush()
+  f.submit(name)
+  await flush()
+  deps.ws.setStatus({ kind: 'open' })
+  await flush()
+}
+
+afterEach(() => {
+  flow?.stop()
+  flow = null
+  vi.restoreAllMocks()
+})
+
+describe('GuestFlow: проверка ссылки', () => {
+  it('рабочая ссылка — форма входа с превью', async () => {
+    const { deps, flow } = setup()
+    flow.start()
+    expect(kind(flow)).toBe('checking')
+    await flush()
+    const state = flow.getState()
+    expect(state).toMatchObject({ kind: 'entry', preview: PREVIEW, name: '', submitting: false })
+    expect(deps.preview).toHaveBeenCalledWith(LINK, expect.any(AbortSignal))
+  })
+
+  it('мест нет по превью — «комната заполнена»', async () => {
+    const { flow } = setup((d) => d.preview.mockResolvedValue({ ...PREVIEW, count: 5 }))
+    flow.start()
+    await flush()
+    expect(flow.getState()).toEqual({ kind: 'error', error: 'room_full', retryAt: null })
+  })
+
+  it.each([
+    [new ApiError(404, 'guest_link_invalid', 'x'), 'invalid'],
+    [new ApiError(0, 'network', 'x'), 'network'],
+    [new ApiError(500, 'internal', 'x'), 'failed'],
+  ] as const)('ошибка превью %#: %s', async (error, expected) => {
+    const { flow } = setup((d) => d.preview.mockRejectedValue(error))
+    flow.start()
+    await flush()
+    expect(flow.getState()).toEqual({ kind: 'error', error: expected, retryAt: null })
+  })
+
+  it('429 — пауза из retry_after, повтор раньше срока не уходит', async () => {
+    const now = 1_000_000
+    const { deps, flow } = setup((d) => {
+      d.preview.mockRejectedValueOnce(new ApiError(429, 'rate_limited', 'x', { retryAfter: 30 }))
+      d.now = () => now
+    })
+    flow.start()
+    await flush()
+    expect(flow.getState()).toEqual({ kind: 'error', error: 'rate_limited', retryAt: now + 30_000 })
+    flow.retry()
+    expect(deps.preview).toHaveBeenCalledTimes(1)
+  })
+
+  it('«Повторить» после сбоя проверяет ссылку заново', async () => {
+    const { deps, flow } = setup((d) =>
+      d.preview.mockRejectedValueOnce(new ApiError(0, 'network', 'x')),
+    )
+    flow.start()
+    await flush()
+    flow.retry()
+    expect(kind(flow)).toBe('checking')
+    await flush()
+    expect(kind(flow)).toBe('entry')
+    expect(deps.preview).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('GuestFlow: вход', () => {
+  it('имя обрезается; пустое и длиннее 32 символов не уходят на сервер', async () => {
+    const { deps, flow } = setup()
+    flow.start()
+    await flush()
+    flow.submit('   ')
+    expect(flow.getState()).toMatchObject({ kind: 'entry', nameError: 'required' })
+    flow.submit('я'.repeat(33))
+    expect(flow.getState()).toMatchObject({ kind: 'entry', nameError: 'too_long' })
+    // 32 эмодзи — 32 символа, хотя в UTF-16 их 64
+    flow.submit('🙂'.repeat(32))
+    expect(deps.createSession).toHaveBeenCalledWith(LINK, '🙂'.repeat(32), expect.any(AbortSignal))
+  })
+
+  it('удачный вход: токен во вкладке, /ws/guest, звонок и join({guest:true})', async () => {
+    const { deps, flow } = setup()
+    flow.start()
+    await flush()
+    flow.submit('  Катя  ')
+    expect(flow.getState()).toMatchObject({ kind: 'entry', submitting: true, name: 'Катя' })
+    await flush()
+    expect(deps.createSession).toHaveBeenCalledWith(LINK, 'Катя', expect.any(AbortSignal))
+    expect(kind(flow)).toBe('connecting')
+    expect(deps.ws.connectGuest).toHaveBeenCalledWith(SESSION.guest_token)
+    const stored = JSON.parse(deps.memory.get(KEY)!)
+    expect(stored).toMatchObject({
+      guestToken: SESSION.guest_token,
+      callId: SESSION.call_id,
+      chatTitle: PREVIEW.chat_title,
+    })
+
+    // Контроллер готов, ждём ready
+    expect(kind(flow)).toBe('connecting')
+    deps.ws.setStatus({ kind: 'open' })
+    const state = flow.getState()
+    expect(state.kind).toBe('call')
+    const controller = deps.controllers[0]!
+    expect(controller.join).toHaveBeenCalledWith({ guest: true })
+    const snapshot = controller.getSnapshot()
+    expect(snapshot.self).toEqual({ peerId: 'peer-katya', isGuest: true, canShareScreen: false })
+    expect(snapshot.guestLink).toBeNull()
+    expect(snapshot.participants.map((p) => p.name)).toEqual([
+      'Анна Смирнова',
+      'Олег Ким',
+      'Маша Петрова',
+      'Катя',
+    ])
+  })
+
+  it('ready раньше контроллера — звонок, когда контроллер готов', async () => {
+    let resolve!: () => void
+    const { deps, flow } = setup((d) => {
+      const create = d.createController
+      d.createController = (input) =>
+        new Promise((r) => {
+          resolve = () => void create(input).then(r)
+        })
+    })
+    flow.start()
+    await flush()
+    flow.submit('Катя')
+    await flush()
+    deps.ws.setStatus({ kind: 'open' })
+    expect(kind(flow)).toBe('connecting')
+    resolve()
+    await flush()
+    expect(kind(flow)).toBe('call')
+  })
+
+  it.each([
+    [new ApiError(404, 'guest_link_invalid', 'x'), { kind: 'error', error: 'invalid' }],
+    [new ApiError(409, 'room_full', 'x'), { kind: 'error', error: 'room_full' }],
+    [
+      new ApiError(422, 'validation_failed', 'x', { fields: { name: 'too_long' } }),
+      { kind: 'entry', nameError: 'too_long', submitting: false },
+    ],
+    [new ApiError(0, 'network', 'x'), { kind: 'entry', alert: 'network', submitting: false }],
+    [new ApiError(500, 'internal', 'x'), { kind: 'entry', alert: 'failed', submitting: false }],
+  ] as const)('ошибка входа %#', async (error, expected) => {
+    const { deps, flow } = setup((d) => d.createSession.mockRejectedValue(error))
+    flow.start()
+    await flush()
+    flow.submit('Катя')
+    await flush()
+    expect(flow.getState()).toMatchObject(expected)
+    expect(deps.memory.has(KEY)).toBe(false)
+    expect(deps.ws.connectGuest).not.toHaveBeenCalled()
+  })
+
+  it('429 при входе: форма с паузой, без retry_after — минута', async () => {
+    const now = 5_000
+    const { deps, flow } = setup((d) => {
+      d.createSession.mockRejectedValueOnce(new ApiError(429, 'rate_limited', 'x'))
+      d.now = () => now
+    })
+    flow.start()
+    await flush()
+    flow.submit('Катя')
+    await flush()
+    expect(flow.getState()).toMatchObject({
+      kind: 'entry',
+      alert: 'rate_limited',
+      retryAt: now + 60_000,
+    })
+    flow.submit('Катя')
+    expect(deps.createSession).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('GuestFlow: звонок и его конец', () => {
+  it('«Выйти» — итог, токен удалён, соединение закрыто', async () => {
+    const { deps, flow } = setup()
+    await enterCall(flow, deps)
+    const controller = deps.controllers[0]!
+    controller.setPhase('active')
+    controller.actions.leave()
+    expect(flow.getState()).toEqual({ kind: 'ended', reason: 'left' })
+    expect(deps.memory.has(KEY)).toBe(false)
+    expect(deps.ws.disconnect).toHaveBeenCalled()
+    expect(controller.dispose).toHaveBeenCalled()
+  })
+
+  it('call.ended своего звонка — итог «звонок завершён», токен удалён', async () => {
+    const { deps, flow } = setup()
+    await enterCall(flow, deps)
+    deps.ws.emitCallEnded('другой-звонок')
+    expect(kind(flow)).toBe('call')
+    deps.ws.emitCallEnded(SESSION.call_id)
+    expect(flow.getState()).toEqual({ kind: 'ended', reason: 'ended' })
+    expect(deps.memory.has(KEY)).toBe(false)
+  })
+
+  it('с итога — «Проверить ссылку ещё раз»: отозванная ссылка даёт ошибку', async () => {
+    const { deps, flow } = setup()
+    await enterCall(flow, deps)
+    deps.ws.emitCallEnded(SESSION.call_id)
+    deps.preview.mockRejectedValue(new ApiError(404, 'guest_link_invalid', 'x'))
+    flow.check()
+    await flush()
+    expect(flow.getState()).toMatchObject({ kind: 'error', error: 'invalid' })
+  })
+
+  it('call.join → room_full — «комната заполнена», токен удалён', async () => {
+    const { deps, flow } = setup()
+    await enterCall(flow, deps)
+    deps.controllers[0]!.setPhase('ended', 'room_full')
+    expect(flow.getState()).toEqual({ kind: 'error', error: 'room_full', retryAt: null })
+    expect(deps.memory.has(KEY)).toBe(false)
+  })
+
+  it('«Назад» на проверке микрофона — форма с тем же именем, сессия забыта', async () => {
+    const { deps, flow } = setup()
+    await enterCall(flow, deps, 'Катя')
+    deps.controllers[0]!.setPhase('idle')
+    expect(deps.memory.has(KEY)).toBe(false)
+    expect(deps.ws.disconnect).toHaveBeenCalled()
+    await flush()
+    expect(flow.getState()).toMatchObject({ kind: 'entry', name: 'Катя' })
+  })
+
+  it('4401 — токен отвергнут: удалить и проверить ссылку заново', async () => {
+    const { deps, flow } = setup()
+    await enterCall(flow, deps)
+    deps.preview.mockRejectedValue(new ApiError(404, 'guest_link_invalid', 'x'))
+    deps.ws.setStatus({ kind: 'closed', reason: 'auth' })
+    expect(deps.memory.has(KEY)).toBe(false)
+    expect(kind(flow)).toBe('checking')
+    await flush()
+    expect(flow.getState()).toMatchObject({ kind: 'error', error: 'invalid' })
+  })
+
+  it('4409 — «открыт в другой вкладке», токен остаётся; повтор возвращает звонок', async () => {
+    const { deps, flow } = setup()
+    await enterCall(flow, deps)
+    deps.ws.setStatus({ kind: 'closed', reason: 'replaced' })
+    expect(flow.getState()).toEqual({ kind: 'error', error: 'replaced', retryAt: null })
+    expect(deps.memory.has(KEY)).toBe(true)
+    expect(deps.controllers[0]!.dispose).toHaveBeenCalled()
+
+    flow.retry()
+    expect(kind(flow)).toBe('connecting')
+    expect(deps.ws.connectGuest).toHaveBeenCalledTimes(2)
+    await flush()
+    deps.ws.setStatus({ kind: 'open' })
+    expect(kind(flow)).toBe('call')
+    expect(deps.controllers).toHaveLength(2)
+  })
+
+  it('обрыв связи (reconnecting) не выводит из звонка — это дело контроллера', async () => {
+    const { deps, flow } = setup()
+    await enterCall(flow, deps)
+    deps.ws.setStatus({ kind: 'reconnecting', attempt: 1, nextAt: null })
+    expect(kind(flow)).toBe('call')
+  })
+})
+
+describe('GuestFlow: перезагрузка вкладки и размонтирование', () => {
+  it('сохранённая сессия — сразу в звонок, без превью и имени', async () => {
+    const { deps, flow } = setup()
+    await enterCall(flow, deps)
+    flow.stop()
+    // Новая «вкладка» после перезагрузки: то же хранилище
+    const again = new GuestFlow(LINK, deps)
+    deps.preview.mockClear()
+    again.start()
+    expect(kind(again)).toBe('connecting')
+    expect(deps.ws.connectGuest).toHaveBeenLastCalledWith(SESSION.guest_token)
+    await flush()
+    deps.ws.setStatus({ kind: 'open' })
+    expect(kind(again)).toBe('call')
+    expect(deps.preview).not.toHaveBeenCalled()
+    again.stop()
+  })
+
+  it('stop() закрывает соединение и контроллер, токен остаётся', async () => {
+    const { deps, flow } = setup()
+    await enterCall(flow, deps)
+    flow.stop()
+    expect(deps.ws.disconnect).toHaveBeenCalled()
+    expect(deps.controllers[0]!.dispose).toHaveBeenCalled()
+    expect(deps.memory.has(KEY)).toBe(true)
+  })
+
+  it('поздний ответ после stop() состояние не меняет', async () => {
+    const { flow } = setup()
+    flow.start()
+    flow.stop()
+    await flush()
+    expect(kind(flow)).toBe('checking')
+  })
+})
