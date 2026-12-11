@@ -1,0 +1,93 @@
+package call
+
+import (
+	"context"
+	"time"
+
+	"github.com/arrowwhi/messenger-stream/internal/domain/chat"
+	"github.com/arrowwhi/messenger-stream/internal/domain/user"
+)
+
+// Порты, нужные сценариям звонков (usecase call). Store реализует
+// repository/memory; порты чтения — минимальные срезы уже существующих
+// хранилищ repository/postgres (ChatRepo, ChatMemberRepo, UserRepo).
+
+// Store — комнаты звонков в памяти процесса. Каждый метод атомарен: операция
+// целиком выполняется под одной блокировкой, наружу отдаются только копии.
+//
+// Инварианты: один пользователь — не больше одного места на весь сервер;
+// одно соединение — не больше одного места; в комнате не больше Capacity мест
+// (вместе с гостями и удерживаемыми); закрытая комната удаляется из всех
+// индексов. Ошибочная операция состояние не меняет.
+//
+// Операции соединения (Leave, SetMedia, StartScreen, StopScreen, AppendChat)
+// ищут место по conn: комнаты callID нет — ErrCallNotFound; у соединения нет
+// места в этой комнате — ErrNotInCall.
+type Store interface {
+	// Join занимает место пользователя в комнате чата. Комнаты нет: группа
+	// создаёт её (CallStarted, затем PeerJoined), личный чат — ErrCallNotFound.
+	// Мест нет — ErrRoomFull. Прежнее место пользователя (или соединения) в
+	// этой комнате заменяется (PeerLeft{replaced}), в другой — освобождается
+	// (PeerLeft{left}, при необходимости CallEnded той комнаты; эти события
+	// идут первыми).
+	Join(in JoinInput) (JoinResult, error)
+	// JoinGuest занимает место гостя p (ID из гостевой сессии) в групповой
+	// комнате callID; нет такой — ErrCallNotFound. Место с тем же ID
+	// заменяется. Вход и выход гостя пишут системные строки в чат звонка.
+	JoinGuest(callID ID, p Peer, now time.Time) (JoinResult, error)
+	// Leave освобождает место соединения (PeerLeft{left}) и закрывает
+	// комнату по Room.ShouldClose с причиной Room.LeaveEndReason.
+	Leave(conn ConnID, callID ID, now time.Time) (Result, error)
+	// RemoveUser выводит пользователя из комнаты чата, как Leave; места нет —
+	// пустой Result.
+	RemoveUser(chatID, userID int64, now time.Time) Result
+	// ConnectionLost удерживает место оборвавшегося соединения: Reconnecting,
+	// LostAt = now, ConnID очищается (PeerUpdated). Неизвестное соединение —
+	// пустой Result.
+	ConnectionLost(conn ConnID, now time.Time) Result
+	// ExpireLost освобождает места, удерживаемые дольше ReconnectGrace
+	// (PeerLeft{lost}); закрывшиеся так комнаты — с причиной ended. Один
+	// Result на затронутую комнату.
+	ExpireLost(now time.Time) []Result
+	// SetMedia меняет состояние микрофона (PeerUpdated; без изменений — без
+	// событий).
+	SetMedia(conn ConnID, callID ID, muted, micAvailable bool) (Result, error)
+	// StartScreen отдаёт экран месту соединения по правилам Room.StartScreen
+	// (ScreenChanged; повторный старт тем же — без событий).
+	StartScreen(conn ConnID, callID ID) (Result, error)
+	// StopScreen снимает показ места соединения (ScreenChanged, только если
+	// показ был).
+	StopScreen(conn ConnID, callID ID) (Result, error)
+	// AppendChat добавляет текст в чат звонка: в личном звонке —
+	// ErrChatForbidden; текст обрезается по краям и проверяется
+	// ValidateChatText; повтор client_id — Added = false без событий.
+	AppendChat(conn ConnID, callID ID, clientID ClientID, text string, now time.Time) (ChatResult, error)
+	// Snapshot — копия комнаты по id.
+	Snapshot(callID ID) (Snapshot, bool)
+	// SnapshotByChat — копия комнаты чата.
+	SnapshotByChat(chatID int64) (Snapshot, bool)
+	// ChatHistory — копия чата звонка; нет комнаты — nil.
+	ChatHistory(callID ID) []ChatMessage
+	// Summaries — сводки по тем из chatIDs, где идёт звонок.
+	Summaries(chatIDs []int64) []Summary
+	// Seat — место соединения; удерживаемое после обрыва место по старому
+	// соединению не находится.
+	Seat(conn ConnID) (Seat, bool)
+}
+
+// ChatReader читает чат (chat.ChatStore.Get): нет — chat.ErrChatNotFound.
+type ChatReader interface {
+	Get(ctx context.Context, chatID int64) (chat.Chat, error)
+}
+
+// MemberReader читает участие (chat.MemberStore.Get): не участник —
+// chat.ErrNotMember.
+type MemberReader interface {
+	Get(ctx context.Context, chatID, userID int64) (chat.Member, error)
+}
+
+// UserReader читает профиль пользователя (user.UserRepository.ByID): нет —
+// user.ErrNotFound.
+type UserReader interface {
+	ByID(ctx context.Context, id int64) (user.User, error)
+}

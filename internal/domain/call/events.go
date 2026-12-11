@@ -1,0 +1,153 @@
+package call
+
+import "time"
+
+// Snapshot — копия комнаты после операции, без чата. Ничего не делит с
+// комнатой в хранилище: её можно читать без блокировок.
+type Snapshot struct {
+	ID     ID
+	ChatID int64
+	Kind   Kind
+	State  State
+	Title  string
+	// StartedAt — начало разговора (Room.ConversationStart).
+	StartedAt time.Time
+	Peers     []Peer
+	// ScreenPeerID — кто показывает экран; пусто — никто.
+	ScreenPeerID PeerID
+	// GuestLink — копия ссылки; nil — ссылки нет.
+	GuestLink *GuestLink
+}
+
+// Summary — сводка звонка для участников чата.
+func (s Snapshot) Summary() Summary {
+	participants := make([]Participant, 0, len(s.Peers))
+	for _, p := range s.Peers {
+		participants = append(participants, Participant{
+			PeerID: p.ID, UserID: p.UserID, Name: p.Name, IsGuest: p.IsGuest,
+		})
+	}
+	return Summary{
+		CallID:       s.ID,
+		ChatID:       s.ChatID,
+		Kind:         s.Kind,
+		Participants: participants,
+		StartedAt:    s.StartedAt,
+	}
+}
+
+// Result — итог операции над комнатами.
+//
+// Room — снимок комнаты, над которой выполнена операция (для Join — комнаты,
+// куда вошли); nil — комната закрылась или операция ни одной комнаты не
+// затронула (неизвестное соединение, у пользователя нет места).
+//
+// Events — события в порядке рассылки. Операция может затронуть две комнаты:
+// вход в другую комнату сначала выводит из прежней, и события прежней комнаты
+// (PeerLeft{left}, ScreenChanged, ChatMessageAdded, CallEnded) идут первыми,
+// за ними — события новой. Комнату события определяет его CallID (у
+// CallStarted — Summary.CallID).
+type Result struct {
+	Room   *Snapshot
+	Events []Event
+}
+
+// JoinResult — итог входа: Self — занятое место (с новым PeerID), Chat — копия
+// чата звонка для CallState.chat (в личном звонке пуст).
+type JoinResult struct {
+	Result
+	Self Peer
+	Chat []ChatMessage
+}
+
+// ChatResult — итог отправки в чат звонка. Added = false — повтор того же
+// client_id от того же места: Message — сохранённое ранее, событий нет, нужен
+// только ack.
+type ChatResult struct {
+	Result
+	Message ChatMessage
+	Added   bool
+}
+
+// Seat — место соединения: в какой комнате и каким участником.
+type Seat struct {
+	CallID ID
+	ChatID int64
+	Peer   Peer
+}
+
+// Event — доменное событие звонка; транспорт переводит его в кадры call.*.
+// Набор закрыт: реализуют только типы этого пакета.
+type Event interface{ callEvent() }
+
+// CallStarted — комната создана (первый вход в групповой звонок).
+type CallStarted struct{ Summary Summary }
+
+// PeerJoined — участник занял место.
+type PeerJoined struct {
+	CallID ID
+	ChatID int64
+	Peer   Peer
+}
+
+// PeerLeft — участник освободил место. Peer — с ConnID ушедшего места: при
+// замене (replaced) уведомление нужно и старому соединению. У места,
+// удерживавшегося после обрыва, ConnID пуст.
+type PeerLeft struct {
+	CallID ID
+	ChatID int64
+	Peer   Peer
+	Reason LeftReason
+}
+
+// PeerUpdated — изменилось состояние участника (микрофон, переподключение).
+type PeerUpdated struct {
+	CallID ID
+	Peer   Peer
+}
+
+// ScreenChanged — сменился показывающий экран; пустой PeerID — никто.
+type ScreenChanged struct {
+	CallID ID
+	PeerID PeerID
+}
+
+// ChatMessageAdded — в чат звонка добавлено сообщение (текст или системная
+// строка о госте).
+type ChatMessageAdded struct {
+	CallID  ID
+	Message ChatMessage
+}
+
+// CallEnded — комната закрыта и удалена. LastUserID — пользователь, чей уход
+// закрыл комнату (автор системного call_ended в чате); Remaining — места,
+// которые ещё были в комнате (им нужен call.ended).
+type CallEnded struct {
+	CallID     ID
+	ChatID     int64
+	Kind       Kind
+	Reason     EndReason
+	Duration   time.Duration
+	LastUserID int64
+	Remaining  []Peer
+}
+
+func (CallStarted) callEvent()      {}
+func (PeerJoined) callEvent()       {}
+func (PeerLeft) callEvent()         {}
+func (PeerUpdated) callEvent()      {}
+func (ScreenChanged) callEvent()    {}
+func (ChatMessageAdded) callEvent() {}
+func (CallEnded) callEvent()        {}
+
+// JoinInput — вход пользователя в комнату чата. Kind и Title нужны, только
+// если комната создаётся; NewCallID — её идентификатор. Peer — новое место
+// (ID, UserID, Name, ConnID, состояние микрофона); JoinedAt ставит хранилище.
+type JoinInput struct {
+	ChatID    int64
+	Kind      Kind
+	Title     string
+	Peer      Peer
+	Now       time.Time
+	NewCallID ID
+}

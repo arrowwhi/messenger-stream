@@ -33,6 +33,10 @@ var (
 	ErrScreenBusy  = errors.New("screen is already shared by another peer")
 	ErrGuestScreen = errors.New("guests cannot share screen")
 	ErrNotInCall   = errors.New("peer is not in the call")
+	// ErrCallNotFound — комнаты нет (звонок закончился или не начинался).
+	ErrCallNotFound = errors.New("call not found")
+	// ErrChatForbidden — чат звонка недоступен (в личном звонке его нет).
+	ErrChatForbidden = errors.New("call chat is not available")
 )
 
 // ID — идентификатор звонка (UUID).
@@ -91,9 +95,16 @@ type PeerID string
 // участник с лексикографически большим peer_id.
 func Polite(a, b PeerID) bool { return a > b }
 
+// ConnID — идентификатор соединения WebSocket, которое занимает место
+// (присваивает транспорт; уникален в пределах процесса).
+type ConnID string
+
 // Peer — занятое место в комнате.
 type Peer struct {
 	ID PeerID
+	// ConnID — соединение, занимающее место; пусто, пока место удерживается
+	// после обрыва (Reconnecting).
+	ConnID ConnID
 	// UserID — пользователь; у гостя 0.
 	UserID       int64
 	IsGuest      bool
@@ -102,6 +113,8 @@ type Peer struct {
 	MicAvailable bool
 	Reconnecting bool
 	JoinedAt     time.Time
+	// LostAt — момент обрыва соединения; нулевой — участник на связи.
+	LostAt time.Time
 }
 
 // GuestLink — гостевая ссылка комнаты (одна на комнату).
