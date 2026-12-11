@@ -154,8 +154,8 @@ func TestChatLogRingBuffer(t *testing.T) {
 	}
 	total := call.ChatHistorySize + 25
 	for i := 1; i <= total; i++ {
-		got := log.Append(call.ChatMessage{Kind: call.ChatText, Text: fmt.Sprint(i)})
-		if got.ID != int64(i) {
+		got, added := log.Append(call.ChatMessage{Kind: call.ChatText, Text: fmt.Sprint(i)})
+		if !added || got.ID != int64(i) {
 			t.Fatalf("Append #%d got ID %d", i, got.ID)
 		}
 	}
@@ -170,6 +170,36 @@ func TestChatLogRingBuffer(t *testing.T) {
 		if items[i].ID != items[i-1].ID+1 {
 			t.Fatalf("log items not in order at %d: %d after %d", i, items[i].ID, items[i-1].ID)
 		}
+	}
+}
+
+func TestChatLogDeduplicatesByPeerAndClientID(t *testing.T) {
+	var log call.ChatLog
+	id := call.ClientID{0x9a, 0x1d, 1}
+	first, added := log.Append(call.ChatMessage{PeerID: "guest", Kind: call.ChatText, Text: "Меня слышно?", ClientID: id})
+	if !added || first.ID != 1 {
+		t.Fatalf("first Append = %+v, added %v", first, added)
+	}
+
+	// Повтор того же места с тем же client_id — прежнее сообщение, без нового номера.
+	again, added := log.Append(call.ChatMessage{PeerID: "guest", Kind: call.ChatText, Text: "Меня слышно?", ClientID: id})
+	if added || again.ID != first.ID || log.Len() != 1 {
+		t.Errorf("retry Append = %+v, added %v, len %d", again, added, log.Len())
+	}
+
+	// Тот же client_id от другого места — другое сообщение.
+	if other, added := log.Append(call.ChatMessage{PeerID: "anna", Kind: call.ChatText, Text: "Да", ClientID: id}); !added || other.ID != 2 {
+		t.Errorf("other peer Append = %+v, added %v", other, added)
+	}
+
+	// Системные строки без client_id не схлопываются.
+	for range 2 {
+		if _, added := log.Append(call.ChatMessage{PeerID: "guest", Kind: call.ChatSystem, Event: call.ChatLeft}); !added {
+			t.Error("system lines without client_id must not be deduplicated")
+		}
+	}
+	if log.Len() != 4 {
+		t.Errorf("log keeps %d messages, want 4", log.Len())
 	}
 }
 
