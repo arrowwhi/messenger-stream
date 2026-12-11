@@ -2,23 +2,26 @@ package middleware
 
 import (
 	"net/http"
-	"net/url"
 	"strings"
 
+	"github.com/arrowwhi/messenger-stream/internal/pkg/weborigin"
 	"github.com/arrowwhi/messenger-stream/internal/transport/http/converter"
 	"github.com/arrowwhi/messenger-stream/internal/transport/http/dto"
 )
 
 // Origin — защита от CSRF вместе с SameSite=Lax: на изменяющих запросах
 // (POST, PUT, PATCH, DELETE) заголовок Origin обязан совпадать с origin
-// PUBLIC_URL (publicOrigin — «схема://хост[:порт]» в нижнем регистре).
+// PUBLIC_URL. Обе стороны нормализуются (weborigin.Normalize): регистр и явный
+// порт по умолчанию (https://example.com:443) не мешают совпадению.
 // Несовпадение или отсутствие заголовка — 403 origin_invalid.
 //
 // Если publicOrigin пуст (только dev), Origin сверяется с Host запроса
 // (same-origin): так работает и прямой заход на :8080, и прокси Vite на :5173,
 // который не меняет Host.
 func Origin(publicOrigin string) func(http.Handler) http.Handler {
-	publicOrigin = strings.ToLower(strings.TrimSuffix(publicOrigin, "/"))
+	if norm, ok := weborigin.Normalize(publicOrigin); ok {
+		publicOrigin = norm
+	}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if !isUnsafeMethod(r.Method) || originAllowed(r, publicOrigin) {
@@ -39,16 +42,13 @@ func isUnsafeMethod(method string) bool {
 }
 
 func originAllowed(r *http.Request, publicOrigin string) bool {
-	origin := r.Header.Get("Origin")
-	if origin == "" {
+	origin, ok := weborigin.Normalize(r.Header.Get("Origin"))
+	if !ok {
 		return false
 	}
 	if publicOrigin != "" {
-		return strings.EqualFold(origin, publicOrigin)
+		return origin == publicOrigin
 	}
-	u, err := url.Parse(origin)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return false
-	}
-	return strings.EqualFold(u.Host, r.Host)
+	scheme, host, _ := strings.Cut(origin, "://")
+	return host == weborigin.Host(scheme, r.Host)
 }

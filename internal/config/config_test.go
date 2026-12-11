@@ -199,6 +199,9 @@ func TestLoad_PublicOrigin(t *testing.T) {
 		{"", "", false},
 		{"http://localhost:8080", "http://localhost:8080", false},
 		{"https://Stream.Example.com/app/", "https://stream.example.com", true},
+		{"https://example.com:443", "https://example.com", true},
+		{"http://example.com:80/", "http://example.com", false},
+		{"https://example.com:8443", "https://example.com:8443", true},
 	}
 	for _, tt := range tests {
 		clearEnv(t)

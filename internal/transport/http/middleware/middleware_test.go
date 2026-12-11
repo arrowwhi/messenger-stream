@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"go.yaml.in/yaml/v3"
+
+	"github.com/arrowwhi/messenger-stream/internal/pkg/weborigin"
 )
 
 // Список публичных операций обязан совпадать с операциями `security: []`
@@ -76,9 +78,16 @@ func TestOriginAllowed(t *testing.T) {
 		{"https://stream.example.org", "app:8080", "HTTPS://Stream.Example.org", true},
 		{"https://stream.example.org", "stream.example.org", "http://stream.example.org", false},
 		{"https://stream.example.org", "app:8080", "", false},
+		// Порт по умолчанию и регистр не мешают совпадению — с обеих сторон.
+		{"https://Stream.example.org:443", "app:8080", "https://stream.example.org", true},
+		{"https://stream.example.org", "app:8080", "https://stream.example.org:443", true},
+		{"https://stream.example.org", "app:8080", "https://stream.example.org:8443", false},
+		{"", "localhost", "http://localhost:80", true},
+		{"", "LOCALHOST:8080", "http://localhost:8080", true},
 	}
 	for _, tt := range tests {
-		if got := originAllowed(req(tt.host, tt.origin), tt.public); got != tt.want {
+		public, _ := weborigin.Normalize(tt.public)
+		if got := originAllowed(req(tt.host, tt.origin), public); got != tt.want {
 			t.Errorf("public %q, host %q, origin %q: %v, want %v", tt.public, tt.host, tt.origin, got, tt.want)
 		}
 	}

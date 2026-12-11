@@ -9,13 +9,14 @@ package config
 import (
 	"errors"
 	"fmt"
-	"net/url"
 	"os"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/joho/godotenv"
+
+	"github.com/arrowwhi/messenger-stream/internal/pkg/weborigin"
 )
 
 // Окружения сервиса.
@@ -52,7 +53,8 @@ type HTTP struct {
 	// PublicURL — внешний адрес сервиса (https://…). В prod обязателен и должен
 	// быть https; в dev может быть пустым.
 	PublicURL string
-	// PublicOrigin — origin PUBLIC_URL («схема://хост[:порт]») для проверки
+	// PublicOrigin — origin PUBLIC_URL («схема://хост[:порт]», нижний регистр,
+	// без порта по умолчанию — weborigin.Normalize) для проверки
 	// заголовка Origin; пусто, если PUBLIC_URL не задан (dev: Origin сверяется
 	// с Host запроса).
 	PublicOrigin string
@@ -145,11 +147,10 @@ func (c *Config) validate(p *parser) {
 	}
 
 	if c.HTTP.PublicURL != "" {
-		u, err := url.Parse(c.HTTP.PublicURL)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			p.add(fmt.Sprintf("PUBLIC_URL: %q must be an absolute http(s) URL", c.HTTP.PublicURL))
+		if origin, ok := weborigin.Normalize(c.HTTP.PublicURL); ok {
+			c.HTTP.PublicOrigin = origin
 		} else {
-			c.HTTP.PublicOrigin = strings.ToLower(u.Scheme + "://" + u.Host)
+			p.add(fmt.Sprintf("PUBLIC_URL: %q must be an absolute http(s) URL", c.HTTP.PublicURL))
 		}
 	}
 	// В prod cookie сессии обязаны быть Secure, а Origin — сверяться с
