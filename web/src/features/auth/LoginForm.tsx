@@ -3,12 +3,19 @@ import { isApiError } from '@/api'
 import { useSessionStore } from '@/entities/session'
 import { Button, TextField } from '@/shared/ui'
 import styles from './AuthForm.module.css'
-import { FormAlert } from './FormAlert'
+import { FormAlert, RateLimitAlert } from './FormAlert'
 import { AUTH_TEXT, DEFAULT_RETRY_AFTER, fieldMessage } from './messages'
 import { useCountdown } from './useCountdown'
 import { validateLoginForm, type FieldErrorMap, type LoginField } from './validation'
 
-type LoginAlert = 'credentials' | 'network' | 'failed'
+type LoginAlert = 'credentials' | 'rateLimited' | 'network' | 'failed'
+
+const LOGIN_ALERT_TEXT: Record<LoginAlert, string> = {
+  credentials: AUTH_TEXT.invalidCredentials,
+  rateLimited: AUTH_TEXT.rateLimitedNow,
+  network: AUTH_TEXT.network,
+  failed: AUTH_TEXT.loginFailed,
+}
 
 /**
  * Форма входа (DESIGN A1). После успеха никуда не переходит сама: сессия становится
@@ -57,9 +64,14 @@ export function LoginForm() {
         passwordRef.current?.focus()
         passwordRef.current?.select()
       } else if (isApiError(e, 'rate_limited')) {
-        const seconds = e.retryAfter ?? DEFAULT_RETRY_AFTER
-        setRetryTotal(seconds)
-        startCountdown(seconds)
+        const seconds = Math.ceil(e.retryAfter ?? DEFAULT_RETRY_AFTER)
+        if (seconds > 0) {
+          setRetryTotal(seconds)
+          startCountdown(seconds)
+        } else {
+          // Паузы нет — отсчитывать нечего, но сказать о лимите нужно.
+          setAlert('rateLimited')
+        }
       } else if (isApiError(e, 'network')) {
         setAlert('network')
       } else {
@@ -100,19 +112,11 @@ export function LoginForm() {
         error={errors.password && fieldMessage('password', errors.password)}
       />
       {locked ? (
-        <FormAlert icon="warning">
-          {/* Отсчёт меняется каждую секунду — диктору читаем только начальное значение */}
-          <span aria-hidden="true">{AUTH_TEXT.rateLimited(secondsLeft)}</span>
-          <span className="visually-hidden">{AUTH_TEXT.rateLimited(retryTotal)}</span>
-        </FormAlert>
+        <RateLimitAlert secondsLeft={secondsLeft} total={retryTotal} />
       ) : (
         alert && (
           <FormAlert icon={alert === 'network' ? 'offline' : 'warning'}>
-            {alert === 'credentials'
-              ? AUTH_TEXT.invalidCredentials
-              : alert === 'network'
-                ? AUTH_TEXT.network
-                : AUTH_TEXT.loginFailed}
+            {LOGIN_ALERT_TEXT[alert]}
           </FormAlert>
         )
       )}

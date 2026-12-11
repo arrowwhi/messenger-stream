@@ -18,6 +18,9 @@ export function safeNext(next: string | null): string | null {
   }
   if (url.origin !== window.location.origin) return null
   const path = url.pathname
+  // Разбор схлопывает точки: `/..//evil.com` → путь `//evil.com`, что для браузера
+  // снова ссылка на чужой сайт. Проверяем и итоговый путь.
+  if (path.startsWith('//') || path.startsWith('/\\')) return null
   if (path === '/login' || path.startsWith('/login/')) return null
   if (path === '/register' || path.startsWith('/register/')) return null
   return `${url.pathname}${url.search}${url.hash}`

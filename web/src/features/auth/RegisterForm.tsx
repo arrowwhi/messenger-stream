@@ -3,10 +3,12 @@ import { fieldErrors, isApiError } from '@/api'
 import { useSessionStore } from '@/entities/session'
 import { Button, TextField } from '@/shared/ui'
 import styles from './AuthForm.module.css'
-import { FormAlert } from './FormAlert'
+import { FormAlert, RateLimitAlert } from './FormAlert'
 import { AUTH_TEXT, DEFAULT_RETRY_AFTER, fieldMessage } from './messages'
+import { useCountdown } from './useCountdown'
 import {
   REGISTER_FIELDS,
+  validatePasswordConfirm,
   validateRegisterField,
   validateRegisterForm,
   type FieldErrorMap,
@@ -41,7 +43,10 @@ export function RegisterForm({ inviteCode, inviterName, onInviteInvalid }: Regis
   const [errors, setErrors] = useState<FieldErrorMap<RegisterField>>({})
   const [alert, setAlert] = useState<string | null>(null)
   const [pending, setPending] = useState(false)
+  const [retryTotal, setRetryTotal] = useState(0)
   const pendingRef = useRef(false)
+  const { secondsLeft, start: startCountdown } = useCountdown()
+  const locked = secondsLeft > 0
   // Поля, которые уже правили: пустое нетронутое поле при уходе из него не ругаем.
   const edited = useRef(new Set<RegisterField>())
   const inputs = useRef<Partial<Record<RegisterField, HTMLInputElement | null>>>({})
@@ -63,22 +68,43 @@ export function RegisterForm({ inviteCode, inviterName, onInviteInvalid }: Regis
     if (first) inputs.current[first]?.focus()
   }
 
+  // «Повторите пароль» зависит от «Пароля»: его перепроверяем, если в нём уже что-то есть.
+  const confirmTouched = () =>
+    edited.current.has('passwordConfirm') && values.passwordConfirm !== ''
+
   const handleChange = (field: RegisterField) => (event: ChangeEvent<HTMLInputElement>) => {
     const { value } = event.target
     edited.current.add(field)
     setValues((prev) => ({ ...prev, [field]: value }))
-    setErrors((prev) => (prev[field] ? { ...prev, [field]: undefined } : prev))
+    setErrors((prev) => {
+      const next = prev[field] ? { ...prev, [field]: undefined } : prev
+      // Пароль исправили так, что повтор совпал, — снимаем «Пароли не совпадают» сразу.
+      // Новое несовпадение покажем при уходе из поля, а не на каждой букве.
+      if (
+        field === 'password' &&
+        next.passwordConfirm &&
+        confirmTouched() &&
+        !validatePasswordConfirm(value, values.passwordConfirm)
+      ) {
+        return { ...next, passwordConfirm: undefined }
+      }
+      return next
+    })
   }
 
   const handleBlur = (field: RegisterField) => () => {
     if (!edited.current.has(field)) return
     const code = validateRegisterField(field, values)
-    setErrors((prev) => ({ ...prev, [field]: code ?? undefined }))
+    const confirm =
+      field === 'password' && confirmTouched()
+        ? { passwordConfirm: validateRegisterField('passwordConfirm', values) ?? undefined }
+        : {}
+    setErrors((prev) => ({ ...prev, [field]: code ?? undefined, ...confirm }))
   }
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
-    if (pendingRef.current) return
+    if (pendingRef.current || locked) return
 
     const found = validateRegisterForm(values)
     setErrors(found)
@@ -112,7 +138,13 @@ export function RegisterForm({ inviteCode, inviterName, onInviteInvalid }: Regis
       } else if (isApiError(e, 'network')) {
         setAlert(AUTH_TEXT.network)
       } else if (isApiError(e, 'rate_limited')) {
-        setAlert(AUTH_TEXT.rateLimited(e.retryAfter ?? DEFAULT_RETRY_AFTER))
+        const seconds = Math.ceil(e.retryAfter ?? DEFAULT_RETRY_AFTER)
+        if (seconds > 0) {
+          setRetryTotal(seconds)
+          startCountdown(seconds)
+        } else {
+          setAlert(AUTH_TEXT.rateLimitedNow)
+        }
       } else if (isApiError(e, 'validation_failed')) {
         setAlert(AUTH_TEXT.registerCheckFields)
       } else {
@@ -177,10 +209,21 @@ export function RegisterForm({ inviteCode, inviterName, onInviteInvalid }: Regis
         spellCheck={false}
         hint="Пока не используется, пригодится для восстановления доступа"
       />
-      {alert && (
-        <FormAlert icon={alert === AUTH_TEXT.network ? 'offline' : 'warning'}>{alert}</FormAlert>
+      {locked ? (
+        <RateLimitAlert secondsLeft={secondsLeft} total={retryTotal} />
+      ) : (
+        alert && (
+          <FormAlert icon={alert === AUTH_TEXT.network ? 'offline' : 'warning'}>{alert}</FormAlert>
+        )
       )}
-      <Button type="submit" size="l" fullWidth loading={pending} className={styles.submit}>
+      <Button
+        type="submit"
+        size="l"
+        fullWidth
+        loading={pending}
+        disabled={locked}
+        className={styles.submit}
+      >
         Создать аккаунт
       </Button>
     </form>

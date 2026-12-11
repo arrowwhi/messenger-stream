@@ -9,7 +9,7 @@ type InviteState =
   | { status: 'loading' }
   | { status: 'ready'; inviterName: string }
   | { status: 'invalid' }
-  | { status: 'error' }
+  | { status: 'error'; network: boolean }
 
 /** Регистрация по инвайту /register/:invite (DESIGN A2, A3). */
 export function RegisterPage() {
@@ -30,7 +30,8 @@ function RegisterByInvite({ code }: { code: string }) {
       .then((preview) => setState({ status: 'ready', inviterName: preview.inviter_name }))
       .catch((e: unknown) => {
         if (isAborted(e)) return
-        setState({ status: isApiError(e, 'invite_invalid') ? 'invalid' : 'error' })
+        if (isApiError(e, 'invite_invalid')) setState({ status: 'invalid' })
+        else setState({ status: 'error', network: isApiError(e, 'network') })
       })
     return () => controller.abort()
   }, [code, attempt])
@@ -41,7 +42,11 @@ function RegisterByInvite({ code }: { code: string }) {
     return (
       <PageError
         title="Не удалось проверить приглашение"
-        text="Нет соединения с сервером. Проверьте интернет и попробуйте ещё раз"
+        text={
+          state.network
+            ? 'Нет соединения с сервером. Проверьте интернет и попробуйте ещё раз'
+            : 'Не удалось проверить приглашение. Попробуйте ещё раз'
+        }
         action={
           <Button
             size="l"

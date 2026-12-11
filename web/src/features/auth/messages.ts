@@ -68,6 +68,8 @@ export const DEFAULT_RETRY_AFTER = 60
 export const AUTH_TEXT = {
   invalidCredentials: 'Неверный логин или пароль',
   rateLimited: (seconds: number) => `Слишком много попыток. Попробуйте ${formatRetryIn(seconds)}`,
+  /** 429 без паузы (`retry_after: 0` или дата в прошлом). */
+  rateLimitedNow: 'Слишком много попыток. Попробуйте ещё раз',
   network: 'Нет соединения с сервером. Проверьте интернет и попробуйте ещё раз',
   loginFailed: 'Не удалось войти. Попробуйте ещё раз',
   registerFailed: 'Не удалось создать аккаунт. Попробуйте ещё раз',
