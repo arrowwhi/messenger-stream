@@ -63,6 +63,16 @@ type HTTP struct {
 	PublicOrigin string
 }
 
+// BaseURL — абсолютный внешний адрес сервиса для ссылок (гостевая ссылка
+// <BaseURL>/g/<токен>): PUBLIC_URL, а без него (только dev — в prod он
+// обязателен) — http://localhost:<HTTP_PORT>. Без завершающего «/».
+func (h HTTP) BaseURL() string {
+	if h.PublicURL != "" {
+		return strings.TrimRight(h.PublicURL, "/")
+	}
+	return "http://localhost:" + h.Port
+}
+
 // SecureCookies сообщает, ставить ли флаг Secure у cookie: да, если
 // PUBLIC_URL начинается с https.
 func (h HTTP) SecureCookies() bool {

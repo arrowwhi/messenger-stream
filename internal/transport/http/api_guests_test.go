@@ -11,10 +11,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/arrowwhi/messenger-stream/internal/config"
 	dcall "github.com/arrowwhi/messenger-stream/internal/domain/call"
 	"github.com/arrowwhi/messenger-stream/internal/domain/chat"
 	"github.com/arrowwhi/messenger-stream/internal/domain/realtime"
 	"github.com/arrowwhi/messenger-stream/internal/repository/memory"
+	"github.com/arrowwhi/messenger-stream/internal/transport/http/converter"
 	"github.com/arrowwhi/messenger-stream/internal/transport/http/middleware"
 	"github.com/arrowwhi/messenger-stream/internal/transport/schematest"
 	"github.com/arrowwhi/messenger-stream/internal/usecase/guest"
@@ -56,6 +58,7 @@ func (guestMemberRepo) Get(_ context.Context, chatID, userID int64) (chat.Member
 type recordedEvents struct {
 	mu     sync.Mutex
 	frames []string
+	last   realtime.Event
 }
 
 func (r *recordedEvents) record(conns []realtime.ConnID, e realtime.Event) {
@@ -66,6 +69,7 @@ func (r *recordedEvents) record(conns []realtime.ConnID, e realtime.Event) {
 		link = ev.Link.Token
 	}
 	r.frames = append(r.frames, fmt.Sprintf("%v:%s", conns, link))
+	r.last = e
 }
 
 func (r *recordedEvents) ToUser(context.Context, int64, realtime.Event)    {}
@@ -98,6 +102,11 @@ type guestEnv struct {
 
 func newGuestEnv(t *testing.T) *guestEnv {
 	t.Helper()
+	return newGuestEnvURL(t, guestBaseURL)
+}
+
+func newGuestEnvURL(t *testing.T, baseURL string) *guestEnv {
+	t.Helper()
 	e := &guestEnv{
 		rooms:  memory.NewCallStore(),
 		tokens: memory.NewGuestTokenStore(),
@@ -111,7 +120,7 @@ func newGuestEnv(t *testing.T) *guestEnv {
 	}
 	svc, err := guest.NewService(guest.Deps{
 		Rooms: e.rooms, Tokens: e.tokens, Chats: guestChatRepo{}, Members: guestMemberRepo{},
-		Events: e.events, PublicURL: guestBaseURL, Now: now,
+		Events: e.events, PublicURL: baseURL, Now: now,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -409,5 +418,61 @@ func TestAPI_GuestLinkErrorMapping(t *testing.T) {
 		for _, m := range []string{http.MethodGet, http.MethodPost, http.MethodDelete} {
 			expectError(t, do(h, call{method: m, target: target, token: goodToken}), tc.status, tc.code)
 		}
+	}
+}
+
+// Одновременные создание и отзыв ссылки: кадры могут прийти в любом порядке,
+// но последний разосланный call.guest_link соответствует итоговой ссылке.
+func TestAPI_GuestLinkEventsConverge(t *testing.T) {
+	for round := range 20 {
+		e := newGuestEnv(t)
+		e.join(t, 1, "a")
+		target := fmt.Sprintf("/api/chats/%d/call/guest-link", guestGroupID)
+		var wg sync.WaitGroup
+		for i := range 8 {
+			method := http.MethodPost
+			if i%2 == 1 {
+				method = http.MethodDelete
+			}
+			wg.Go(func() {
+				if rec := do(e.h, call{method: method, target: target, token: goodToken}); rec.Code >= 300 {
+					t.Errorf("%s: %d %s", method, rec.Code, rec.Body.String())
+				}
+			})
+		}
+		wg.Wait()
+
+		frames := e.events.take()
+		snap, _ := e.rooms.SnapshotByChat(guestGroupID)
+		want := "[a]:null"
+		if snap.GuestLink != nil {
+			want = "[a]:" + snap.GuestLink.Token
+		}
+		if len(frames) == 0 || frames[len(frames)-1] != want {
+			t.Fatalf("round %d: last frame of %v, want %s", round, frames, want)
+		}
+	}
+}
+
+// В dev без PUBLIC_URL адрес ссылки всё равно абсолютный (format: uri), и в
+// REST, и в кадре call.guest_link — один и тот же.
+func TestAPI_GuestLinkURLWithoutPublicURL(t *testing.T) {
+	e := newGuestEnvURL(t, config.HTTP{Port: "8080"}.BaseURL())
+	e.join(t, 1, "a")
+	rec := do(e.h, call{method: http.MethodPost, target: fmt.Sprintf("/api/chats/%d/call/guest-link", guestGroupID), token: goodToken})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create: %d %s", rec.Code, rec.Body.String())
+	}
+	schematest.ValidateJSON(t, "schemas/GuestLink.yaml", rec.Body.Bytes())
+	var link guestLinkBody
+	decodeInto(t, rec.Body.Bytes(), &link)
+	if link.URL != "http://localhost:8080/g/"+link.Token {
+		t.Errorf("url = %q", link.URL)
+	}
+	e.events.mu.Lock()
+	ev, _ := e.events.last.(dcall.GuestLinkChanged)
+	e.events.mu.Unlock()
+	if ev.Link == nil || converter.GuestLink(*ev.Link, ev.BaseURL).Url != link.URL {
+		t.Errorf("call.guest_link url differs from REST: %+v", ev)
 	}
 }

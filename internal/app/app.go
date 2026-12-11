@@ -148,7 +148,7 @@ func Run(ctx context.Context, envFile string) error {
 		Chats:     postgres.NewChatRepo(pool),
 		Members:   postgres.NewChatMemberRepo(pool),
 		Events:    hub,
-		PublicURL: cfg.HTTP.PublicURL,
+		PublicURL: cfg.HTTP.BaseURL(),
 	})
 	if err != nil {
 		return fmt.Errorf("build guest service: %w", err)
