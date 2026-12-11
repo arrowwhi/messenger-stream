@@ -30,11 +30,16 @@ type RouterDeps struct {
 // в chi — от конкретного к общему, поэтому /api/* и служебные адреса не
 // попадают в SPA.
 func RegisterRoutes(r chi.Router, d RouterDeps) {
+	// Неизвестные пути /api считаются в потолок анонимных запросов.
+	var notFound http.Handler = http.HandlerFunc(handler.APINotFound)
+	if d.API != nil {
+		notFound = d.API.RateLimits.NotFound(notFound)
+	}
 	r.Route("/api", func(api chi.Router) {
 		// Здесь — только то, что не нашёл роутер контракта (registerAPI ниже):
 		// неизвестный адрес или метод под /api.
-		api.NotFound(handler.APINotFound)
-		api.MethodNotAllowed(handler.APINotFound)
+		api.NotFound(notFound.ServeHTTP)
+		api.MethodNotAllowed(notFound.ServeHTTP)
 	})
 	registerAPI(r, d.API) // операции контракта: api_routes.go
 

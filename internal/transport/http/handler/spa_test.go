@@ -94,6 +94,36 @@ func TestSPA_MissingAssetIs404(t *testing.T) {
 	}
 }
 
+func TestSPA_ScannerPathsAre404(t *testing.T) {
+	spa := NewSPA(builtDist())
+
+	for _, target := range []string{
+		"/.env", "/dump.sql", "/wp-login.php", "/.git/config", "/wp-admin", "/wp-admin/setup",
+		"/backup/db.tar.gz", "/chats/1.php", "/favicon.ico",
+	} {
+		rec := serve(spa, http.MethodGet, target)
+		if rec.Code != http.StatusNotFound || strings.Contains(rec.Body.String(), "<html") {
+			t.Errorf("GET %s: status %d, body %q; want plain 404", target, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Маршруты фронтенда точек не содержат — по-прежнему index.html.
+	for _, target := range []string{
+		"/chats", "/chats/123", "/chats/123/info", "/settings", "/login",
+		"/register/Ab3_x-Yz09Kq7LmN2pQr4s", "/g/tok_EN-1234567890abcdef", "/unknown/page",
+	} {
+		rec := serve(spa, http.MethodGet, target)
+		if rec.Code != http.StatusOK || rec.Body.String() != testIndex {
+			t.Errorf("GET %s: status %d; want index.html", target, rec.Code)
+		}
+	}
+
+	// Существующий файл с точкой отдаётся как есть.
+	if rec := serve(spa, http.MethodGet, "/favicon.svg"); rec.Code != http.StatusOK {
+		t.Errorf("GET /favicon.svg: status %d", rec.Code)
+	}
+}
+
 func TestSPA_DoesNotInterceptServicePaths(t *testing.T) {
 	spa := NewSPA(builtDist())
 
