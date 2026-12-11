@@ -3,6 +3,7 @@ import type { S } from '@/api'
 import {
   myReaction,
   REACTION_EMOJIS,
+  withFreshReactions,
   reactionChipLabel,
   toggleReaction,
   type Reaction,
@@ -63,5 +64,34 @@ describe('reactionChipLabel', () => {
     expect(reactionChipLabel(r('👍', [2, ME]), ME)).toBe('👍 2, в том числе вы')
     expect(reactionChipLabel(r('👍', [ME]), ME)).toBe('👍 1, ваша')
     expect(reactionChipLabel(r('😂', [2, 3, 4]), ME)).toBe('😂 3')
+  })
+})
+
+describe('withFreshReactions', () => {
+  const thumbs = { emoji: '👍' as const, count: 1, user_ids: [2], mine: false }
+  const items = [
+    { id: 1, reactions: [] },
+    { id: 2, reactions: [thumbs] },
+  ]
+
+  it('заменяет изменившиеся реакции и сохраняет неизменённые объекты', () => {
+    const next = withFreshReactions(items, [
+      { id: 1, reactions: [thumbs] },
+      { id: 2, reactions: [{ ...thumbs, user_ids: [2] }] },
+    ])
+    expect(next).not.toBe(items)
+    expect(next[0]!.reactions).toEqual([thumbs])
+    expect(next[1]).toBe(items[1])
+  })
+
+  it('снимает реакцию, если на сервере её больше нет', () => {
+    const next = withFreshReactions(items, [{ id: 2, reactions: [] }])
+    expect(next[1]!.reactions).toEqual([])
+  })
+
+  it('без изменений возвращает тот же массив и не добавляет чужие сообщения', () => {
+    expect(withFreshReactions(items, [{ id: 2, reactions: [thumbs] }])).toBe(items)
+    expect(withFreshReactions(items, [{ id: 3, reactions: [thumbs] }])).toBe(items)
+    expect(withFreshReactions(items, [])).toBe(items)
   })
 })

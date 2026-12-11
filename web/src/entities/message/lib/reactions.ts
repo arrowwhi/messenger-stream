@@ -82,3 +82,38 @@ export function reactionChipLabel(reaction: Reaction, meId: number): string {
   if (!isMine(reaction, meId)) return base
   return reaction.count === 1 ? `${base}, ваша` : `${base}, в том числе вы`
 }
+
+function sameReactions(a: readonly Reaction[], b: readonly Reaction[]): boolean {
+  if (a.length !== b.length) return false
+  return a.every((r, i) => {
+    const o = b[i]!
+    return (
+      r.emoji === o.emoji &&
+      r.count === o.count &&
+      r.user_ids.length === o.user_ids.length &&
+      r.user_ids.every((id, j) => id === o.user_ids[j])
+    )
+  })
+}
+
+/**
+ * Подставить свежие реакции из `fresh` уже загруженным сообщениям окна (перечитывание
+ * после обрыва). Сообщения, которых нет в `items`, не добавляются. Если ничего не
+ * изменилось — возвращает тот же массив (без лишней перерисовки), у неизменённых
+ * сообщений сохраняется прежний объект.
+ */
+export function withFreshReactions<T extends { id: number; reactions: Reaction[] }>(
+  items: readonly T[],
+  fresh: readonly { id: number; reactions: Reaction[] }[],
+): readonly T[] {
+  if (fresh.length === 0) return items
+  const byId = new Map(fresh.map((m) => [m.id, m.reactions]))
+  let changed = false
+  const next = items.map((m) => {
+    const reactions = byId.get(m.id)
+    if (!reactions || sameReactions(m.reactions, reactions)) return m
+    changed = true
+    return { ...m, reactions }
+  })
+  return changed ? next : items
+}
