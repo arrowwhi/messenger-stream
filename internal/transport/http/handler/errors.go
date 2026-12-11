@@ -4,6 +4,11 @@ import (
 	"errors"
 	"net/http"
 
+	openapi_types "github.com/oapi-codegen/runtime/types"
+
+	"github.com/arrowwhi/messenger-stream/internal/domain/field"
+	"github.com/arrowwhi/messenger-stream/internal/domain/user"
+
 	"github.com/arrowwhi/messenger-stream/internal/pkg/logger"
 	"github.com/arrowwhi/messenger-stream/internal/transport/http/converter"
 	"github.com/arrowwhi/messenger-stream/internal/transport/http/dto"
@@ -42,7 +47,20 @@ var errorMappers = []func(error) (int, dto.Error, bool){
 
 // RequestErrorHandler — strict-сервер не смог разобрать тело запроса (не JSON,
 // не те типы): 400 bad_request. Текст ошибки и тело в лог не пишутся.
-func RequestErrorHandler(w http.ResponseWriter, r *http.Request, _ error) {
+//
+// Исключение — поле формата email (openapi_types.Email): его UnmarshalJSON
+// проверяет адрес прямо при разборе тела и возвращает сентинел
+// types.ErrValidationEmail, который encoding/json пробрасывает, а
+// сгенерированный код оборачивает через %w. Это ошибка значения поля, а не
+// формы запроса, поэтому — 422 validation_failed с fields.email, как при
+// проверке в usecase. В теле запросов контракта такое поле одно —
+// RegisterRequest.email; пустая строка тоже сюда (нет email — это null).
+func RequestErrorHandler(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, openapi_types.ErrValidationEmail) {
+		status, body, _ := converter.UserError(user.Fields(map[string]error{"email": field.ErrInvalidFormat}))
+		writeErrorBody(w, r, status, body)
+		return
+	}
 	WriteError(w, r, http.StatusBadRequest, dto.ErrorCodeBadRequest, converter.MsgBadRequest)
 }
 

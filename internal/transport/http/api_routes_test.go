@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/arrowwhi/infrastructure/observability/health"
+	"go.uber.org/mock/gomock"
 
 	"github.com/arrowwhi/messenger-stream/internal/config"
 	"github.com/arrowwhi/messenger-stream/internal/domain/field"
@@ -20,6 +21,7 @@ import (
 	"github.com/arrowwhi/messenger-stream/internal/transport/http/handler"
 	"github.com/arrowwhi/messenger-stream/internal/transport/schematest"
 	"github.com/arrowwhi/messenger-stream/internal/usecase/auth"
+	"github.com/arrowwhi/messenger-stream/internal/usecase/auth/mocks"
 )
 
 const (
@@ -247,6 +249,23 @@ func TestAPI_Register(t *testing.T) {
 		http.StatusNotFound, "invite_invalid")
 	expectError(t, do(h, call{method: http.MethodPost, target: "/api/auth/register", body: `{"login":`}),
 		http.StatusBadRequest, "bad_request")
+
+	// Email проверяется уже при разборе тела (openapi_types.Email), но это
+	// ошибка поля: 422 с fields.email, как у PATCH /api/me. Пустая строка —
+	// тоже ошибка: «нет email» в контракте — null.
+	for _, email := range []string{`"bad"`, `""`, `"user@example.org."`, `"a..b@example.org"`} {
+		in := `{"invite_code":"aW52aXRlQ29kZTAwMDAx","name":"Маша","login":"masha","password":"correct-horse","email":` + email + `}`
+		errObj = expectError(t, do(h, call{method: http.MethodPost, target: "/api/auth/register", body: in}),
+			http.StatusUnprocessableEntity, "validation_failed")
+		if fields, _ := errObj["fields"].(map[string]any); fields["email"] != "invalid_format" || len(fields) != 1 {
+			t.Errorf("email %s: fields = %v", email, errObj["fields"])
+		}
+	}
+	got = auth.RegisterInput{}
+	nullEmail := `{"invite_code":"aW52aXRlQ29kZTAwMDAx","name":"Маша","login":"masha","password":"correct-horse","email":null}`
+	if rec := do(h, call{method: http.MethodPost, target: "/api/auth/register", body: nullEmail}); rec.Code != http.StatusCreated || got.Email != "" {
+		t.Errorf("register with null email: %d %s, input %+v", rec.Code, rec.Body.String(), got)
+	}
 	expectError(t, do(h, call{method: http.MethodPost, target: "/api/auth/register"}),
 		http.StatusBadRequest, "bad_request")
 }
@@ -481,4 +500,44 @@ func TestAPI_UnimplementedAndUnknown(t *testing.T) {
 	if rec := do(h, call{method: http.MethodGet, target: "/register/abc"}); rec.Code != http.StatusOK || rec.Body.String() != testIndex {
 		t.Errorf("SPA: %d %q", rec.Code, rec.Body.String())
 	}
+}
+
+// Email, который проходил простые правила, но не сериализуется (net/mail),
+// раньше сохранялся и ронял /api/me и вход в 500. Теперь сценарий профиля
+// (настоящий auth.Service; репозиторий до него не доходит) отвечает 422, и
+// профиль остаётся доступен.
+func TestAPI_UpdateMeRejectsUnserializableEmail(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	hasher := mocks.NewMockPasswordHasher(ctrl)
+	hasher.EXPECT().Hash(gomock.Any()).Return("$dummy", nil)
+	svc, err := auth.NewService(auth.Deps{
+		Users:    mocks.NewMockUserRepository(ctrl), // вызовов не ожидается
+		Sessions: mocks.NewMockSessionRepository(ctrl),
+		Invites:  mocks.NewMockInviteRepository(ctrl),
+		Tx:       mocks.NewMockTransactor(ctrl),
+		Hasher:   hasher,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeAuth{updateMe: func(in auth.ProfileInput) (user.User, error) {
+		return svc.UpdateMe(context.Background(), annaU.ID, in)
+	}}
+	h := newAPIHandler(t, f, APIDeps{})
+
+	for _, email := range []string{"user@example.org.", "a..b@example.org", "a,b@example.org"} {
+		errObj := expectError(t, do(h, call{
+			method: http.MethodPatch, target: "/api/me", token: goodToken,
+			body: `{"email":"` + email + `"}`,
+		}), http.StatusUnprocessableEntity, "validation_failed")
+		if fields, _ := errObj["fields"].(map[string]any); fields["email"] != "invalid_format" {
+			t.Errorf("PATCH email %q: fields = %v", email, errObj["fields"])
+		}
+	}
+
+	rec := do(h, call{method: http.MethodGet, target: "/api/me", token: goodToken})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/me after rejected PATCH: %d %s", rec.Code, rec.Body.String())
+	}
+	schematest.ValidateJSON(t, "schemas/Me.yaml", rec.Body.Bytes())
 }
