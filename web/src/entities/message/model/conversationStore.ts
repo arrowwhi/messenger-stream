@@ -1,0 +1,341 @@
+// Сообщения открытого чата: окно истории, его края, неотправленные сообщения.
+//
+// Окно — непрерывный кусок истории `items` по возрастанию id. Оно может быть оторвано
+// от конца (`hasMoreAfter`): так открывается чат с непрочитанными (`around`), так же
+// будет работать переход к цитате. Пока окно оторвано, новые сообщения в него не
+// вставляются — их покажет догрузка вниз или «вниз» (`jumpToLatest`).
+//
+// Неотправленные (`pending`) лежат отдельно по чатам и в ленте всегда идут в конце,
+// в порядке ввода. Их отправку ведёт features/send-message, здесь — только состояние.
+
+import { create } from 'zustand'
+import { api, historyEdges, isAborted, isApiError, mergeById, type S } from '@/api'
+import type { ConversationStatus, EdgeStatus, PendingMessage } from './types'
+
+/** Размер страницы истории. */
+export const PAGE_SIZE = 50
+
+export interface OpenParams {
+  /** `Chat.unread_count`: если > 0 — открыть окно вокруг указателя прочтения. */
+  unreadCount: number
+  /** `Chat.my_last_read_message_id`. */
+  myLastReadId: number
+}
+
+export interface ConversationState {
+  chatId: number | null
+  status: ConversationStatus
+  /** Ошибка открытия (для `error`). */
+  error: unknown
+  items: S['Message'][]
+  hasMoreBefore: boolean
+  hasMoreAfter: boolean
+  olderStatus: EdgeStatus
+  newerStatus: EdgeStatus
+  /** Указатель прочтения на момент открытия (разделитель «Непрочитанные»); null — без него. */
+  unreadAfterId: number | null
+  /** Счётчик замен окна целиком (открытие, «вниз»): лента по нему решает, куда прокрутить. */
+  windowSeq: number
+  /** Неотправленные по чатам, в порядке ввода. */
+  pending: Record<number, PendingMessage[]>
+  /** Последний запрос не дошёл до сервера (`network`); сбрасывается первым удачным. */
+  networkDown: boolean
+}
+
+export interface ConversationActions {
+  open(chatId: number, params: OpenParams): Promise<void>
+  /** Повторить открытие после ошибки. */
+  retryOpen(): Promise<void>
+  close(): void
+  loadOlder(): Promise<void>
+  loadNewer(): Promise<void>
+  /** Заменить окно последними сообщениями (окно оторвано от конца). */
+  jumpToLatest(): Promise<void>
+  /** После восстановления связи: догрузить новое, пока `has_more_after`. */
+  catchUp(): Promise<void>
+  /**
+   * Сообщение пришло (ответ REST или `message.new`): снимает неотправленное с тем же
+   * `client_id` и вставляет в окно, если оно открыто на этом чате и стоит у конца.
+   */
+  receive(message: S['Message'], meId: number): void
+  /** Реакции сообщения изменились (`message.reaction`). */
+  setReactions(chatId: number, messageId: number, reactions: S['Reaction'][]): void
+  /** Чат стал недоступен (`chat.removed`, 404). */
+  markUnavailable(chatId: number): void
+  addPending(message: PendingMessage): void
+  updatePending(chatId: number, clientId: string, patch: Partial<PendingMessage>): void
+  removePending(chatId: number, clientId: string): void
+  setNetworkDown(down: boolean): void
+}
+
+const initialWindow = {
+  chatId: null,
+  status: 'idle',
+  error: null,
+  items: [],
+  hasMoreBefore: false,
+  hasMoreAfter: false,
+  olderStatus: 'idle',
+  newerStatus: 'idle',
+  unreadAfterId: null,
+} satisfies Partial<ConversationState>
+
+/** Чат недоступен: его нет или мы больше не участник. */
+function isUnavailableError(e: unknown): boolean {
+  return isApiError(e, 'not_found') || isApiError(e, 'forbidden')
+}
+
+export const useConversationStore = create<ConversationState & ConversationActions>()((
+  set,
+  get,
+) => {
+  // Отмена запросов окна: новое открытие или «вниз» отменяет всё, что шло по старому окну.
+  let controller = new AbortController()
+  let lastOpen: { chatId: number; params: OpenParams } | null = null
+
+  const restart = () => {
+    controller.abort()
+    controller = new AbortController()
+    return controller.signal
+  }
+
+  /** Ошибка запроса окна: отмена — тишина, network — флаг «нет связи». */
+  const noteError = (e: unknown) => {
+    if (isApiError(e, 'network')) set({ networkDown: true })
+  }
+
+  const noteSuccess = () => {
+    if (get().networkDown) set({ networkDown: false })
+  }
+
+  return {
+    ...initialWindow,
+    windowSeq: 0,
+    pending: {},
+    networkDown: false,
+
+    async open(chatId, params) {
+      lastOpen = { chatId, params }
+      const signal = restart()
+      const unreadAfterId = params.unreadCount > 0 ? params.myLastReadId : null
+      set({ ...initialWindow, chatId, status: 'loading', unreadAfterId })
+      try {
+        const page = await api.messages.list(
+          chatId,
+          unreadAfterId !== null
+            ? { around: unreadAfterId, limit: PAGE_SIZE }
+            : { limit: PAGE_SIZE },
+          { signal },
+        )
+        if (signal.aborted) return
+        noteSuccess()
+        set((s) => ({
+          status: 'ready',
+          items: page.items,
+          hasMoreBefore: page.has_more_before,
+          hasMoreAfter: page.has_more_after,
+          windowSeq: s.windowSeq + 1,
+        }))
+      } catch (e) {
+        if (isAborted(e) || signal.aborted) return
+        noteError(e)
+        if (isUnavailableError(e)) set({ status: 'unavailable', error: e })
+        else set({ status: 'error', error: e })
+      }
+    },
+
+    async retryOpen() {
+      if (lastOpen) await get().open(lastOpen.chatId, lastOpen.params)
+    },
+
+    close() {
+      controller.abort()
+      lastOpen = null
+      set({ ...initialWindow })
+    },
+
+    async loadOlder() {
+      const { chatId, status, items, hasMoreBefore, hasMoreAfter, olderStatus } = get()
+      if (chatId === null || status !== 'ready' || olderStatus === 'loading') return
+      const { older } = historyEdges(items, {
+        has_more_before: hasMoreBefore,
+        has_more_after: hasMoreAfter,
+      })
+      if (!older) return
+      const signal = controller.signal
+      set({ olderStatus: 'loading' })
+      try {
+        const page = await api.messages.list(chatId, { ...older, limit: PAGE_SIZE }, { signal })
+        if (signal.aborted) return
+        noteSuccess()
+        set((s) => ({
+          items: mergeById(s.items, page.items),
+          hasMoreBefore: page.has_more_before,
+          olderStatus: 'idle',
+        }))
+      } catch (e) {
+        if (isAborted(e) || signal.aborted) return
+        noteError(e)
+        set({ olderStatus: 'error' })
+      }
+    },
+
+    async loadNewer() {
+      const { chatId, status, items, hasMoreBefore, hasMoreAfter, newerStatus } = get()
+      if (chatId === null || status !== 'ready' || newerStatus === 'loading') return
+      const { newer } = historyEdges(items, {
+        has_more_before: hasMoreBefore,
+        has_more_after: hasMoreAfter,
+      })
+      if (!newer) return
+      const signal = controller.signal
+      set({ newerStatus: 'loading' })
+      try {
+        const page = await api.messages.list(chatId, { ...newer, limit: PAGE_SIZE }, { signal })
+        if (signal.aborted) return
+        noteSuccess()
+        set((s) => ({
+          items: mergeById(s.items, page.items),
+          hasMoreAfter: page.has_more_after,
+          newerStatus: 'idle',
+        }))
+      } catch (e) {
+        if (isAborted(e) || signal.aborted) return
+        noteError(e)
+        set({ newerStatus: 'error' })
+      }
+    },
+
+    async jumpToLatest() {
+      const { chatId, status } = get()
+      if (chatId === null || status !== 'ready') return
+      const signal = restart()
+      set({ newerStatus: 'loading' })
+      try {
+        const page = await api.messages.list(chatId, { limit: PAGE_SIZE }, { signal })
+        if (signal.aborted) return
+        noteSuccess()
+        set((s) => ({
+          items: page.items,
+          hasMoreBefore: page.has_more_before,
+          hasMoreAfter: page.has_more_after,
+          olderStatus: 'idle',
+          newerStatus: 'idle',
+          windowSeq: s.windowSeq + 1,
+        }))
+      } catch (e) {
+        if (isAborted(e) || signal.aborted) return
+        noteError(e)
+        set({ newerStatus: 'error' })
+      }
+    },
+
+    async catchUp() {
+      const { chatId, status } = get()
+      if (chatId === null) return
+      if (status === 'error') {
+        await get().retryOpen()
+        return
+      }
+      if (status !== 'ready' || get().hasMoreAfter) return
+      const signal = controller.signal
+      // Догружаем хвост страницами, пока сервер говорит, что есть ещё.
+      for (;;) {
+        const { items } = get()
+        const last = items.at(-1)
+        try {
+          const page = await api.messages.list(
+            chatId,
+            last ? { after: last.id, limit: PAGE_SIZE } : { limit: PAGE_SIZE },
+            { signal },
+          )
+          if (signal.aborted) return
+          noteSuccess()
+          set((s) => ({ items: mergeById(s.items, page.items) }))
+          if (!page.has_more_after || page.items.length === 0) return
+        } catch (e) {
+          if (isAborted(e) || signal.aborted) return
+          noteError(e)
+          if (isUnavailableError(e)) get().markUnavailable(chatId)
+          return
+        }
+      }
+    },
+
+    receive(message, meId) {
+      const { chatId, status, hasMoreAfter } = get()
+      if (message.author_id === meId && message.client_id) {
+        get().removePending(message.chat_id, message.client_id)
+      }
+      if (message.chat_id !== chatId || status !== 'ready' || hasMoreAfter) return
+      set((s) => ({ items: mergeById(s.items, [message]) }))
+    },
+
+    setReactions(chatId, messageId, reactions) {
+      if (get().chatId !== chatId) return
+      set((s) => {
+        const index = s.items.findIndex((m) => m.id === messageId)
+        if (index < 0) return s
+        const items = s.items.slice()
+        items[index] = { ...items[index]!, reactions }
+        return { items }
+      })
+    },
+
+    markUnavailable(chatId) {
+      if (get().chatId !== chatId) return
+      controller.abort()
+      set({ status: 'unavailable', items: [] })
+    },
+
+    addPending(message) {
+      set((s) => ({
+        pending: {
+          ...s.pending,
+          [message.chatId]: [...(s.pending[message.chatId] ?? []), message],
+        },
+      }))
+    },
+
+    updatePending(chatId, clientId, patch) {
+      set((s) => {
+        const list = s.pending[chatId]
+        if (!list?.some((p) => p.clientId === clientId)) return s
+        return {
+          pending: {
+            ...s.pending,
+            [chatId]: list.map((p) => (p.clientId === clientId ? { ...p, ...patch } : p)),
+          },
+        }
+      })
+    },
+
+    removePending(chatId, clientId) {
+      set((s) => {
+        const list = s.pending[chatId]
+        if (!list?.some((p) => p.clientId === clientId)) return s
+        const next = list.filter((p) => p.clientId !== clientId)
+        const pending = { ...s.pending }
+        if (next.length) pending[chatId] = next
+        else delete pending[chatId]
+        return { pending }
+      })
+    },
+
+    setNetworkDown(down) {
+      if (get().networkDown !== down) set({ networkDown: down })
+    },
+  }
+})
+
+const NO_PENDING: PendingMessage[] = []
+
+/** Неотправленные сообщения чата в порядке ввода. */
+export function usePendingMessages(chatId: number | null): PendingMessage[] {
+  return useConversationStore((s) =>
+    chatId === null ? NO_PENDING : (s.pending[chatId] ?? NO_PENDING),
+  )
+}
+
+/** Состояние стора вне React (для отправки и событий). */
+export const getConversation = () => useConversationStore.getState()
