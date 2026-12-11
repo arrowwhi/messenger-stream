@@ -39,7 +39,7 @@ jobs:
           go-version-file: go.mod
           cache: true
       # Docker на раннере ubuntu-latest уже есть — testcontainers поднимет postgres:17-alpine.
-      - run: go test -race -count=1 -tags=integration ./internal/repository/...
+      - run: go test -race -count=1 -tags=integration ./internal/...
 
   api:
     name: API contracts (spec lint, generated code up to date)
