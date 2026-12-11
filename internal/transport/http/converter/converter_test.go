@@ -75,16 +75,28 @@ func TestUserAndMe(t *testing.T) {
 }
 
 func TestInvite(t *testing.T) {
-	active := converter.Invite(user.Invite{ID: 8, Code: "bmV3SW52aXRlQ29kZTAy", CreatedBy: 1, CreatedAt: t0}, nil)
-	if active.Status != dto.InviteStatusActive || active.UsedBy != nil || active.UsedAt != nil {
-		t.Errorf("active invite = %+v", active)
+	active, err := converter.Invite(user.Invite{ID: 8, Code: "bmV3SW52aXRlQ29kZTAy", CreatedBy: 1, CreatedAt: t0}, nil)
+	if err != nil || active.Status != dto.InviteStatusActive || active.UsedBy != nil || active.UsedAt != nil {
+		t.Errorf("active invite = %+v, %v", active, err)
 	}
 	usedAt := t0.Add(time.Hour)
-	used := converter.Invite(user.Invite{ID: 7, Code: "aW52aXRlQ29kZTAwMDAx", CreatedBy: 1, CreatedAt: t0, UsedBy: 2, UsedAt: &usedAt}, &oleg)
-	if used.Status != dto.InviteStatusUsed || used.UsedBy == nil || used.UsedBy.Id != 2 || used.UsedAt == nil {
-		t.Errorf("used invite = %+v", used)
+	used, err := converter.Invite(user.Invite{ID: 7, Code: "aW52aXRlQ29kZTAwMDAx", CreatedBy: 1, CreatedAt: t0, UsedBy: 2, UsedAt: &usedAt}, &oleg)
+	if err != nil || used.Status != dto.InviteStatusUsed || used.UsedBy == nil || used.UsedBy.Id != 2 || used.UsedAt == nil {
+		t.Errorf("used invite = %+v, %v", used, err)
 	}
 	schematest.Validate(t, "openapi.yaml#/components/schemas/InviteList", dto.InviteList{Items: []dto.Invite{active, used}})
+}
+
+// Отозванный инвайт не выдаётся за активный.
+func TestInviteRevoked(t *testing.T) {
+	revokedAt := t0.Add(time.Hour)
+	got, err := converter.Invite(user.Invite{ID: 9, Code: "cmV2b2tlZEludml0ZTAx", CreatedBy: 1, CreatedAt: t0, RevokedAt: &revokedAt}, nil)
+	if !errors.Is(err, converter.ErrInviteRevoked) {
+		t.Fatalf("Invite(revoked) error = %v, want ErrInviteRevoked", err)
+	}
+	if got != (dto.Invite{}) {
+		t.Errorf("Invite(revoked) = %+v, want zero value", got)
+	}
 }
 
 func TestTextMessage(t *testing.T) {
