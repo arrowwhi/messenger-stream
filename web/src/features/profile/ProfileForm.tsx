@@ -8,6 +8,7 @@ import {
 } from 'react'
 import { fieldErrors, isApiError, type Body, type S } from '@/api'
 import { useSessionStore } from '@/entities/session'
+import { userColorKey } from '@/entities/user'
 import { useIsMobile } from '@/shared/hooks/useBreakpoint'
 import { Avatar, Button, TextField, toast } from '@/shared/ui'
 import {
@@ -151,7 +152,7 @@ function ProfileFormInner({ user }: { user: S['Me'] }) {
   return (
     <form className={styles.form} onSubmit={handleSubmit} onKeyDown={handleKeyDown} noValidate>
       <div className={styles.identity}>
-        <Avatar name={preview} colorKey={String(user.id)} size={72} />
+        <Avatar name={preview} colorKey={userColorKey(user.id)} size={72} />
       </div>
       <TextField
         ref={nameRef}

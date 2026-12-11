@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import { useNavigate } from 'react-router'
 import { api, fieldErrors, isAborted, isApiError, type S } from '@/api'
+import { chatColorKey } from '@/entities/chat'
 import { useSessionStore } from '@/entities/session'
 import {
   checkGroupTitle,
@@ -159,7 +160,7 @@ export function ChatDetails({ chatId }: { chatId: number }) {
     return (
       <div className={styles.details}>
         <div className={styles.hero}>
-          <Avatar name={peer?.name ?? '?'} colorKey={String(peer?.id ?? chat.id)} size={72} />
+          <Avatar name={peer?.name ?? '?'} colorKey={chatColorKey(chat)} size={72} />
           <h3 className={styles.name}>{peer?.name ?? 'Пользователь'}</h3>
           {peer && <p className={styles.sub}>@{peer.login}</p>}
         </div>
@@ -284,7 +285,7 @@ function GroupDetails({ chat, me, onLocal, onServer, onLeaving, onLeft }: GroupD
   return (
     <div className={styles.details}>
       <div className={styles.hero}>
-        <Avatar name={chat.title ?? 'Группа'} colorKey={String(chat.id)} size={72} />
+        <Avatar name={chat.title ?? 'Группа'} colorKey={chatColorKey(chat)} size={72} />
         <GroupTitle chat={chat} editable={isOwner} onLocal={onLocal} onServer={onServer} />
         <p className={styles.sub}>{membersCountText(count)}</p>
       </div>

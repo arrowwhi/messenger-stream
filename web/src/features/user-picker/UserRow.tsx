@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
 import type { S } from '@/api'
+import { userColorKey } from '@/entities/user'
 import { Avatar, CheckCircle, Icon, Skeleton, Spinner, type IconName } from '@/shared/ui'
 import styles from './UserPicker.module.css'
 
@@ -12,7 +13,7 @@ interface UserInfoProps {
 function UserInfo({ user, tags }: UserInfoProps) {
   return (
     <>
-      <Avatar name={user.name} colorKey={String(user.id)} size={40} />
+      <Avatar name={user.name} colorKey={userColorKey(user.id)} size={40} />
       <span className={styles.text}>
         <span className={styles.nameLine}>
           <span className={styles.name}>{user.name}</span>
