@@ -54,6 +54,35 @@ const engine = createCallEngine({ signaling: callChannel })
 
 `engine.dispose()` — при выходе пользователя из аккаунта / размонтировании.
 
+### Как подключено в приложении (Ф11)
+
+- **Адаптер** `features/call/engine` — `createCallController({ engine, channel, guestLinks, … })`
+  собирает из движка `CallController` Ф9 (таблица ниже) и добавляет то, чего в движке нет:
+  личный вызов (`invite` → фаза `ringing`, `cancelInvite`, итоги `declined` / `no_answer` / `busy` /
+  `cancelled`), `IncomingCallController` (`call.ring` + `ready.ringing`, снятие по `call.ended` и
+  `expires_at`, `accept` / `decline`), чат звонка (`call.chat*`, статусы по `client_id`), гостевую
+  ссылку (`api.calls.guestLink` + `call.guest_link` из `call.state`). Снимок мемоизирован
+  (структурное переиспользование), подписчики зовутся только при реальных изменениях.
+  `channel` — `Pick<CallChannel, 'on' | 'onReady' | 'request'>`; тесты — `createCallController.test.ts`
+  (подставной канал `testing.ts`, без сети).
+- **Слой** `app/call/CallLayer.tsx` — отдельный чанк, грузится только при `VITE_CALLS_ENABLED=1`
+  (`app/call/CallShell.tsx`, условие сворачивается Rollup'ом: при `0` чанка нет). На сессию: движок +
+  адаптер, разбор при выходе из аккаунта. Отдаёт каркасу слоты `callStage` / `callBar` через лёгкий
+  мост `features/call-entry` (zustand без кода звонка) — его же читает кнопка в шапке чата
+  (группа — «Войти в звонок»/«Начать звонок», личный — «Позвонить», свой звонок — «Развернуть
+  звонок», звонок в другом чате — неактивна). `ready.ringing`/`call.ring`, пришедшие до загрузки
+  чанка, копит `features/call-entry/ringBuffer.ts` (стартует в `app/session/sessionEffects.ts`).
+  Тест `app/call/callChunk.test.ts` следит, что код звонка не попадает в основной бандл.
+- **Гость (Ф10)** — тот же `createCallController`, только `incoming: false`, `guestLinks: null`,
+  без `resolveChat` (название — из `call.state.title`); движок — с
+  `getIceServers: () => api.calls.iceServers({ guestToken })`, канал — `callChannel` после
+  `connectGuest(token)`.
+- **Подставной режим** (`npm run dev:mock`): звонки ведёт `mocks/ws/calls.ts` поверх `MockRoom` —
+  одна комната на чат, общая для вкладок через Web Lock (`stream-mock-calls-host`, ведущая вкладка) и
+  `BroadcastChannel` (`stream-mock-calls`). Личный вызов, `busy`, `no_answer` (45 с), `call.summary`,
+  `ready.calls` / `ready.ringing`, `call.chat`. ICE в подставном режиме — пустой список серверов.
+  Гостевая ссылка и системные сообщения о звонке в чате не моделируются.
+
 ## Состояние
 
 `engine.store` — zustand vanilla. В React: `useCallStore(engine.store, (s) => s.phase)`.
