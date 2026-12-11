@@ -61,28 +61,28 @@ function clearAll(): void {
   for (const chatId of chats) publish(chatId)
 }
 
-tapFrames(
-  (frame) => {
-    switch (frame.type) {
-      case 'ready':
-        meId = frame.payload.user_id
-        // После обрыва «печатает…» могло устареть — начинаем с чистого листа.
-        clearAll()
-        break
-      case 'chat.typing':
-        start(frame.payload.chat_id, frame.payload.user_id)
-        break
-      case 'message.new':
-        // Сообщение пришло — автор больше не печатает.
-        stop(frame.payload.message.chat_id, frame.payload.message.author_id)
-        break
-    }
-  },
-  () => {
-    meId = null
-    clearAll()
-  },
-)
+tapFrames((frame) => {
+  switch (frame.type) {
+    case 'ready':
+      meId = frame.payload.user_id
+      // После обрыва «печатает…» могло устареть — начинаем с чистого листа.
+      clearAll()
+      break
+    case 'chat.typing':
+      start(frame.payload.chat_id, frame.payload.user_id)
+      break
+    case 'message.new':
+      // Сообщение пришло — автор больше не печатает.
+      stop(frame.payload.message.chat_id, frame.payload.message.author_id)
+      break
+  }
+}, resetTyping)
+
+/** Сбросить «печатает…» и текущего пользователя (выход из сессии). */
+export function resetTyping(): void {
+  meId = null
+  clearAll()
+}
 
 /**
  * Сообщить, что я печатаю в чате: шлёт кадр `typing` не чаще раза в 3 с на чат.

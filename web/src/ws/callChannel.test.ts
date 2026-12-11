@@ -53,8 +53,8 @@ interface SignalingChannel {
 interface RealtimeSource {
   subscribe(fn: (frame: ServerMessage, info: { recovered: boolean }) => void): () => void
   send(frame: ClientMessage): boolean
-  status(): 'online' | 'reconnecting'
-  onStatus(fn: (s: 'online' | 'reconnecting') => void): () => void
+  status(): 'connecting' | 'online' | 'reconnecting'
+  onStatus(fn: (s: 'connecting' | 'online' | 'reconnecting') => void): () => void
 }
 
 const asSignaling: SignalingChannel = callChannel
@@ -78,14 +78,14 @@ describe('формы для соседей', () => {
     })
   })
 
-  it('статус источника для shared/realtime: open → online, прочее → reconnecting', () => {
+  it('статус источника для shared/realtime: open → online, idle/connecting → connecting, прочее → reconnecting', () => {
     expect(toRealtimeStatus({ kind: 'open' })).toBe('online')
-    expect(toRealtimeStatus({ kind: 'connecting' })).toBe('reconnecting')
+    expect(toRealtimeStatus({ kind: 'connecting' })).toBe('connecting')
     expect(toRealtimeStatus({ kind: 'reconnecting', attempt: 1, nextAt: null })).toBe(
       'reconnecting',
     )
     expect(toRealtimeStatus({ kind: 'offline' })).toBe('reconnecting')
     expect(toRealtimeStatus({ kind: 'closed', reason: 'auth' })).toBe('reconnecting')
-    expect(toRealtimeStatus({ kind: 'idle' })).toBe('reconnecting')
+    expect(toRealtimeStatus({ kind: 'idle' })).toBe('connecting')
   })
 })

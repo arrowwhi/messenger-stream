@@ -3,12 +3,16 @@
 
 import type { ClientMessage, ReadyPayload, ServerMessage } from '@/api/generated/ws'
 
-/** Статус источника: соединение есть или идёт переподключение. */
-export type SourceStatus = 'online' | 'reconnecting'
+/**
+ * Статус источника: `connecting` — первое подключение ещё не завершилось, `online` —
+ * соединение есть, `reconnecting` — связь была и пропала (идёт повтор или его не будет).
+ */
+export type SourceStatus = 'connecting' | 'online' | 'reconnecting'
 
 /**
- * Статус связи для экранов: `connecting` — источник ещё не подключён (до входа и до
- * первого соединения), `offline` — браузер сообщает, что сети нет.
+ * Статус связи для экранов: `connecting` — источник не подключён или ещё ни разу не
+ * соединился (баннер «нет связи» не нужен), `reconnecting` — связь потеряна, `offline` —
+ * браузер сообщает, что сети нет.
  */
 export type RealtimeStatus = 'connecting' | 'online' | 'reconnecting' | 'offline'
 
