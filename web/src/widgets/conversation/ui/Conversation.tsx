@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react'
 import type { S } from '@/api'
 import { chatTitle, getChat } from '@/entities/chat'
 import { useConversationStore } from '@/entities/message'
-import { Composer, useResumeSending } from '@/features/send-message'
+import { Composer } from '@/features/send-message'
 import { useRealtimeStatus } from '@/shared/realtime'
 import { useConversationLive } from '../model/useConversationLive'
 import { ChatUnavailable } from './ChatUnavailable'
@@ -26,9 +26,12 @@ export function Conversation({ chat, meId }: ConversationProps) {
   const networkDown = useConversationStore((s) => s.networkDown)
   const live = useRealtimeStatus()
   const feedRef = useRef<MessageFeedHandle>(null)
+  // Начальное `connecting` (источник WS ещё не подключён) обрывом не считается: иначе в
+  // сборке без WebSocket баннер висел бы всегда. Обрыв — `reconnecting` / `offline`
+  // или запрос, не дошедший до сервера.
+  const showBanner = live === 'reconnecting' || live === 'offline' || networkDown
 
   useConversationLive(meId)
-  useResumeSending(meId)
 
   // Открыть окно: с непрочитанными — вокруг указателя прочтения, иначе последние.
   useEffect(() => {
@@ -47,7 +50,7 @@ export function Conversation({ chat, meId }: ConversationProps) {
     <section className={styles.pane} aria-label={chatTitle(chat)}>
       <ConversationHeader chat={chat} />
       {/* Поле при этом доступно: отправленное ждёт «отправляется» и уходит после восстановления */}
-      {(live !== 'online' || networkDown) && <ConnectionBanner />}
+      {showBanner && <ConnectionBanner />}
       <MessageFeed ref={feedRef} chat={chat} meId={meId} />
       <Composer
         key={chatId}
