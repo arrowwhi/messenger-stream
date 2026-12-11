@@ -27,7 +27,7 @@ export function Conversation({ chat, meId }: ConversationProps) {
   const live = useRealtimeStatus()
   const feedRef = useRef<MessageFeedHandle>(null)
 
-  useConversationLive(chatId, meId)
+  useConversationLive(meId)
   useResumeSending(meId)
 
   // Открыть окно: с непрочитанными — вокруг указателя прочтения, иначе последние.

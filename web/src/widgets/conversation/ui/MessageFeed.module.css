@@ -47,15 +47,6 @@
   margin-top: auto;
 }
 
-/*
- * Невидимые строки не рисуются; запомненная высота (auto) держит размер прокрутки
- * стабильным, когда строка уходит из видимой области.
- */
-.item {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 52px;
-}
-
 .edge {
   display: flex;
   justify-content: center;

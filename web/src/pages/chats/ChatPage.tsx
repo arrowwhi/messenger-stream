@@ -3,6 +3,7 @@ import { useParams } from 'react-router'
 import { isAborted, isApiError } from '@/api'
 import { ensureChat, useChat } from '@/entities/chat'
 import { useSessionStore } from '@/entities/session'
+import { useRealtimeEvent } from '@/shared/realtime'
 import { ChatUnavailable, Conversation, ConversationPlaceholder } from '@/widgets/conversation'
 
 /** id чата из адреса: только положительное целое, иначе null. */
@@ -23,8 +24,14 @@ function ChatScreen({ chatId, meId }: { chatId: number; meId: number }) {
     attempt: 0,
   })
 
+  // Нас удалили из группы или мы вышли: стор чатов убирает чат сам, а экран
+  // показывает «Чат недоступен», не пытаясь загрузить его снова.
+  useRealtimeEvent('chat.removed', ({ chat_id }) => {
+    if (chat_id === chatId) setLoad((s) => ({ ...s, state: 'unavailable' }))
+  })
+
   useEffect(() => {
-    if (known) return
+    if (known || load.state === 'unavailable') return
     let active = true
     ensureChat(chatId).catch((e: unknown) => {
       if (!active || isAborted(e)) return
@@ -34,10 +41,10 @@ function ChatScreen({ chatId, meId }: { chatId: number; meId: number }) {
     return () => {
       active = false
     }
-  }, [chatId, known, load.attempt])
+  }, [chatId, known, load.attempt, load.state])
 
-  if (chat) return <Conversation key={chatId} chat={chat} meId={meId} />
   if (load.state === 'unavailable') return <ChatUnavailable />
+  if (chat) return <Conversation key={chatId} chat={chat} meId={meId} />
   if (load.state === 'error') {
     return (
       <ConversationPlaceholder

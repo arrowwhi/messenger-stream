@@ -2,14 +2,18 @@
 // разделитель непрочитанных, кнопка «вниз», учёт прочтения.
 //
 // Виртуализации нет намеренно: страницы по 50, текстовые пузыри, даже 1000+ строк
-// браузер держит спокойно; строкам задан `content-visibility: auto`, чтобы невидимые не
-// рисовались. Виртуализация ломает якорение прокрутки и поиск по странице (Ctrl+F).
+// браузер держит спокойно, а виртуализация ломает удержание прокрутки и поиск по
+// странице (Ctrl+F). `content-visibility: auto` у строк тоже не используется: высоты
+// невидимых строк уточняются только при прокрутке к ним, и лента «прыгает» при
+// прокрутке вверх и при вставке старых сообщений (проверено в Chrome).
 //
 // Прокрутка:
 // - открытие с непрочитанными — к разделителю «Непрочитанные сообщения», иначе вниз;
-// - подгрузка старых — позиция держится по первой строке, которая была сверху до вставки
-//   (замер до вставки, восстановление в useLayoutEffect после); если браузер уже сдвинул
-//   прокрутку сам (overflow-anchor), поправка равна нулю;
+// - подгрузка старых — замер первой видимой строки до вставки (подписка на стор, DOM ещё
+//   прежний) и возврат её на то же место после (useLayoutEffect, до показа кадра).
+//   Поправка считается по экранному положению строки, поэтому со встроенным якорением
+//   браузера (overflow-anchor) не складывается: если браузер уже сдвинул, она нулевая;
+//   а изменения высоты выше экрана после вставки (имена, шрифт) держит уже он;
 // - новые сообщения — вниз, только если пользователь был у низа (порог 80 px);
 //   своё отправленное — вниз всегда.
 
@@ -24,12 +28,7 @@ import {
   type Ref,
 } from 'react'
 import type { S } from '@/api'
-import {
-  buildFeed,
-  useConversationStore,
-  usePendingMessages,
-  type FeedRow,
-} from '@/entities/message'
+import { buildFeed, useConversationStore, usePendingMessages } from '@/entities/message'
 import { useReadTracking } from '@/features/read-tracking'
 import { retryMessage } from '@/features/send-message'
 import { Button, CountBadge, Divider, EmptyState, Icon, Skeleton, Spinner } from '@/shared/ui'
@@ -53,13 +52,26 @@ export interface MessageFeedProps {
   ref?: Ref<MessageFeedHandle>
 }
 
-function anchorKey(rows: FeedRow[]): string | null {
-  for (const row of rows) if (row.type === 'message' || row.type === 'system') return row.key
-  return null
+/** Первая видимая строка ленты и её отступ от верха видимой области. */
+interface VisibleAnchor {
+  key: string
+  top: number
 }
 
 function rowNode(list: HTMLElement | null, key: string): HTMLElement | null {
   return list?.querySelector<HTMLElement>(`[data-row-key="${CSS.escape(key)}"]`) ?? null
+}
+
+/** Замер до вставки: первая строка, видимая в ленте, и её положение на экране. */
+function captureAnchor(scroller: HTMLElement, list: HTMLElement | null): VisibleAnchor | null {
+  if (!list) return null
+  const top = scroller.getBoundingClientRect().top
+  for (const node of list.children) {
+    const rect = node.getBoundingClientRect()
+    const key = (node as HTMLElement).dataset.rowKey
+    if (rect.bottom > top && key) return { key, top: rect.top - top }
+  }
+  return null
 }
 
 function FeedSkeleton() {
@@ -112,6 +124,7 @@ export function MessageFeed({ chat, meId, ref }: MessageFeedProps) {
     [items, pending, meId, unreadAfterId, chat.others_last_read_message_id],
   )
 
+  const hasRows = rows.length > 0
   const scrollerRef = useRef<HTMLDivElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
@@ -122,14 +135,18 @@ export function MessageFeed({ chat, meId, ref }: MessageFeedProps) {
   const stick = useRef(true)
   /** Своё отправлено — после ближайшей отрисовки прокрутить вниз. */
   const forceBottom = useRef(false)
-  /** Последняя известная прокрутка (обновляется в onScroll). */
-  const scrollTop = useRef(0)
-  /** Первая строка окна до изменения и её положение относительно видимой области. */
-  const anchor = useRef<{ key: string; offsetTop: number } | null>(null)
+  /** Замер перед вставкой старых сообщений (см. подписку на стор ниже). */
+  const anchor = useRef<VisibleAnchor | null>(null)
   /** Окно, для которого уже выставлена начальная прокрутка. */
   const positionedSeq = useRef(0)
   const firstPositioning = useRef(true)
   const hasMoreAfterRef = useRef(hasMoreAfter)
+  /**
+   * Строка, которую держим у верха после открытия (разделитель непрочитанных), пока
+   * пользователь сам не тронет ленту: высоты строк уточняются после первой отрисовки
+   * (шрифт, имена авторов), и без этого разделитель уезжает.
+   */
+  const pin = useRef<string | null>(null)
   const topVisible = useRef(false)
   const bottomVisible = useRef(false)
 
@@ -146,7 +163,6 @@ export function MessageFeed({ chat, meId, ref }: MessageFeedProps) {
     const el = scrollerRef.current
     if (!el) return
     el.scrollTop = el.scrollHeight
-    scrollTop.current = el.scrollTop
   }, [])
 
   useImperativeHandle(
@@ -161,10 +177,21 @@ export function MessageFeed({ chat, meId, ref }: MessageFeedProps) {
     [jumpToLatest],
   )
 
+  const alignPin = useCallback(() => {
+    const el = scrollerRef.current
+    const node = pin.current ? rowNode(listRef.current, pin.current) : null
+    if (!el || !node) return
+    el.scrollTop = Math.max(0, node.offsetTop - 8)
+  }, [])
+
+  /** Пользователь сам взялся за ленту — больше не держим разделитель. */
+  const releasePin = () => {
+    pin.current = null
+  }
+
   const onScroll = () => {
     const el = scrollerRef.current
     if (!el) return
-    scrollTop.current = el.scrollTop
     const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < BOTTOM_THRESHOLD
     stick.current = atBottom && !hasMoreAfterRef.current
     setNearBottom(atBottom)
@@ -185,45 +212,63 @@ export function MessageFeed({ chat, meId, ref }: MessageFeedProps) {
         : null
       firstPositioning.current = false
       if (divider) {
-        el.scrollTop = Math.max(0, divider.offsetTop - 8)
-        scrollTop.current = el.scrollTop
+        pin.current = 'unread'
         stick.current = false
+        alignPin()
       } else {
+        pin.current = null
         stick.current = !hasMoreAfter
         scrollToBottom()
       }
       forceBottom.current = false
     } else {
       const prev = anchor.current
+      anchor.current = null
       const node = prev ? rowNode(listRef.current, prev.key) : null
-      if (prev && node && node.offsetTop !== prev.offsetTop) {
-        // Сверху вставили строки: вернуть первую прежнюю строку на её место на экране.
-        // Если браузер уже сдвинул прокрутку сам, разница будет нулевой.
-        el.scrollTop = node.offsetTop - (prev.offsetTop - scrollTop.current)
-        scrollTop.current = el.scrollTop
+      if (prev && node) {
+        // Сверху вставили строки: вернуть замеренную строку на её место на экране.
+        const top = node.getBoundingClientRect().top - el.getBoundingClientRect().top
+        el.scrollTop += top - prev.top
       }
-      if (forceBottom.current || stick.current) {
+      if (forceBottom.current) pin.current = null
+      if (pin.current) {
+        alignPin()
+      } else if (forceBottom.current || stick.current) {
         forceBottom.current = false
         scrollToBottom()
       }
     }
+  }, [rows, status, windowSeq, hasMoreAfter, scrollToBottom, alignPin])
 
-    const key = anchorKey(rows)
-    const node = key ? rowNode(listRef.current, key) : null
-    anchor.current = key && node ? { key, offsetTop: node.offsetTop } : null
-  }, [rows, status, windowSeq, hasMoreAfter, scrollToBottom])
+  // Замер до вставки старых сообщений. Подписка стора вызывается синхронно в set(), до
+  // перерисовки React, — DOM ещё прежний, и замер точный при любой прокрутке.
+  useEffect(
+    () =>
+      useConversationStore.subscribe((next, prev) => {
+        const first = next.items[0]
+        const before = prev.items[0]
+        if (next.items === prev.items || next.windowSeq !== prev.windowSeq) return
+        if (!first || !before || first.id >= before.id) return
+        const el = scrollerRef.current
+        if (el) anchor.current = captureAnchor(el, listRef.current)
+      }),
+    [],
+  )
 
-  // Высота содержимого меняется и без новых строк (шрифт, content-visibility, реакции):
-  // если держимся низа — остаёмся внизу.
+  // Высота содержимого меняется и без новых строк (шрифт, имена, реакции), высота ленты —
+  // при росте поля ввода: если держимся низа — остаёмся внизу.
   useEffect(() => {
     const content = contentRef.current
     if (!content) return
     const observer = new ResizeObserver(() => {
-      if (stick.current) scrollToBottom()
+      if (pin.current) alignPin()
+      else if (stick.current) scrollToBottom()
     })
     observer.observe(content)
+    // Сама лента тоже меняет высоту: растёт поле ввода, появляется баннер связи.
+    if (scrollerRef.current) observer.observe(scrollerRef.current)
     return () => observer.disconnect()
-  }, [status, scrollToBottom])
+  }, [status, hasRows, scrollToBottom, alignPin])
 
   // Подгрузка у краёв: сторожки сверху и снизу.
   const maybeLoad = useCallback(() => {
@@ -257,6 +302,7 @@ export function MessageFeed({ chat, meId, ref }: MessageFeedProps) {
   }, [items, maybeLoad])
 
   const onDown = () => {
+    pin.current = null
     if (hasMoreAfter) {
       forceBottom.current = true
       void jumpToLatest()
@@ -303,7 +349,7 @@ export function MessageFeed({ chat, meId, ref }: MessageFeedProps) {
         </div>
         <div ref={listRef} className={styles.list}>
           {rows.map((row) => (
-            <div key={row.key} className={styles.item} data-row-key={row.key}>
+            <div key={row.key} data-row-key={row.key}>
               {row.type === 'day' && <Divider label={row.label} className={styles.divider} />}
               {row.type === 'unread' && (
                 <Divider
@@ -351,6 +397,10 @@ export function MessageFeed({ chat, meId, ref }: MessageFeedProps) {
         aria-busy={status === 'loading' || olderStatus === 'loading' || undefined}
         tabIndex={0}
         onScroll={onScroll}
+        onWheel={releasePin}
+        onTouchStart={releasePin}
+        onPointerDown={releasePin}
+        onKeyDown={releasePin}
       >
         <div
           className={styles.column}
