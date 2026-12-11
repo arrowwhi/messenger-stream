@@ -204,10 +204,20 @@ function pushSystem(chat: SeedChat, authorId: number, system: S['SystemEvent']):
     system,
     reactions: [],
     client_id: null,
-    created_at: now(),
+    created_at: nextMessageTime(),
   }
   state.messages.push(message)
   return message
+}
+
+/**
+ * Время нового сообщения: растёт вместе с id — не раньше последнего сообщения
+ * (+1 с), даже если оно «в будущем».
+ */
+function nextMessageTime(): string {
+  const lastAt = Date.parse(state.messages.at(-1)?.created_at ?? '')
+  const at = Number.isNaN(lastAt) ? Date.now() : Math.max(Date.now(), lastAt + 1000)
+  return new Date(at).toISOString()
 }
 
 /** Случайная строка base64url — код инвайта. */
@@ -322,10 +332,6 @@ export const db = {
         ? chat.memberIds.filter((id) => id !== chat.ownerId)
         : []
 
-    // Время растёт вместе с id: не раньше последнего сообщения, даже если оно «в будущем».
-    const lastAt = Date.parse(state.messages.at(-1)?.created_at ?? '')
-    const createdAt = Number.isNaN(lastAt) ? Date.now() : Math.max(Date.now(), lastAt + 1000)
-
     const message: S['Message'] = {
       id: state.nextMessageId++,
       chat_id: chatId,
@@ -336,7 +342,7 @@ export const db = {
       system: null,
       reactions: [],
       client_id: opts.clientId ?? null,
-      created_at: new Date(createdAt).toISOString(),
+      created_at: nextMessageTime(),
     }
     state.messages.push(message)
     if (opts.clientId !== undefined) state.clientIds.set(`${authorId}:${opts.clientId}`, message.id)
