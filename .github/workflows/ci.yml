@@ -63,7 +63,7 @@ jobs:
       - run: make gen-check
 
   frontend:
-    name: Frontend (lint, typecheck, test, build)
+    name: Frontend (lint, typecheck, build)
     runs-on: ubuntu-latest
     defaults:
       run:

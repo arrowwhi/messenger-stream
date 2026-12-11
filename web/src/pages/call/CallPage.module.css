@@ -1,0 +1,16 @@
+.ended {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  background: var(--bg-app);
+}
+
+/* Гость: звонок на всю ширину окна, без остального приложения */
+.guest {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
+  background: var(--bg-app);
+  overflow: hidden;
+}

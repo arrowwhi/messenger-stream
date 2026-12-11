@@ -1,0 +1,193 @@
+/* Окно 400 с затемнением (Тень/L) */
+.dialog {
+  width: min(var(--layout-modal-s), calc(100% - 32px));
+  max-width: none;
+  max-height: calc(100dvh - 32px);
+  padding: 0;
+  border: 1px solid var(--border-raised);
+  border-radius: var(--radius-lg);
+  background: var(--bg-raised);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-l);
+  overflow: auto;
+}
+
+.dialog[open] {
+  animation: card-in var(--duration-base) var(--easing-out);
+}
+
+.dialog::backdrop {
+  background: var(--bg-overlay);
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-6);
+  padding: var(--space-8) var(--space-6) var(--space-6);
+}
+
+.who {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  max-width: 100%;
+  text-align: center;
+}
+
+.avatar {
+  margin-bottom: var(--space-3);
+}
+
+.whoText {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.name {
+  max-width: 100%;
+  overflow: hidden;
+  font: var(--text-title-l);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.subtitle {
+  color: var(--text-secondary);
+  font: var(--text-small);
+}
+
+.actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-3);
+  width: 100%;
+}
+
+@keyframes card-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+}
+
+/* Мобильный: на весь экран, кнопки внизу */
+@media (max-width: 767px) {
+  .dialog {
+    width: 100%;
+    height: 100dvh;
+    max-height: 100dvh;
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+  }
+
+  .card {
+    justify-content: space-between;
+    min-height: 100%;
+    padding: calc(var(--space-12) + env(safe-area-inset-top)) var(--layout-page-padding)
+      calc(var(--space-8) + env(safe-area-inset-bottom));
+  }
+
+  .who {
+    flex: 1;
+    justify-content: center;
+  }
+}
+
+/* Низкий экран: две колонки — аватар и имя слева, кнопки справа */
+@media (max-height: 499px) {
+  .dialog {
+    width: min(640px, calc(100% - 32px));
+    height: fit-content;
+    max-height: calc(100dvh - 16px);
+    margin: auto;
+    border: 1px solid var(--border-raised);
+    border-radius: var(--radius-lg);
+  }
+
+  .card {
+    flex-direction: row;
+    justify-content: space-between;
+    min-height: 0;
+    padding: var(--space-5) var(--space-6);
+  }
+
+  .who {
+    flex-direction: row;
+    flex: 1;
+    gap: var(--space-4);
+    text-align: left;
+  }
+
+  .avatar {
+    margin: 0;
+  }
+
+  .actions {
+    display: flex;
+    flex-direction: column;
+    width: auto;
+  }
+}
+
+/* Компактный тост-вызов (вы уже в звонке): десктоп — справа сверху, мобильный — сверху */
+.toast {
+  position: fixed;
+  top: calc(var(--layout-callbar-height) + var(--space-3) + env(safe-area-inset-top));
+  right: var(--space-4);
+  z-index: var(--z-toast);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  width: min(360px, calc(100% - 32px));
+  padding: var(--space-3);
+  border: 1px solid var(--border-raised);
+  border-radius: var(--radius-lg);
+  background: var(--bg-raised);
+  box-shadow: var(--shadow-m);
+  animation: card-in var(--duration-base) var(--easing-out);
+}
+
+.toastWho {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.toastText {
+  min-width: 0;
+}
+
+.toastName {
+  overflow: hidden;
+  font: var(--text-body-accent);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.toastActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.toastActions > :last-child {
+  flex: 1 1 auto;
+}
+
+@media (max-width: 767px) {
+  .toast {
+    right: var(--space-2);
+    left: var(--space-2);
+    width: auto;
+  }
+}
