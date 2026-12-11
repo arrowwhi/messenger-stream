@@ -232,6 +232,25 @@ func (s *CallStore) ExpireLost(now time.Time) []call.Result {
 	return out
 }
 
+// CloseAll — см. call.Store.
+func (s *CallStore) CloseAll(reason call.EndReason, now time.Time) []call.Result {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	out := make([]call.Result, 0, len(s.rooms))
+	for _, r := range s.rooms {
+		var lastUserID int64
+		for _, p := range r.Peers {
+			if !p.IsGuest {
+				lastUserID = p.UserID
+				break
+			}
+		}
+		out = append(out, call.Result{Events: s.closeRoom(nil, r, lastUserID, reason, now)})
+	}
+	return out
+}
+
 // SetMedia — см. call.Store.
 func (s *CallStore) SetMedia(conn call.ConnID, callID call.ID, muted, micAvailable bool) (call.Result, error) {
 	s.mu.Lock()

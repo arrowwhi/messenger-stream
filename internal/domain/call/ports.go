@@ -81,6 +81,11 @@ type Store interface {
 	// Seat — место соединения; удерживаемое после обрыва место по старому
 	// соединению не находится.
 	Seat(conn ConnID) (Seat, bool)
+	// CloseAll закрывает все комнаты с причиной reason (остановка сервера):
+	// по Result на комнату с единственным событием CallEnded, Remaining — все
+	// места. LastUserID — первый по порядку входа пользователь комнаты (0 —
+	// одни гости).
+	CloseAll(reason EndReason, now time.Time) []Result
 }
 
 // ChatReader читает чат (chat.ChatStore.Get): нет — chat.ErrChatNotFound.
@@ -98,4 +103,25 @@ type MemberReader interface {
 // user.ErrNotFound.
 type UserReader interface {
 	ByID(ctx context.Context, id int64) (user.User, error)
+}
+
+// Порты сигнализации (usecase call.Signaling): кому рассылать и куда писать
+// итог звонка.
+
+// MemberLister — id участников чата для call.summary (chat.MemberStore.IDs):
+// нет чата — chat.ErrChatNotFound.
+type MemberLister interface {
+	IDs(ctx context.Context, chatID int64) ([]int64, error)
+}
+
+// UserChatLister — id чатов, где состоит пользователь (для ready.calls).
+type UserChatLister interface {
+	ChatIDs(ctx context.Context, userID int64) ([]int64, error)
+}
+
+// CallRecorder пишет итог звонка системным сообщением в чат и рассылает
+// message.new (usecase chat.Service.AddCallRecord): вставка сериализована
+// с обычными сообщениями блокировкой строки чата.
+type CallRecorder interface {
+	AddCallRecord(ctx context.Context, chatID, authorID int64, ev chat.SystemEvent) error
 }

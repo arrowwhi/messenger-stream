@@ -53,6 +53,9 @@ type conn struct {
 	bucket  tokenBucket
 	strikes strikeWindow
 	typing  map[int64]time.Time // чат → когда рассылали typing
+	// buckets — свои лимиты частоты команд с OwnRateLimit (call.signal);
+	// заводятся при первой такой команде.
+	buckets map[dto.Type]*tokenBucket
 }
 
 // newConn создаёт соединение; его контекст наследует контекст запроса и поля

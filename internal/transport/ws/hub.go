@@ -28,6 +28,8 @@ const (
 	DefaultStrikeLimit      = 20
 	DefaultStrikeWindow     = 10 * time.Second
 	DefaultTypingInterval   = time.Second
+	DefaultSignalRateLimit  = 50
+	DefaultSignalRateBurst  = 200
 	DefaultMaxConns         = 512
 	DefaultMaxConnsPerUser  = 8
 	DefaultMaxPendingGuests = 32
@@ -67,6 +69,11 @@ type HubConfig struct {
 	// StrikeLimit отказов по частоте за StrikeWindow — закрытие 4429.
 	StrikeLimit  int
 	StrikeWindow time.Duration
+	// SignalRateLimit и SignalRateBurst — свой token bucket call.signal на
+	// соединение (RegisterCalls): установка mesh-соединений шлёт пачку SDP и
+	// ICE-кандидатов, которая не должна упираться в общий лимит.
+	SignalRateLimit float64
+	SignalRateBurst int
 	// TypingInterval — typing рассылается не чаще раза в этот срок на пару
 	// (соединение, чат); чаще — ack без рассылки.
 	TypingInterval time.Duration
@@ -106,6 +113,8 @@ func (c HubConfig) withDefaults() HubConfig {
 	setDefault(&c.StrikeLimit, DefaultStrikeLimit)
 	setDefault(&c.StrikeWindow, DefaultStrikeWindow)
 	setDefault(&c.TypingInterval, DefaultTypingInterval)
+	setDefault(&c.SignalRateLimit, DefaultSignalRateLimit)
+	setDefault(&c.SignalRateBurst, DefaultSignalRateBurst)
 	setDefault(&c.MaxConns, DefaultMaxConns)
 	setDefault(&c.MaxConnsPerUser, DefaultMaxConnsPerUser)
 	setDefault(&c.MaxPendingGuests, DefaultMaxPendingGuests)
@@ -139,12 +148,18 @@ type Deps struct {
 	Sessions SessionChecker
 	// Cookies выставляет продлённую cookie сессии в ответе на апгрейд.
 	Cookies middleware.Cookies
+	// PublicURL — внешний адрес сервиса (PUBLIC_URL) для полной гостевой
+	// ссылки в call.state; пусто — ссылка относительная.
+	PublicURL string
 }
 
 // handlerEntry — зарегистрированный обработчик команды.
 type handlerEntry struct {
 	fn         HandlerFunc
 	allowGuest bool
+	// rate и burst > 0 — свой лимит частоты команды вместо общего.
+	rate  float64
+	burst int
 }
 
 // Hub — WebSocket-хаб: принимает соединения /ws и /ws/guest, держит реестр
@@ -240,7 +255,7 @@ func NewHub(deps Deps, cfg HubConfig) (*Hub, error) {
 
 		closedSessions: make(map[int64]time.Time),
 		pongFrame:      pong,
-		event:          converter.Event,
+		event:          converter.Events{PublicURL: deps.PublicURL}.Event,
 	}
 	h.Handle(dto.TypePing, h.handlePing, AllowGuest())
 	h.Handle(dto.TypeTyping, h.handleTyping)
@@ -253,6 +268,18 @@ type HandleOption func(*handlerEntry)
 // AllowGuest разрешает команду гостю (по умолчанию гостю — forbidden).
 func AllowGuest() HandleOption {
 	return func(e *handlerEntry) { e.allowGuest = true }
+}
+
+// OwnRateLimit — у команды свой token bucket на соединение (rate в секунду,
+// всплеск burst) вместо общего лимита кадров: её поток не вытесняет
+// остальные команды и не упирается в общий лимит. Отказы считаются в общую
+// серию до 4429. rate или burst ≤ 0 — общий лимит.
+func OwnRateLimit(rate float64, burst int) HandleOption {
+	return func(e *handlerEntry) {
+		if rate > 0 && burst > 0 {
+			e.rate, e.burst = rate, burst
+		}
+	}
 }
 
 // Handle регистрирует обработчик команды t. Вызывается до первого

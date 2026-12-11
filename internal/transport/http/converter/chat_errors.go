@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/arrowwhi/messenger-stream/internal/domain/call"
 	"github.com/arrowwhi/messenger-stream/internal/domain/chat"
 	"github.com/arrowwhi/messenger-stream/internal/transport/http/dto"
 	chatuc "github.com/arrowwhi/messenger-stream/internal/usecase/chat"
@@ -51,12 +52,16 @@ func ChatError(err error) (status int, body dto.Error, ok bool) {
 	return 0, dto.Error{}, false
 }
 
-// ChatList — страница чатов глазами viewerID; next пуст — null. Сводки
-// звонков пока не подставляются (call: null) — их добавит этап звонков.
-func ChatList(views []chat.View, next string, viewerID int64) (dto.ChatList, error) {
+// ChatList — страница чатов глазами viewerID; next пуст — null. calls —
+// сводки идущих звонков по id чата (нет в карте — call: null).
+func ChatList(views []chat.View, next string, viewerID int64, calls map[int64]call.Summary) (dto.ChatList, error) {
 	out := dto.ChatList{Items: make([]dto.Chat, 0, len(views)), NextCursor: pageCursorOrNull(next)}
 	for _, v := range views {
-		c, err := Chat(v, nil, viewerID)
+		var summary *call.Summary
+		if s, ok := calls[v.Chat.ID]; ok {
+			summary = &s
+		}
+		c, err := Chat(v, summary, viewerID)
 		if err != nil {
 			return dto.ChatList{}, err
 		}

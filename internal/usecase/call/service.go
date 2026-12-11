@@ -171,6 +171,11 @@ func (s *Service) RemoveUser(_ context.Context, chatID, userID int64) call.Resul
 	return s.rooms.RemoveUser(chatID, userID, s.now())
 }
 
+// CloseAll закрывает все комнаты с причиной ended (остановка сервера).
+func (s *Service) CloseAll(_ context.Context) []call.Result {
+	return s.rooms.CloseAll(call.EndEnded, s.now())
+}
+
 // Snapshot — копия комнаты; нет — call.ErrCallNotFound.
 func (s *Service) Snapshot(_ context.Context, callID call.ID) (call.Snapshot, error) {
 	snap, ok := s.rooms.Snapshot(callID)
