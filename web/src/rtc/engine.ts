@@ -124,8 +124,33 @@ interface PeerInfo {
 const TICK_MS = 200
 const STATS_EVERY = 10 // каждые 2 с
 const LEAVE_TIMEOUT_MS = 2_000
-/** Сколько помнить звонок, из которого вышли, чтобы не подхватить его запоздалый call.state. */
-const LEFT_CALL_MEMORY_MS = 10_000
+/**
+ * Сколько ждать запоздалого ответа на `call.join`, отклонённый без кода (таймаут при живом
+ * канале): пришедший за это время `call.state` считаем ответом на него, а не входом Ф11.
+ */
+const LOST_JOIN_WINDOW_MS = 10_000
+
+/**
+ * Отправленный движком `call.join`. Сервер отвечает на команды по порядку: `ack`, затем
+ * `call.state` (или `error`), поэтому `call.state` относится к самому раннему записанному
+ * входу, на который пришёл ack. Вход «брошен», если с его отправки поколение сменилось.
+ */
+interface JoinRecord {
+  gen: number
+  /** Куда входили: `chat:<id>` или `guest` — тот же ли это звонок, что текущий вход. */
+  key: string
+  isRejoin: boolean
+  /** `pending` — ждём ответ; `acked` — ack пришёл, ждём call.state; `lost` — отклонён без кода. */
+  status: 'pending' | 'acked' | 'lost'
+  callId: string | null
+  lostAt: number
+  /** call.leave по этому входу уже отправлен. */
+  released: boolean
+}
+
+function targetKey(t: JoinTarget): string {
+  return 'chatId' in t ? `chat:${t.chatId}` : 'guest'
+}
 
 export function createCallEngine(deps: CallEngineDeps): CallEngine {
   return new Engine(deps)
@@ -151,13 +176,10 @@ class Engine implements CallEngine {
    * входа сверяют его после каждого `await` и молча прекращаются, если звонок уже другой.
    */
   private gen = 0
-  /**
-   * Звонки, из которых мы только что вышли (id → до какого момента помнить): их запоздалые
-   * `call.state` не подхватываем. Окно ограничено, чтобы не мешать честному повторному входу.
-   */
-  private leftCalls = new Map<string, number>()
-  /** Вышли, пока `call.join` был в пути: пришедший следом `call.state` — от него, не от Ф11. */
-  private abandonedJoins = 0
+  /** Входы, на которые ещё ждём `call.state` (по порядку отправки). */
+  private joins: JoinRecord[] = []
+  /** `peer_id` мест брошенных входов: их `call.peer.left {replaced}` — не про наше место. */
+  private abandonedPeerIds = new Set<string>()
   /** Повторный `call.screen.start` после повторного входа ещё не подтверждён. */
   private screenResuming = false
   private withoutMic = false
@@ -280,9 +302,7 @@ class Engine implements CallEngine {
     const phase = this.state().phase
     if (phase === 'idle' || phase === 'ended') return
     this.leaving = true
-    if (callId) this.rememberLeft(callId)
-    // call.join в пути: его ack и call.state придут уже после выхода (см. sendJoin и onState).
-    if (this.joinInFlight) this.abandonedJoins++
+    // call.join в пути: его ack и call.state придут уже после выхода — см. sendJoin и onState.
     const req = callId
       ? this.sig.request('call.leave', { call_id: callId }).then(
           () => undefined,
@@ -392,6 +412,7 @@ class Engine implements CallEngine {
   }
 
   stopScreenShare(): void {
+    this.screenResuming = false
     if (!this.screenTrack) return
     this.dropLocalScreen()
     if (this.callId) this.sig.request('call.screen.stop', { call_id: this.callId }).catch(() => {})
@@ -429,21 +450,38 @@ class Engine implements CallEngine {
     this.counters.joins++
     if (!isRejoin) this.patch({ phase: 'joining' })
     const payload = 'chatId' in target ? { chat_id: target.chatId } : {}
+    const rec: JoinRecord = {
+      gen,
+      key: targetKey(target),
+      isRejoin,
+      status: 'pending',
+      callId: null,
+      lostAt: 0,
+      released: false,
+    }
+    // Без открытого канала запрос до сервера не дойдёт — и ответа на него ждать нечего.
+    const wasOpen = this.sig.status ? isOpenStatus(this.sig.status()) : true
+    this.joins.push(rec)
     try {
       const ack = await this.sig.request('call.join', payload)
+      rec.status = 'acked'
+      rec.callId = ack.call_id ?? null
       if (gen !== this.gen) {
-        // Вышли, пока шёл вход: сервер всё же дал место — освобождаем его.
-        if (ack.call_id) this.leaveAbandoned(ack.call_id)
+        // Вышли, пока шёл вход: сервер всё же дал место — освобождаем его (если не входим снова).
+        this.releaseAbandoned(rec)
         return
       }
       if (ack.call_id && !this.callId) this.callId = ack.call_id
     } catch (e) {
-      if (gen !== this.gen) {
-        if (this.abandonedJoins > 0) this.abandonedJoins--
-        return
-      }
-      this.rejoinPending = false
       const code = signalingErrorCode(e)
+      if (code || !wasOpen) this.forgetJoin(rec)
+      else {
+        // Таймаут или обрыв: сервер мог вход и выполнить — ответ (call.state) может ещё прийти.
+        rec.status = 'lost'
+        rec.lostAt = Date.now()
+      }
+      if (gen !== this.gen) return
+      this.rejoinPending = false
       if (this.state().phase === 'ended') return
       if (code === 'room_full') this.end('room_full')
       else if (code === 'call_ended' || code === 'not_found') this.end('ended')
@@ -460,30 +498,50 @@ class Engine implements CallEngine {
     }
   }
 
+  private forgetJoin(rec: JoinRecord): void {
+    const i = this.joins.indexOf(rec)
+    if (i >= 0) this.joins.splice(i, 1)
+  }
+
   /**
-   * Освободить место в звонке, из которого мы уже вышли локально. Сервер снова посадил нас туда
-   * (ack или call.state запоздавшего входа), поэтому call.leave шлём каждый раз: повтор для
-   * уже свободного места вернёт безвредную ошибку `not_in_call`.
+   * `call.state`, пришедший в ответ на наш `call.join`: самый ранний вход с ack, иначе —
+   * самый ранний отклонённый без кода в пределах окна. `null` — вход сделал не движок (Ф11).
    */
-  private leaveAbandoned(callId: string): void {
-    if (this.abandonedJoins > 0) this.abandonedJoins--
-    this.rememberLeft(callId)
-    this.log(`left call ${callId} that was joined after leave()`)
-    this.sig.request('call.leave', { call_id: callId }).catch(() => {})
-  }
-
-  private rememberLeft(callId: string): void {
-    this.leftCalls.set(callId, Date.now() + LEFT_CALL_MEMORY_MS)
-  }
-
-  private recentlyLeft(callId: string): boolean {
+  private takeJoinFor(): JoinRecord | null {
     const now = Date.now()
-    for (const [id, until] of this.leftCalls) if (until <= now) this.leftCalls.delete(id)
-    return this.leftCalls.has(callId)
+    this.joins = this.joins.filter(
+      (r) => r.status !== 'lost' || now - r.lostAt < LOST_JOIN_WINDOW_MS,
+    )
+    const rec =
+      this.joins.find((r) => r.status === 'acked') ??
+      this.joins.find((r) => r.status === 'lost') ??
+      null
+    if (rec) this.forgetJoin(rec)
+    return rec
+  }
+
+  /**
+   * Освободить место брошенного входа. Не шлём `call.leave`, если движок уже входит (или вошёл)
+   * в тот же звонок: сервер сам заменит прежнее место новым, а `call.leave` по общему `call_id`
+   * групповой комнаты мог бы освободить и новое.
+   */
+  private releaseAbandoned(rec: JoinRecord, callId = rec.callId): void {
+    if (rec.released || !callId) return
+    const entering =
+      this.callId === callId ||
+      this.joins.some(
+        (r) => r !== rec && r.gen === this.gen && r.status !== 'lost' && r.key === rec.key,
+      )
+    if (entering) return
+    rec.released = true
+    this.log(`releasing place in ${callId} from an abandoned call.join`)
+    this.sig.request('call.leave', { call_id: callId }).catch(() => {})
   }
 
   private onReady(recovered: boolean, callIds: string[]): void {
     if (!recovered) return
+    // Новое соединение после обрыва: ответы на команды старого уже не придут.
+    this.joins = []
     const phase = this.state().phase
     if (phase === 'active' || phase === 'reconnecting' || phase === 'joining') {
       if (this.callId && !callIds.includes(this.callId)) {
@@ -498,6 +556,7 @@ class Engine implements CallEngine {
   }
 
   private onDisconnect(): void {
+    this.joins = []
     const phase = this.state().phase
     // Медиасоединения не трогаем: звук обычно продолжает идти.
     if (phase === 'active' || phase === 'joining') this.patch({ phase: 'reconnecting' })
@@ -507,13 +566,20 @@ class Engine implements CallEngine {
 
   private async onState(st: CallState): Promise<void> {
     const phase = this.state().phase
-    if (phase === 'idle' || phase === 'ended') {
-      // Запоздалый call.state звонка, из которого мы уже вышли (в том числе call.join, отправленный
-      // до выхода), не подхватываем — иначе микрофон захватится без жеста и место останется занятым.
-      if (this.recentlyLeft(st.call_id) || this.abandonedJoins > 0) {
-        this.leaveAbandoned(st.call_id)
+    const rec = this.takeJoinFor()
+    if (rec) {
+      const abandoned = rec.gen !== this.gen
+      // Отклонённый без кода первый вход: пользователь уже видит `failed` — молча не входим.
+      // Отклонённый повторный вход при `reconnecting` — это наш текущий вход, принимаем.
+      const stale = rec.status === 'lost' && !(rec.isRejoin && phase === 'reconnecting')
+      if (abandoned || stale) {
+        // Ответ на брошенный вход (в любой фазе, в том числе после нового входа): не принимаем —
+        // иначе возьмём чужое место и микрофон без жеста; место освобождаем.
+        this.abandonedPeerIds.add(st.self_peer_id)
+        this.releaseAbandoned(rec, st.call_id)
         return
       }
+      if (rec.status === 'lost') this.rejoinPending = true
     }
     const wasRejoin = this.rejoinPending
     if (this.callId && st.call_id !== this.callId && this.rejoinPending) {
@@ -657,6 +723,8 @@ class Engine implements CallEngine {
   }
 
   private onPeerLeft(callId: string, peerId: string, reason: 'left' | 'lost' | 'replaced'): void {
+    // Место брошенного входа, заменённое новым входом, — не наше текущее.
+    if (this.abandonedPeerIds.delete(peerId)) return
     if (callId !== this.callId) return
     if (peerId === this.selfPeerId) {
       if (reason === 'replaced' && this.rejoinPending) return // наше же место, заменённое повторным входом
@@ -1096,8 +1164,9 @@ class Engine implements CallEngine {
     const track = this.screenTrack
     try {
       await this.sig.request('call.screen.start', { call_id: callId })
-      if (gen !== this.gen || this.screenTrack !== track) return
+      if (gen !== this.gen) return
       this.screenResuming = false
+      if (this.screenTrack !== track) return // пользователь сам остановил показ
       this.patch({ screen: { ...this.state().screen, sharerPeerId: this.selfPeerId } })
       this.refreshScreenStream()
     } catch (e) {

@@ -224,31 +224,109 @@ describe('выход во время входа', () => {
     expect(room.peers()).toHaveLength(1)
   })
 
-  it('вход в тот же звонок не движком (Ф11) после окна подхватывается, внутри окна — нет', async () => {
-    const { room, engine, channel, devices } = setup()
-    const other = rawConn(2)
-    room.handle(other.conn, { type: 'call.join', id: 'j', payload: { chat_id: 10 } })
+  it('выйти и сразу войти, пока первый call.join без ответа: итог active, место одно', async () => {
+    const { room, engine, channel, events } = setup()
+    channel.latencyMs = 20
+    void engine.join({ chatId: 10 })
+    await until(() => engine.store.getState().phase === 'joining')
+    await engine.leave()
     await engine.join({ chatId: 10 })
     await until(() => engine.store.getState().phase === 'active')
-    const callId = engine.store.getState().callId!
+    await settle(150)
+    const st = engine.store.getState()
+    expect(st.phase).toBe('active')
+    expect(st.endReason).toBeNull()
+    expect(room.peers()).toHaveLength(1)
+    expect(room.peers()[0]!.peer_id).toBe(st.selfPeerId)
+    expect(events.filter((e) => e.type === 'error')).toEqual([])
+  })
+
+  it('выйти и войти во время запроса микрофона: итог active, первый поток остановлен', async () => {
+    const { room, engine, devices } = setup()
+    devices.autoAnswer = false
+    const first = engine.join({ chatId: 10 })
     await engine.leave()
-    await until(() => room.peers().length === 1)
+    const second = engine.join({ chatId: 10 })
+    expect(devices.mics).toHaveLength(2)
+    devices.answerMic(0)
+    devices.answerMic(1)
+    await Promise.all([first, second])
+    await until(() => engine.store.getState().phase === 'active')
+    await settle(60)
+    expect(room.peers()).toHaveLength(1)
+    expect(room.peers()[0]!.peer_id).toBe(engine.store.getState().selfPeerId)
+    expect(devices.mics[0]!.track.stops).toBe(1)
+    expect(devices.mics[1]!.track.readyState).toBe('live')
+  })
 
-    // Сразу после выхода: запоздалый call.state этого звонка не подхватываем и освобождаем место.
-    await channel.request('call.join', { chat_id: 10 }).catch(() => {})
-    await until(() => room.peers().length === 1)
-    await settle()
+  it('вход вне движка (Ф11) сразу после выхода подхватывается', async () => {
+    const { room, engine, channel } = setup()
+    await engine.join({ chatId: 10 })
+    await until(() => engine.store.getState().phase === 'active')
+    await engine.leave()
+    await until(() => room.peers().length === 0)
+    await channel.request('call.join', { chat_id: 10 })
+    await until(() => engine.store.getState().phase === 'active')
+    expect(room.peers()).toHaveLength(1)
+    expect(room.peers()[0]!.peer_id).toBe(engine.store.getState().selfPeerId)
+  })
+})
+
+describe('call.join, отклонённый без кода, а сервером выполненный', () => {
+  /** Первый call.join «теряется»: уходит на сервер, но запрос отклоняется как по таймауту. */
+  function loseFirstJoin(channel: ReturnType<typeof setup>['channel']) {
+    const request = channel.request.bind(channel)
+    let lost = false
+    channel.request = ((type: Parameters<typeof request>[0], payload: never) => {
+      const p = request(type, payload)
+      if (type !== 'call.join' || lost) return p
+      lost = true
+      p.catch(() => {})
+      return Promise.reject(new Error('таймаут'))
+    }) as typeof channel.request
+  }
+
+  it('первый вход в failed: запоздалый call.state не принимается, место освобождается', async () => {
+    const { room, engine, channel, devices } = setup()
+    loseFirstJoin(channel)
+    await engine.join({ chatId: 10 })
+    expect(engine.store.getState().phase).toBe('failed')
+    await settle(60)
+    expect(engine.store.getState().phase).toBe('failed')
+    expect(engine.store.getState().selfPeerId).toBeNull()
+    await until(() => room.peers().length === 0)
+    expect(devices.mics).toHaveLength(1)
+  })
+
+  it('после выхода из failed: не подхватывается как вход Ф11, микрофон не запрашивается', async () => {
+    const { room, engine, channel, devices } = setup()
+    channel.latencyMs = 20
+    loseFirstJoin(channel)
+    await engine.join({ chatId: 10 })
+    expect(engine.store.getState().phase).toBe('failed')
+    await engine.leave()
+    await settle(100)
     expect(engine.store.getState().phase).toBe('ended')
+    expect(room.peers()).toHaveLength(0)
+    expect(devices.mics).toHaveLength(1)
+    expect(devices.mics[0]!.track.readyState).toBe('ended')
+  })
 
-    // Позже — это осознанный вход (например, принятый вызов): подхватываем.
+  it('вне окна ожидания call.state считается входом Ф11', async () => {
+    const { room, engine, channel } = setup()
+    channel.latencyMs = 20
+    loseFirstJoin(channel)
     const realNow = Date.now
-    Date.now = () => realNow() + 11_000
     try {
+      await engine.join({ chatId: 10 })
+      await engine.leave()
+      await settle(100) // ответ на потерянный вход пришёл и место освобождено
+      expect(room.peers()).toHaveLength(0)
+      // Запись о потерянном входе ещё не использована бы — но окно истекло.
+      Date.now = () => realNow() + 11_000
       await channel.request('call.join', { chat_id: 10 })
       await until(() => engine.store.getState().phase === 'active')
-      expect(engine.store.getState().callId).toBe(callId)
-      expect(room.peers()).toHaveLength(2)
-      expect(devices.mics.at(-1)!.track.readyState).toBe('live')
+      expect(room.peers()).toHaveLength(1)
     } finally {
       Date.now = realNow
     }
@@ -311,5 +389,25 @@ describe('показ экрана при повторном входе', () => {
     expect(st.screen.sharerPeerId).not.toBe(st.selfPeerId)
     expect(room.sharer).toBe('self_peer_id' in otherId ? otherId.self_peer_id : null)
     expect(events.some((e) => e.type === 'error')).toBe(false)
+  })
+
+  it('пользователь остановил показ, пока повторный call.screen.start ждёт ответа', async () => {
+    const { room, channel, engine } = await sharing()
+    const handle = room.handle.bind(room)
+    let held: (() => void) | null = null
+    room.handle = (conn, frame) => {
+      if (frame.type === 'call.screen.start') held = () => handle(conn, frame)
+      else handle(conn, frame)
+    }
+    channel.drop()
+    await settle(10)
+    channel.connect()
+    await until(() => held !== null)
+    engine.stopScreenShare()
+    room.handle = handle
+    held!()
+    await settle(60)
+    expect((engine as unknown as { screenResuming: boolean }).screenResuming).toBe(false)
+    expect(engine.store.getState().screen.stream).toBeNull()
   })
 })
