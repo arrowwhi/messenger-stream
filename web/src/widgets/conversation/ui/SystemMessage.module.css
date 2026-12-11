@@ -1,0 +1,13 @@
+.row {
+  display: flex;
+  justify-content: center;
+  padding: var(--space-2) var(--space-6);
+}
+
+.text {
+  max-width: 100%;
+  color: var(--text-secondary);
+  font: var(--text-caption);
+  text-align: center;
+  overflow-wrap: anywhere;
+}

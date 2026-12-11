@@ -1,0 +1,106 @@
+/*
+ * Поле сообщения (DESIGN.md §2.2 «Поле сообщения»). Стоит в потоке внизу колонки
+ * переписки, без position: fixed: экранная клавиатура уменьшает 100dvh, и поле
+ * поднимается вместе с низом колонки. Безопасную зону снизу уже учитывает AppShell.
+ */
+.root {
+  flex: none;
+  padding: var(--space-2) var(--layout-page-padding);
+  border-top: 1px solid var(--border-default);
+  background: var(--bg-surface);
+}
+
+.column {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  max-width: var(--layout-content-max);
+  margin: 0 auto;
+}
+
+/* Место под «Ответ на…» и «печатает…» */
+.top {
+  min-width: 0;
+}
+
+.row {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--space-2);
+}
+
+.field {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  border: 1px solid transparent;
+  border-radius: calc(var(--control-m) / 2);
+  background: var(--bg-subtle);
+  transition:
+    border-color var(--duration-fast) ease,
+    box-shadow var(--duration-fast) ease;
+}
+
+.field:focus-within {
+  border-color: var(--border-focus);
+  box-shadow: 0 0 0 1px var(--border-focus);
+}
+
+.field[data-invalid] {
+  border-color: var(--danger-text);
+}
+
+.field[data-invalid]:focus-within {
+  box-shadow: 0 0 0 1px var(--danger-text);
+}
+
+/* 9 + 22 + 9 = 40 (высота M); до 6 строк, дальше — прокрутка внутри */
+.input {
+  display: block;
+  width: 100%;
+  min-height: var(--control-m);
+  max-height: calc(6 * 22px + 2 * 9px);
+  padding: 9px var(--space-4);
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font: var(--text-body);
+  resize: none;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+
+.input:focus {
+  outline: none;
+}
+
+.input::placeholder {
+  color: var(--text-tertiary);
+}
+
+.counter {
+  align-self: flex-end;
+  padding: 0 var(--space-4) var(--space-1);
+  color: var(--text-tertiary);
+  font: var(--text-caption);
+  font-variant-numeric: tabular-nums;
+}
+
+.counter[data-over] {
+  color: var(--danger-text);
+}
+
+/* Мобильный: шрифт поля 16 px (iOS не масштабирует страницу), контролы L */
+@media (max-width: 767px) {
+  .field {
+    border-radius: calc(var(--control-l) / 2);
+  }
+
+  .input {
+    min-height: var(--control-l);
+    max-height: calc(6 * 24px + 2 * 12px);
+    padding: 12px var(--space-4);
+    font: var(--text-body-16);
+  }
+}
