@@ -19,12 +19,14 @@ type InviteService interface {
 
 // Invites — операции listInvites, createInvite, getInvitePreview, revokeInvite.
 type Invites struct {
-	svc InviteService
+	svc    InviteService
+	limits AuthLimiter
 }
 
-// NewInvites создаёт группу обработчиков инвайтов.
-func NewInvites(svc InviteService) *Invites {
-	return &Invites{svc: svc}
+// NewInvites создаёт группу обработчиков инвайтов. limits nil — без лимитов
+// частоты.
+func NewInvites(svc InviteService, limits AuthLimiter) *Invites {
+	return &Invites{svc: svc, limits: orNoLimits(limits)}
 }
 
 // ListInvites — GET /api/invites: свои активные и использованные, новые первыми.
@@ -65,10 +67,18 @@ func (h *Invites) CreateInvite(ctx context.Context, _ dto.CreateInviteRequestObj
 	return dto.CreateInvite201JSONResponse(out), nil
 }
 
-// GetInvitePreview — GET /api/invites/by-code/{code}: публичная, имя пригласившего.
+// GetInvitePreview — GET /api/invites/by-code/{code}: публичная, имя
+// пригласившего. Перебор кодов ограничен по адресу (AuthLimiter): 429 до
+// проверки кода, недействительный код — неудача.
 func (h *Invites) GetInvitePreview(ctx context.Context, req dto.GetInvitePreviewRequestObject) (dto.GetInvitePreviewResponseObject, error) {
+	if err := h.limits.InviteAllowed(ctx); err != nil {
+		return nil, err
+	}
 	name, err := h.svc.InvitePreview(ctx, req.Code)
 	if err != nil {
+		if isInviteFailure(err) {
+			h.limits.InviteFailed(ctx)
+		}
 		return nil, err
 	}
 	return dto.GetInvitePreview200JSONResponse{InviterName: name}, nil

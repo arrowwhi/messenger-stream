@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"errors"
 
 	"github.com/arrowwhi/messenger-stream/internal/domain/user"
 	"github.com/arrowwhi/messenger-stream/internal/transport/http/converter"
@@ -25,20 +26,60 @@ type SessionCloser interface {
 	CloseSession(sessionID int64)
 }
 
+// AuthLimiter — лимиты частоты входа и перебора кодов инвайтов (реализует
+// middleware.RateLimits; адрес клиента берётся из контекста). Методы *Allowed
+// возвращают *middleware.RateLimitedError — ответ 429.
+type AuthLimiter interface {
+	LoginAllowed(ctx context.Context, login string) error
+	LoginFailed(ctx context.Context, login string)
+	LoginSucceeded(ctx context.Context, login string)
+	InviteAllowed(ctx context.Context) error
+	InviteFailed(ctx context.Context)
+}
+
+// noLimits — AuthLimiter без ограничений (limits == nil).
+type noLimits struct{}
+
+func (noLimits) LoginAllowed(context.Context, string) error { return nil }
+func (noLimits) LoginFailed(context.Context, string)        {}
+func (noLimits) LoginSucceeded(context.Context, string)     {}
+func (noLimits) InviteAllowed(context.Context) error        { return nil }
+func (noLimits) InviteFailed(context.Context)               {}
+
+// orNoLimits подставляет noLimits вместо nil.
+func orNoLimits(l AuthLimiter) AuthLimiter {
+	if l == nil {
+		return noLimits{}
+	}
+	return l
+}
+
+// isInviteFailure — ошибка означает неверный код инвайта (перебор кодов).
+func isInviteFailure(err error) bool {
+	return errors.Is(err, user.ErrInviteInvalid) || errors.Is(err, user.ErrInviteUsed)
+}
+
 // Auth — операции register, login, logout, getMe, updateMe.
 type Auth struct {
 	svc     AuthService
 	cookies middleware.Cookies
 	ws      SessionCloser // nil — соединения WebSocket не закрываются (тесты без хаба)
+	limits  AuthLimiter
 }
 
-// NewAuth создаёт группу обработчиков входа и профиля. ws может быть nil.
-func NewAuth(svc AuthService, cookies middleware.Cookies, ws SessionCloser) *Auth {
-	return &Auth{svc: svc, cookies: cookies, ws: ws}
+// NewAuth создаёт группу обработчиков входа и профиля. ws и limits могут быть
+// nil (limits nil — без лимитов частоты).
+func NewAuth(svc AuthService, cookies middleware.Cookies, ws SessionCloser, limits AuthLimiter) *Auth {
+	return &Auth{svc: svc, cookies: cookies, ws: ws, limits: orNoLimits(limits)}
 }
 
 // Register — POST /api/auth/register: аккаунт по инвайту и сразу сессия.
+// Адрес, заблокированный за перебор кодов инвайтов, получает 429 до проверки
+// кода; недействительный или использованный код считается неудачей.
 func (h *Auth) Register(ctx context.Context, req dto.RegisterRequestObject) (dto.RegisterResponseObject, error) {
+	if err := h.limits.InviteAllowed(ctx); err != nil {
+		return nil, err
+	}
 	b := req.Body
 	in := auth.RegisterInput{InviteCode: b.InviteCode, Login: b.Login, Name: b.Name, Password: b.Password}
 	if b.Email != nil {
@@ -46,6 +87,9 @@ func (h *Auth) Register(ctx context.Context, req dto.RegisterRequestObject) (dto
 	}
 	res, err := h.svc.Register(ctx, in)
 	if err != nil {
+		if isInviteFailure(err) {
+			h.limits.InviteFailed(ctx)
+		}
 		return nil, err
 	}
 	cookie := h.cookies.Session(res.Token)
@@ -56,11 +100,24 @@ func (h *Auth) Register(ctx context.Context, req dto.RegisterRequestObject) (dto
 }
 
 // Login — POST /api/auth/login.
+//
+// Лимиты (AuthLimiter) проверяются до пароля: при блокировке — 429 без
+// сверки bcrypt, даже если пароль верный. Неудачей считается только
+// invalid_credentials — одинаково для существующего и несуществующего логина;
+// удачный вход сбрасывает счётчик «логин + адрес».
 func (h *Auth) Login(ctx context.Context, req dto.LoginRequestObject) (dto.LoginResponseObject, error) {
-	res, err := h.svc.Login(ctx, req.Body.Login, req.Body.Password)
-	if err != nil {
+	login := req.Body.Login
+	if err := h.limits.LoginAllowed(ctx, login); err != nil {
 		return nil, err
 	}
+	res, err := h.svc.Login(ctx, login, req.Body.Password)
+	if err != nil {
+		if errors.Is(err, user.ErrInvalidCredentials) {
+			h.limits.LoginFailed(ctx, login)
+		}
+		return nil, err
+	}
+	h.limits.LoginSucceeded(ctx, login)
 	cookie := h.cookies.Session(res.Token)
 	return dto.Login200JSONResponse{
 		Body:    converter.Me(ctx, res.User),
