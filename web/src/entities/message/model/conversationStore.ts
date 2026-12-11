@@ -68,7 +68,9 @@ export interface ConversationActions {
   jumpToLatest(): Promise<void>
   /**
    * Перейти к сообщению (цитата): если его нет в окне — заменить окно на `around=<id>`.
-   * Окно при этом обычно отрывается от конца; вернуться — `jumpToLatest`.
+   * Окно при этом обычно отрывается от конца; вернуться — `jumpToLatest`. Окно
+   * заменяется, только если оригинал найден; при `missing` / `error` текущее окно и его
+   * загрузки не трогаются.
    */
   jumpTo(messageId: number): Promise<JumpResult>
   /**
@@ -121,7 +123,14 @@ export const useConversationStore = create<ConversationState & ConversationActio
   let loadingWindow = false
   let buffered: S['Message'][] = []
 
+  /** Загрузка окна для перехода к цитате (`jumpTo`): своя отмена, окно не трогает. */
+  let jumpController = new AbortController()
+  /** Сообщения открытого чата, пришедшие, пока `jumpTo` грузит окно. */
+  let jumpSeen: S['Message'][] | null = null
+
   const restart = () => {
+    jumpController.abort()
+    jumpSeen = null
     controller.abort()
     controller = new AbortController()
     loadingWindow = false
@@ -395,41 +404,50 @@ export const useConversationStore = create<ConversationState & ConversationActio
       const { chatId, status, items } = get()
       if (chatId === null || status !== 'ready') return 'aborted'
       if (items.some((m) => m.id === messageId)) return 'ok'
-      const signal = restart()
-      loadingWindow = true
-      // Подгрузки краёв старого окна отменены — их индикаторы сбрасываются здесь.
-      set({ olderStatus: 'idle', newerStatus: 'loading' })
+      // Окно `around` грузится своим контроллером: пока не ясно, что оригинал найден,
+      // текущая работа окна (буфер, догрузка краёв) не трогается.
+      jumpController.abort()
+      const own = new AbortController()
+      jumpController = own
+      const windowSignal = controller.signal
+      const seen: S['Message'][] = []
+      jumpSeen = seen
+      const stop = () => {
+        if (jumpSeen === seen) jumpSeen = null
+      }
       try {
         const page = await api.messages.list(
           chatId,
           { around: messageId, limit: PAGE_SIZE },
-          { signal },
+          { signal: own.signal },
         )
-        if (signal.aborted) return 'aborted'
-        noteSuccess()
-        const found = page.items.some((m) => m.id === messageId)
-        if (found) {
-          set((s) => ({
-            items: page.items,
-            hasMoreBefore: page.has_more_before,
-            hasMoreAfter: page.has_more_after,
-            olderStatus: 'idle',
-            newerStatus: 'idle',
-            windowSeq: s.windowSeq + 1,
-          }))
-        } else {
-          set({ newerStatus: 'idle' })
+        stop()
+        if (own.signal.aborted || windowSignal.aborted || get().chatId !== chatId) {
+          return 'aborted'
         }
-        // Окно не менялось (сообщения нет) — накопленное вливается в прежнее.
+        noteSuccess()
+        if (!page.items.some((m) => m.id === messageId)) return 'missing'
+        // Оригинал найден — только теперь окно заменяется, прежняя работа отменяется.
+        const signal = restart()
+        const last = page.items.at(-1)
+        // Окно у конца: пришедшее во время загрузки, но позже страницы, — в окно.
+        const later = !page.has_more_after && last ? seen.filter((m) => m.id > last.id) : []
+        set((s) => ({
+          items: later.length ? mergeById(page.items, later) : page.items,
+          hasMoreBefore: page.has_more_before,
+          hasMoreAfter: page.has_more_after,
+          olderStatus: 'idle',
+          newerStatus: 'idle',
+          windowSeq: s.windowSeq + 1,
+        }))
         await settleWindow(chatId, signal, false)
-        return found ? 'ok' : 'missing'
+        return 'ok'
       } catch (e) {
-        if (isAborted(e) || signal.aborted) return 'aborted'
-        loadingWindow = false
-        buffered = []
-        set({ newerStatus: 'idle' })
+        stop()
+        if (isAborted(e) || own.signal.aborted || windowSignal.aborted) return 'aborted'
         if (isApiError(e, 'not_found')) return 'missing'
-        noteError(e, async () => {})
+        // Сеть — флаг «нет связи», но повтор окна не подменяем: переход повторит пользователь.
+        if (isApiError(e, 'network')) set({ networkDown: true })
         return 'error'
       }
     },
@@ -461,6 +479,7 @@ export const useConversationStore = create<ConversationState & ConversationActio
     receive(message, meId) {
       const { chatId, status, hasMoreAfter } = get()
       if (message.chat_id === chatId) {
+        jumpSeen?.push(message)
         if (loadingWindow) {
           buffered.push(message)
           markSent(message, meId)
