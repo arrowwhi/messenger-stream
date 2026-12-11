@@ -1,4 +1,6 @@
 @import './tokens.css';
+@import './accent.css';
+@import './typography.css';
 
 *,
 *::before,
@@ -18,27 +20,56 @@ body {
   font: var(--text-body);
   -webkit-font-smoothing: antialiased;
   -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
 }
 
 #root {
   min-height: 100dvh;
 }
 
-button {
+button,
+input,
+textarea,
+select {
   font: inherit;
   color: inherit;
 }
 
-:focus-visible {
+h1,
+h2,
+h3,
+h4,
+p {
+  margin: 0;
+}
+
+/* Кольцо фокуса 2 px (DESIGN.md §1.1, border/focus). data-preview="focus" — для витрины. */
+:focus-visible,
+[data-preview='focus'] {
   outline: 2px solid var(--border-focus);
   outline-offset: 2px;
+}
+
+/* Скрыть визуально, оставив для экранных дикторов */
+.visually-hidden {
+  position: absolute !important;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
 }
 
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
   *::after {
-    transition: none !important;
-    animation: none !important;
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
   }
 }
