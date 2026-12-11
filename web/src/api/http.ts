@@ -1,23 +1,155 @@
-// Обёртка над fetch для API сервиса. Адреса относительные: в проде фронтенд
-// отдаёт сам Go-сервис, в разработке запросы проксирует Vite.
+// Ядро клиента API. Адреса относительные: в проде фронтенд отдаёт сам Go-сервис,
+// в разработке запросы проксирует Vite. Cookie сессии уходит сама (тот же origin).
+//
+// Транспорт подменяется через setTransport (подставной сервер в `npm run dev:mock`);
+// сам этот модуль о подставном сервере ничего не знает.
 
-/** Ошибка API в формате сервиса: {"error": {"code", "message"}}. */
-export class ApiError extends Error {
-  readonly status: number
-  readonly code: string
+import { ROUTES } from './contract'
+import type { CallArgs, Op, Result } from './contract'
+import { ApiError, errorFromResponse } from './errors'
 
-  constructor(status: number, code: string, message: string) {
-    super(message)
-    this.name = 'ApiError'
-    this.status = status
-    this.code = code
+export { ApiError, isAborted, isApiError, fieldErrors } from './errors'
+export type { ApiErrorCode, FieldErrors } from './errors'
+
+export interface RequestOptions {
+  /** Отмена запроса: отменённый запрос завершается ApiError с кодом `aborted`. */
+  signal?: AbortSignal
+  /** Токен гостя: уходит в `Authorization: Bearer`, 401 по нему не сбрасывает сессию. */
+  guestToken?: string
+}
+
+let transport: typeof fetch | null = null
+
+/** Подменяет fetch (подставной сервер); null — вернуть настоящий. */
+export function setTransport(fn: typeof fetch | null): void {
+  transport = fn
+}
+
+function send(input: string, init: RequestInit): Promise<Response> {
+  return transport ? transport(input, init) : fetch(input, init)
+}
+
+const unauthorizedListeners = new Set<() => void>()
+
+/**
+ * Подписка на потерю сессии: любой ответ 401 `unauthorized` (кроме запросов гостя).
+ * `invalid_credentials` при входе подписчиков не вызывает. Возвращает отписку.
+ */
+export function onUnauthorized(fn: () => void): () => void {
+  unauthorizedListeners.add(fn)
+  return () => {
+    unauthorizedListeners.delete(fn)
   }
 }
 
-interface ErrorBody {
-  error?: { code?: string; message?: string }
+function notifyUnauthorized(): void {
+  for (const fn of [...unauthorizedListeners]) {
+    try {
+      fn()
+    } catch (err) {
+      console.error('onUnauthorized listener failed', err)
+    }
+  }
 }
 
+/** Подставляет параметры пути: `/api/chats/{chat_id}` → `/api/chats/10`. */
+function buildPath(template: string, params: Record<string, unknown> | undefined): string {
+  return template.replace(/\{(\w+)\}/g, (_, name: string) => {
+    const value = params?.[name]
+    if (value === undefined || value === null) {
+      throw new Error(`Не передан параметр пути ${name} для ${template}`)
+    }
+    return encodeURIComponent(String(value))
+  })
+}
+
+/**
+ * Строка запроса. `undefined` и `null` пропускаются. Массивы — через запятую: в контракте
+ * все параметры-массивы (сейчас только `ids` у searchUsers) описаны как
+ * `style: form, explode: false`.
+ */
+function buildQuery(query: Record<string, unknown> | undefined): string {
+  if (!query) return ''
+  const params = new URLSearchParams()
+  for (const [key, value] of Object.entries(query)) {
+    if (value === undefined || value === null) continue
+    params.append(key, Array.isArray(value) ? value.map(String).join(',') : String(value))
+  }
+  const s = params.toString()
+  return s ? `?${s}` : ''
+}
+
+function isAbortError(err: unknown, signal: AbortSignal | undefined): boolean {
+  return signal?.aborted === true || (err instanceof DOMException && err.name === 'AbortError')
+}
+
+/**
+ * Вызов операции контракта по имени. Путь и метод берутся из ROUTES, типы аргументов
+ * и результата — из generated/rest.ts. Ошибки — только ApiError: ответы сервера с
+ * ошибкой, `network`, `aborted`, `http_error`.
+ */
+export async function call<K extends Op>(
+  op: K,
+  args: CallArgs<K>,
+  opts: RequestOptions = {},
+): Promise<Result<K>> {
+  const route: { method: string; path: string } = ROUTES[op]
+  const { path, query, body } = args as {
+    path?: Record<string, unknown>
+    query?: Record<string, unknown>
+    body?: unknown
+  }
+  const url = buildPath(route.path, path) + buildQuery(query)
+
+  const headers = new Headers({ Accept: 'application/json' })
+  if (body !== undefined) headers.set('Content-Type', 'application/json')
+  if (opts.guestToken) headers.set('Authorization', `Bearer ${opts.guestToken}`)
+
+  const { signal } = opts
+  let response: Response
+  let text: string
+  try {
+    response = await send(url, {
+      method: route.method.toUpperCase(),
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+      credentials: 'same-origin',
+      signal,
+    })
+    text = await response.text()
+  } catch (err) {
+    if (isAbortError(err, signal)) throw new ApiError(0, 'aborted', 'Запрос отменён')
+    throw new ApiError(0, 'network', 'Нет связи с сервером')
+  }
+
+  let parsed: unknown = undefined
+  let parseFailed = false
+  if (text !== '') {
+    try {
+      parsed = JSON.parse(text)
+    } catch {
+      parseFailed = true
+    }
+  }
+
+  if (!response.ok) {
+    const error = errorFromResponse(response.status, parsed, response.headers)
+    if (error.code === 'unauthorized' && !opts.guestToken) notifyUnauthorized()
+    throw error
+  }
+
+  if (response.status === 204) return undefined as Result<K>
+  if (text === '' || parseFailed) {
+    throw new ApiError(response.status, 'http_error', 'Ответ сервера не в формате JSON')
+  }
+  return parsed as Result<K>
+}
+
+/**
+ * Низкоуровневый запрос по произвольному адресу вне контракта (`/ready`). Для операций
+ * контракта — `call` или `api.*`. В отличие от `call`, отмену и сетевой сбой не
+ * переводит в ApiError: их различает useServerStatus.
+ */
 export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers)
   headers.set('Accept', 'application/json')
@@ -25,20 +157,10 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
     headers.set('Content-Type', 'application/json')
   }
 
-  // Cookie сессии (этап 1) уходит автоматически: тот же origin.
-  const response = await fetch(path, { ...init, headers, credentials: 'same-origin' })
-
+  const response = await send(path, { ...init, headers, credentials: 'same-origin' })
   const body: unknown = await response.json().catch(() => null)
 
-  if (!response.ok) {
-    const error = (body as ErrorBody | null)?.error
-    throw new ApiError(
-      response.status,
-      error?.code ?? 'http_error',
-      error?.message ?? `Сервер ответил ${response.status}`,
-    )
-  }
-
+  if (!response.ok) throw errorFromResponse(response.status, body, response.headers)
   return body as T
 }
 
