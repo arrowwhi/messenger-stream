@@ -5,7 +5,14 @@ import {
   type CallJoinTarget,
 } from '@/features/call/model'
 import { Button } from '@/shared/ui'
-import { CallEnded, CallStage, MicGate, RoomFullDialog } from '@/widgets/call'
+import {
+  CallEnded,
+  CallStage,
+  MicGate,
+  OutgoingCallCard,
+  RoomFullDialog,
+  isInviteOutcome,
+} from '@/widgets/call'
 import styles from './CallPage.module.css'
 
 export interface CallPageProps {
@@ -16,7 +23,8 @@ export interface CallPageProps {
 }
 
 /**
- * Звонок участника в области переписки (слот callStage каркаса). Свёрнутый звонок
+ * Звонок участника в области переписки (слот callStage каркаса): исходящий вызов (D1),
+ * разговор, итог. Свёрнутый звонок
  * (CollapsedCallBar) и входящий вызов (IncomingCallCard) ставит каркас — они видны на
  * любом экране. Пока звонок свёрнут или ещё не начат, страница рисует только окна
  * входа (E8) и «Комната заполнена» (E7). Тосты и сброс состояния — в CallHost, который
@@ -40,7 +48,9 @@ export function CallPage({ target, onClose }: CallPageProps) {
       <MicGate target={target} />
       <RoomFullDialog open={roomFull && !roomFullDismissed} onClose={closeRoomFull} />
       {isStagePhase(phase) && !collapsed && <CallStage />}
-      {phase === 'ended' && !roomFull && (
+      {phase === 'ringing' && <OutgoingCallCard />}
+      {phase === 'ended' && isInviteOutcome(endReason) && <OutgoingCallCard onClose={onClose} />}
+      {phase === 'ended' && !roomFull && !isInviteOutcome(endReason) && (
         <div className={styles.ended}>
           <CallEnded
             reason={endReason}

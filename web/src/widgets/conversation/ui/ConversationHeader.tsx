@@ -1,6 +1,7 @@
 import { useNavigate } from 'react-router'
 import type { S } from '@/api'
 import { chatColorKey, chatTitle } from '@/entities/chat'
+import { useCallEntry } from '@/features/call-entry'
 import { CALLS_ENABLED } from '@/shared/config/features'
 import { Avatar, IconButton } from '@/shared/ui'
 import { membersLabel } from '../lib/membersLabel'
@@ -42,19 +43,45 @@ export function ConversationHeader({ chat, meId }: ConversationHeaderProps) {
           !direct && <p className={styles.subtitle}>{membersLabel(chat.member_count)}</p>
         )}
       </div>
-      {CALLS_ENABLED && (
-        <IconButton
-          icon="phone"
-          label={direct ? 'Позвонить' : 'Начать звонок'}
-          // TODO(звонки): точка входа в звонок — подключит экран звонка (этап 4–5).
-          onClick={() => {}}
-        />
-      )}
+      {CALLS_ENABLED && <CallButton chat={chat} />}
       <IconButton
         icon="more"
         label="Информация о чате"
         onClick={() => navigate(`/chats/${chat.id}/info`)}
       />
     </header>
+  )
+}
+
+/**
+ * Кнопка звонка: группа — вход в комнату, личный чат — вызов. Идёт звонок в этом чате —
+ * развернуть его; в другом — неактивна с подсказкой. Пока слой звонка не загружен —
+ * неактивна. Вход зовётся синхронно из нажатия (запрос микрофона требует жеста).
+ */
+function CallButton({ chat }: { chat: S['Chat'] }) {
+  const ready = useCallEntry((s) => s.ready)
+  const busy = useCallEntry((s) => s.busy)
+  const callChatId = useCallEntry((s) => s.chatId)
+  const start = useCallEntry((s) => s.start)
+  const expand = useCallEntry((s) => s.expand)
+  const direct = chat.type === 'direct'
+
+  if (busy && callChatId === chat.id) {
+    return <IconButton icon="phone" label="Развернуть звонок" onClick={() => expand?.()} />
+  }
+  const label = busy
+    ? 'Вы уже в звонке'
+    : direct
+      ? 'Позвонить'
+      : chat.call
+        ? 'Войти в звонок'
+        : 'Начать звонок'
+  return (
+    <IconButton
+      icon="phone"
+      label={label}
+      disabled={!ready || !start || busy}
+      onClick={() => start?.(chat.id, chat.type)}
+    />
   )
 }

@@ -19,6 +19,11 @@ export interface AppShellProps {
   callStage?: ReactNode
   /** Свёрнутый звонок: десктоп — полоса над правой колонкой, мобильный — полоса 48 px вверху. */
   callBar?: ReactNode
+  /**
+   * На экране звонок или входящий вызов: на низком экране (высота < 500) список чатов
+   * скрывается, звонок занимает всё окно (DESIGN.md §1.4).
+   */
+  callFocus?: boolean
   /** Содержимое вместо <Outlet /> (для витрины). */
   children?: ReactNode
   /** Какой экран показывать на мобильном. По умолчанию: /chats — список, глубже — содержимое. */
@@ -41,6 +46,7 @@ export function AppShell({
   aside,
   callStage,
   callBar,
+  callFocus = false,
   children,
   mobileView,
   onAsideClose,
@@ -54,13 +60,19 @@ export function AppShell({
     .map((match) => (match.handle as ShellRouteHandle | undefined)?.aside)
     .filter(Boolean)
     .at(-1)
-  const asideContent = aside ?? routeAside
-  const view = asideContent ? 'aside' : (mobileView ?? (atChatList ? 'list' : 'content'))
+  // Развёрнутый звонок заменяет переписку вместе с её правой панелью; на мобильном он
+  // всегда на экране, даже со списка чатов (принятый входящий).
+  const asideContent = callStage ? undefined : (aside ?? routeAside)
+  const view = callStage
+    ? 'content'
+    : asideContent
+      ? 'aside'
+      : (mobileView ?? (atChatList ? 'list' : 'content'))
 
   const closeAside = onAsideClose ?? (() => navigate(pathname.replace(/\/[^/]+\/?$/, '') || '/'))
 
   return (
-    <div className={styles.shell} data-view={view}>
+    <div className={styles.shell} data-view={view} data-call-focus={callFocus || undefined}>
       {callBar && <div className={styles.callBar}>{callBar}</div>}
 
       <nav className={styles.list} aria-label="Чаты">
