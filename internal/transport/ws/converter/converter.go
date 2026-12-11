@@ -2,7 +2,8 @@
 // (сообщение, чат, сводка звонка, участник, гостевая ссылка) переводит
 // transport/http/converter; здесь — то, что есть лишь в протоколе WS:
 // доменные события в кадры (Event: события чатов message.new,
-// message.reaction, chat.read, chat.created, chat.updated, chat.removed),
+// message.reaction, chat.read, chat.created, chat.updated, chat.removed;
+// присутствие presence.changed, presence.snapshot),
 // состояние комнаты, чат звонка, вызов, завершение, ready, коды ошибок.
 package converter
 
@@ -13,6 +14,7 @@ import (
 
 	"github.com/arrowwhi/messenger-stream/internal/domain/call"
 	"github.com/arrowwhi/messenger-stream/internal/domain/chat"
+	"github.com/arrowwhi/messenger-stream/internal/domain/presence"
 	"github.com/arrowwhi/messenger-stream/internal/domain/realtime"
 	"github.com/arrowwhi/messenger-stream/internal/domain/user"
 	httpconv "github.com/arrowwhi/messenger-stream/internal/transport/http/converter"
@@ -201,11 +203,35 @@ func Event(e realtime.Event) (dto.Type, any, error) {
 		return dto.TypeChatUpdated, dto.ChatPayload{Chat: c}, nil
 	case chat.ChatRemoved:
 		return dto.TypeChatRemoved, dto.ChatRemovedPayload{ChatID: ev.ChatID}, nil
+	case presence.Changed:
+		return dto.TypePresenceChanged, PresenceUser(ev.Status), nil
+	case presence.Snapshot:
+		return dto.TypePresenceSnapshot, PresenceSnapshot(ev.Users), nil
 	case nil:
 		return "", nil, fmt.Errorf("%w: nil", ErrUnknownEvent)
 	default:
 		return "", nil, fmt.Errorf("%w: %T", ErrUnknownEvent, e)
 	}
+}
+
+// PresenceUser — статус одного пользователя; last_seen_at только у того, кто
+// не в сети (и если известен).
+func PresenceUser(st presence.Status) dto.PresenceUser {
+	out := dto.PresenceUser{UserID: st.UserID, Online: st.Online}
+	if !st.Online && !st.LastSeenAt.IsZero() {
+		at := st.LastSeenAt.UTC()
+		out.LastSeenAt = &at
+	}
+	return out
+}
+
+// PresenceSnapshot — presence.snapshot; список всегда не nil.
+func PresenceSnapshot(users []presence.Status) dto.PresenceSnapshotPayload {
+	out := dto.PresenceSnapshotPayload{Users: make([]dto.PresenceUser, 0, len(users))}
+	for _, st := range users {
+		out.Users = append(out.Users, PresenceUser(st))
+	}
+	return out
 }
 
 // ErrorCode переводит доменную ошибку команды в код ошибки протокола.

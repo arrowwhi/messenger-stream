@@ -106,6 +106,11 @@ func (s *Service) Send(ctx context.Context, me int64, in SendInput) (chat.Messag
 		if advanced {
 			out.send(ids, chat.ChatRead{ChatID: in.ChatID, UserID: me, LastReadMessageID: m.ID})
 		}
+		if !before.IsGroup() && before.LastMessageID == 0 {
+			// Первое сообщение в личном чате: собеседники начинают видеть
+			// статус друг друга.
+			out.contactsChanged(ids)
+		}
 		return nil
 	})
 	if err != nil {

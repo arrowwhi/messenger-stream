@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/arrowwhi/messenger-stream/internal/domain/chat"
+	"github.com/arrowwhi/messenger-stream/internal/domain/presence"
 	"github.com/arrowwhi/messenger-stream/internal/domain/realtime"
 	"github.com/arrowwhi/messenger-stream/internal/domain/user"
 	httpdto "github.com/arrowwhi/messenger-stream/internal/transport/http/dto"
@@ -96,4 +97,28 @@ func TestEventChatBadSystemMessage(t *testing.T) {
 	if _, _, err := converter.Event(chat.MessageNew{Message: chat.Message{ID: 1, Kind: chat.KindSystem}}); err == nil {
 		t.Error("system message without event must fail")
 	}
+}
+
+// Присутствие: last_seen_at только у того, кто не в сети; пустой снимок — [].
+func TestEventPresence(t *testing.T) {
+	frame := encodeAny(t, presence.Changed{Status: presence.Status{UserID: 2, Online: true, LastSeenAt: t0}}, "ServerPresenceChanged")
+	var on dto.PresenceUser
+	payloadOf(t, frame, &on)
+	if on.UserID != 2 || !on.Online || on.LastSeenAt != nil {
+		t.Errorf("online = %+v", on)
+	}
+	frame = encodeAny(t, presence.Changed{Status: presence.Status{UserID: 2, LastSeenAt: t0}}, "ServerPresenceChanged")
+	var off dto.PresenceUser
+	payloadOf(t, frame, &off)
+	if off.Online || off.LastSeenAt == nil || !off.LastSeenAt.Equal(t0) {
+		t.Errorf("offline = %+v", off)
+	}
+
+	frame = encodeAny(t, presence.Snapshot{}, "ServerPresenceSnapshot")
+	var empty dto.PresenceSnapshotPayload
+	payloadOf(t, frame, &empty)
+	if empty.Users == nil || len(empty.Users) != 0 {
+		t.Errorf("empty snapshot = %+v", empty)
+	}
+	encodeAny(t, presence.Snapshot{Users: []presence.Status{{UserID: 2, Online: true}, {UserID: 3}, {UserID: 4, LastSeenAt: t0}}}, "ServerPresenceSnapshot")
 }

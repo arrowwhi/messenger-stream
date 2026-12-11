@@ -2,11 +2,12 @@
 //
 // Порядок: конфиг → логгер → пул PostgreSQL → миграции → проверки здоровья →
 // репозитории и usecase (auth) с фоновой чисткой сессий → хаб WebSocket →
-// usecase chat (события публикует хаб) → лимиты частоты → HTTP-сервер и маршруты.
+// присутствие (хуки хаба) → usecase chat (события публикует хаб) → лимиты
+// частоты → HTTP-сервер и маршруты.
 // Остановка: сервер инфраструктуры ловит SIGINT/SIGTERM, дожидается текущих
-// запросов, затем хуками закрывает WebSocket-соединения и останавливает уборку
-// лимитов (всё в пределах SHUTDOWN_TIMEOUT); после этого останавливается
-// чистка сессий и закрывается пул.
+// запросов, затем хуками закрывает WebSocket-соединения, останавливает
+// присутствие (пишет last_seen_at) и уборку лимитов (всё в пределах
+// SHUTDOWN_TIMEOUT); после этого останавливается чистка сессий и закрывается пул.
 // Новые зависимости (репозитории, usecase) добавляются сюда же
 // явным кодом — без DI-контейнеров.
 package app
@@ -32,6 +33,7 @@ import (
 	"github.com/arrowwhi/messenger-stream/internal/usecase/auth"
 	chatuc "github.com/arrowwhi/messenger-stream/internal/usecase/chat"
 	"github.com/arrowwhi/messenger-stream/internal/usecase/ice"
+	presenceuc "github.com/arrowwhi/messenger-stream/internal/usecase/presence"
 	"github.com/arrowwhi/messenger-stream/web"
 )
 
@@ -121,8 +123,14 @@ func Run(ctx context.Context, envFile string) error {
 	// истечение, чистка) — в той же фоновой группе, что и чистка сессий.
 	background.Go(func() { hub.RunSessionCheck(bgCtx) })
 
+	// --- присутствие: соединения считает по хукам хаба ---
+	presenceSvc, err := newPresenceService(pool, hub)
+	if err != nil {
+		return err
+	}
+
 	// --- переписка: события публикует хаб ---
-	chatSvc, err := newChatService(pool, hub)
+	chatSvc, err := newChatService(pool, hub, presenceSvc)
 	if err != nil {
 		return err
 	}
@@ -139,7 +147,9 @@ func Run(ctx context.Context, envFile string) error {
 	// --- http ---
 	srv, err := transporthttp.NewServer(cfg.HTTP, transporthttp.DefaultTimeouts(cfg.App.ShutdownTimeout),
 		cfg.RateLimit.TrustedProxyHops, checks,
-		hub.Shutdown, limits.Close)
+		// Присутствие — после хаба: все соединения уже закрыты, Stop пишет
+		// last_seen_at и событий «вышел» не шлёт.
+		hub.Shutdown, presenceSvc.Stop, limits.Close)
 	if err != nil {
 		return err
 	}
@@ -306,9 +316,30 @@ func readinessCheck(name string, check health.CheckFunc) health.CheckFunc {
 	}
 }
 
+// newPresenceService собирает присутствие и подписывает его на хуки хаба (до
+// старта сервера). Гостей хаб в OnConnect не передаёт, в OnDisconnect они
+// отсекаются здесь.
+func newPresenceService(pool *postgres.Pool, hub *ws.Hub) (*presenceuc.Service, error) {
+	repo := postgres.NewPresenceRepo(pool)
+	svc, err := presenceuc.NewService(presenceuc.Deps{Contacts: repo, LastSeen: repo, Events: hub}, presenceuc.Config{})
+	if err != nil {
+		return nil, fmt.Errorf("build presence service: %w", err)
+	}
+	hub.OnConnect(func(ctx context.Context, c ws.Client) {
+		svc.Connected(ctx, c.UserID, c.ConnID)
+	})
+	hub.OnDisconnect(func(ctx context.Context, c ws.Client) {
+		if c.Guest == nil {
+			svc.Disconnected(ctx, c.UserID)
+		}
+	})
+	return svc, nil
+}
+
 // newChatService собирает сценарии переписки поверх пула; события публикует
-// хаб WebSocket. Звонков пока нет (CallRoster — заглушка до этапа звонков).
-func newChatService(pool *postgres.Pool, events realtime.Publisher) (*chatuc.Service, error) {
+// хаб WebSocket, смену круга видимости получает присутствие. Звонков пока нет
+// (CallRoster — заглушка до этапа звонков).
+func newChatService(pool *postgres.Pool, events realtime.Publisher, presence chatuc.PresenceNotifier) (*chatuc.Service, error) {
 	svc, err := chatuc.NewService(chatuc.Deps{
 		Chats:     postgres.NewChatRepo(pool),
 		Members:   postgres.NewChatMemberRepo(pool),
@@ -316,6 +347,7 @@ func newChatService(pool *postgres.Pool, events realtime.Publisher) (*chatuc.Ser
 		Reactions: postgres.NewChatReactionRepo(pool),
 		Tx:        postgres.NewTransactor(pool),
 		Events:    events,
+		Presence:  presence,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("build chat service: %w", err)

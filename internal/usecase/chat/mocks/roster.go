@@ -51,3 +51,39 @@ func (mr *MockCallRosterMockRecorder) RemoveUser(ctx, chatID, userID any) *gomoc
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RemoveUser", reflect.TypeOf((*MockCallRoster)(nil).RemoveUser), ctx, chatID, userID)
 }
+
+// MockPresenceNotifier is a mock of PresenceNotifier interface.
+type MockPresenceNotifier struct {
+	ctrl     *gomock.Controller
+	recorder *MockPresenceNotifierMockRecorder
+	isgomock struct{}
+}
+
+// MockPresenceNotifierMockRecorder is the mock recorder for MockPresenceNotifier.
+type MockPresenceNotifierMockRecorder struct {
+	mock *MockPresenceNotifier
+}
+
+// NewMockPresenceNotifier creates a new mock instance.
+func NewMockPresenceNotifier(ctrl *gomock.Controller) *MockPresenceNotifier {
+	mock := &MockPresenceNotifier{ctrl: ctrl}
+	mock.recorder = &MockPresenceNotifierMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockPresenceNotifier) EXPECT() *MockPresenceNotifierMockRecorder {
+	return m.recorder
+}
+
+// ContactsChanged mocks base method.
+func (m *MockPresenceNotifier) ContactsChanged(ctx context.Context, userIDs []int64) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "ContactsChanged", ctx, userIDs)
+}
+
+// ContactsChanged indicates an expected call of ContactsChanged.
+func (mr *MockPresenceNotifierMockRecorder) ContactsChanged(ctx, userIDs any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ContactsChanged", reflect.TypeOf((*MockPresenceNotifier)(nil).ContactsChanged), ctx, userIDs)
+}
