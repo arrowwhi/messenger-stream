@@ -12,8 +12,18 @@
 // пагинацию. Чат исчезает из списка по removeChat (`chat.removed`), resetChats или при
 // перечитывании первой страницы: известный до её запроса чат, который по порядку попадает
 // в диапазон пришедшей страницы, но в ней отсутствует, удалён на сервере (например, меня
-// удалили из группы во время обрыва). Звонок (`call`) из ответа REST, запрошенного раньше
-// последнего `call.summary` / `ready.calls` для этого чата, не применяется.
+// удалили из группы во время обрыва).
+//
+// Порядок событий и ответов отслеживается логическими моментами (`stamp`): у каждого
+// запроса REST — момент запроса, у событий звонка, непрочитанных и удаления — момент
+// применения. Ответ, запрошенный раньше события, его не откатывает:
+// - `call` — не применяется, если запрошен раньше последнего `call.summary` / `ready.calls`;
+// - чат, удалённый (removeChat или перечитывание) после запроса, ответ не возвращает;
+//   вернуть его может только более поздний ответ или upsertChat без момента (события
+//   `chat.created` / `chat.updated`, ответы REST экранов) — отметка удаления снимается;
+// - непрочитанные, которые локально точно не посчитать, помечаются неточными: чат
+//   перечитывается, пока ответ, запрошенный после последнего `message.new` / `chat.read`
+//   этого чата, не даст точный счётчик (не больше MAX_UNREAD_REFETCHES подряд).
 
 import { create } from 'zustand'
 import { api, isAborted, makePager, type ApiError, type Pager, type S } from '@/api'
@@ -75,14 +85,18 @@ function asError(err: unknown): ApiError {
   return err as ApiError
 }
 
-/**
- * Логические «моменты» запросов REST и событий звонка: ответ, запрошенный раньше
- * последнего `call.summary` / `ready.calls` чата, не перезаписывает его `call`.
- */
+/** Логические моменты запросов REST и событий (см. шапку файла). */
 let stamp = 0
+/** Последнее событие звонка чата (`call.summary`, `ready.calls`). */
 const callStampByChat = new Map<number, number>()
-/** Для какого последнего сообщения чат уже перечитывался из-за неточного счётчика. */
-const refetchedFor = new Map<number, number>()
+/** Последнее событие, изменившее непрочитанные чата (`message.new`, мой `chat.read`). */
+const unreadStampByChat = new Map<number, number>()
+/** Удалённые чаты: момент удаления. Ответ REST, запрошенный раньше, чат не возвращает. */
+const removedAtByChat = new Map<number, number>()
+/** Чаты с неточным счётчиком непрочитанных: сколько раз подряд уже перечитывались. */
+const uncertainUnread = new Map<number, number>()
+/** Предел перечитываний подряд для одного чата — защита от цикла. */
+const MAX_UNREAD_REFETCHES = 3
 
 interface MergeResult {
   chat: Chat
@@ -96,13 +110,17 @@ interface MergeResult {
  * - у известного последнее сообщение новее — его счётчик;
  * - последние сообщения совпадают — счётчик того, у кого новее мой указатель прочтения;
  * - у пришедшего последнее сообщение новее, а мой указатель старее известного — точно не
- *   посчитать: пока берётся счётчик пришедшего, а чат перечитывается с сервера;
- * - прочитанный до последнего сообщения чат — 0.
+ *   посчитать: пока берётся счётчик пришедшего, счётчик помечается неточным;
+ * - неточный счётчик заменяет только ответ, запрошенный после последнего события
+ *   непрочитанных и не старее известного последнего сообщения; иначе он остаётся, а чат
+ *   перечитывается ещё раз;
+ * - прочитанный до последнего сообщения чат — 0 (и счётчик точный).
  * `requestedAt` — момент запроса REST; без него (события, ответы REST экранов) данные
  * считаются свежими.
  */
 function mergeChat(prev: Chat | undefined, next: Chat, requestedAt?: number): MergeResult {
   if (!prev) return { chat: next, refetch: false }
+  const id = next.id
   const merged: Chat = {
     ...next,
     my_last_read_message_id: Math.max(prev.my_last_read_message_id, next.my_last_read_message_id),
@@ -115,29 +133,51 @@ function mergeChat(prev: Chat | undefined, next: Chat, requestedAt?: number): Me
   const prevLast = prev.last_message?.id ?? 0
   const nextLast = next.last_message?.id ?? 0
   const prevReadNewer = prev.my_last_read_message_id > next.my_last_read_message_id
+  // Ответ запрошен раньше события, изменившего непрочитанные: его счётчик устарел.
+  const unreadStale = requestedAt !== undefined && (unreadStampByChat.get(id) ?? 0) > requestedAt
+
   if (prevLast > nextLast) {
     merged.last_message = prev.last_message
     merged.unread_count = prev.unread_count
   } else if (prevLast === nextLast) {
-    if (prevReadNewer) merged.unread_count = prev.unread_count
+    if (prevReadNewer || unreadStale) merged.unread_count = prev.unread_count
   } else if (prevReadNewer) {
     merged.unread_count = Math.max(0, next.unread_count)
-    refetch = refetchedFor.get(next.id) !== nextLast
-    if (refetch) refetchedFor.set(next.id, nextLast)
+    if (!uncertainUnread.has(id)) uncertainUnread.set(id, 0)
+    refetch = true
   }
+
+  if (uncertainUnread.has(id) && !refetch) {
+    const exact = !unreadStale && prevLast <= nextLast && !prevReadNewer
+    if (exact) {
+      merged.unread_count = Math.max(0, next.unread_count)
+      uncertainUnread.delete(id)
+    } else {
+      merged.unread_count = prev.unread_count
+      refetch = true
+    }
+  }
+
   if (!merged.last_message || merged.my_last_read_message_id >= merged.last_message.id) {
     merged.unread_count = 0
+    uncertainUnread.delete(id)
     refetch = false
   }
-  if (requestedAt !== undefined && (callStampByChat.get(next.id) ?? 0) > requestedAt) {
+  if (refetch) {
+    const attempts = uncertainUnread.get(id) ?? 0
+    refetch = attempts < MAX_UNREAD_REFETCHES
+    uncertainUnread.set(id, attempts + 1)
+  }
+  if (requestedAt !== undefined && (callStampByChat.get(id) ?? 0) > requestedAt) {
     merged.call = prev.call
   }
   return { chat: merged, refetch }
 }
 
 /**
- * Слить пришедшие чаты с известными; `removeIds` — удалить. Чаты, которым нужен точный
- * счётчик, перечитываются после записи в стор.
+ * Слить пришедшие чаты с известными; `removeIds` — удалить (с отметкой удаления). Чат,
+ * удалённый после момента запроса `requestedAt`, не возвращается. Чаты, которым нужен
+ * точный счётчик, перечитываются после записи в стор.
  */
 function mergeChats(
   items: readonly Chat[],
@@ -148,13 +188,27 @@ function mergeChats(
   const byId = { ...useChatsStore.getState().byId }
   const toRefetch: number[] = []
   for (const item of items) {
+    const removedAt = removedAtByChat.get(item.id)
+    if (removedAt !== undefined) {
+      if (requestedAt !== undefined && requestedAt < removedAt) continue
+      removedAtByChat.delete(item.id)
+    }
     const { chat, refetch } = mergeChat(byId[item.id], item, requestedAt)
     byId[item.id] = chat
     if (refetch) toRefetch.push(item.id)
   }
-  for (const id of removeIds) delete byId[id]
+  for (const id of removeIds) {
+    delete byId[id]
+    markRemoved(id)
+  }
   setChats(byId)
   for (const id of toRefetch) refetchChat(id)
+}
+
+/** Отметка удаления: ответы REST, запрошенные раньше, чат не вернут. */
+function markRemoved(chatId: number): void {
+  removedAtByChat.set(chatId, ++stamp)
+  uncertainUnread.delete(chatId)
 }
 
 function setChats(byId: Record<number, Chat>): void {
@@ -295,6 +349,7 @@ export function upsertChat(chat: Chat): void {
 
 /** Убрать чат из списка (`chat.removed`, выход из группы). */
 export function removeChat(chatId: number): void {
+  markRemoved(chatId)
   const { byId } = useChatsStore.getState()
   if (!byId[chatId]) return
   const next = { ...byId }
@@ -355,6 +410,7 @@ export function applyMessage(message: S['Message'], meId: number | null): void {
   }
   patchChat(message.chat_id, (c) => {
     if (c.last_message && c.last_message.id >= message.id) return null
+    unreadStampByChat.set(c.id, ++stamp)
     const fromOther = message.author_id !== meId
     const unread = fromOther && message.id > c.my_last_read_message_id
     return {
@@ -389,6 +445,8 @@ export function applyRead(
   }
   if (lastReadId <= chat.my_last_read_message_id) return
   const readAll = !chat.last_message || lastReadId >= chat.last_message.id
+  unreadStampByChat.set(chatId, ++stamp)
+  if (readAll) uncertainUnread.delete(chatId)
   patchChat(chatId, (c) => ({
     ...c,
     my_last_read_message_id: lastReadId,
@@ -425,7 +483,9 @@ export function resetChats(): void {
   pager = null
   ensuring.clear()
   callStampByChat.clear()
-  refetchedFor.clear()
+  unreadStampByChat.clear()
+  removedAtByChat.clear()
+  uncertainUnread.clear()
   useChatsStore.setState({ ...INITIAL })
 }
 
