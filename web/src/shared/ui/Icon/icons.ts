@@ -15,7 +15,9 @@ import {
   Ellipsis,
   Eye,
   EyeOff,
+  Info,
   Link,
+  Lock,
   LogOut,
   Maximize2,
   MessageCircle,
@@ -88,6 +90,9 @@ export const ICONS = {
   eye: Eye,
   eyeOff: EyeOff,
   clock: Clock,
+  // Звонок: шаги «разрешите микрофон» (E8), предупреждение чата звонка (F5)
+  lock: Lock,
+  info: Info,
 } satisfies Record<string, LucideIcon>
 
 export type IconName = keyof typeof ICONS

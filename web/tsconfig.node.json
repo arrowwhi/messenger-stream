@@ -15,5 +15,5 @@
     "verbatimModuleSyntax": true,
     "allowImportingTsExtensions": true
   },
-  "include": ["vite.config.ts", "src/shared/config/defaultAppName.ts"]
+  "include": ["vite.config.ts", "vitest.config.ts", "src/shared/config/defaultAppName.ts"]
 }

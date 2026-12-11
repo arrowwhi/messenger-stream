@@ -1,0 +1,49 @@
+/* Область под сетку: её размер решает раскладку */
+.area {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.grid {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  width: 100%;
+  max-width: 1280px;
+  min-height: 0;
+  margin: 0 auto;
+}
+
+.row {
+  display: flex;
+  flex: 1 1 0;
+  justify-content: center;
+  min-height: 0;
+}
+
+.cell {
+  display: flex;
+  flex: 0 1 auto;
+  min-width: 0;
+  min-height: 0;
+}
+
+.cell[data-stretch] {
+  flex: 1 1 0;
+}
+
+.tile {
+  flex: 1;
+}
+
+/* Компактные плитки: строки фиксированной высоты, прокрутка при нехватке места */
+.grid[data-compact] {
+  justify-content: flex-start;
+  overflow-y: auto;
+}
+
+.grid[data-compact] .row {
+  flex: none;
+}
