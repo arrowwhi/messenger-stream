@@ -15,6 +15,7 @@ var configKeys = []string{
 	"HTTP_HOST", "HTTP_PORT", "PUBLIC_URL",
 	"POSTGRES_DSN", "POSTGRES_MAX_CONNS", "POSTGRES_MIN_CONNS", "POSTGRES_SLOW_QUERY_THRESHOLD",
 	"STUN_URLS", "TURN_URLS", "TURN_SECRET", "TURN_TTL",
+	"RATE_LIMIT_ENABLED", "TRUSTED_PROXY_HOPS", "RATE_LIMIT_MAX_KEYS",
 }
 
 func clearEnv(t *testing.T) {
@@ -57,6 +58,9 @@ func TestLoad_Defaults(t *testing.T) {
 	if cfg.ICE.STUNURLs != nil || cfg.ICE.TURNURLs != nil || cfg.ICE.TURNSecret != "" ||
 		cfg.ICE.TURNEnabled() || cfg.ICE.TURNTTL != 6*time.Hour {
 		t.Errorf("ICE = %+v, want empty with 6h TTL", cfg.ICE)
+	}
+	if want := (RateLimit{Enabled: true, TrustedProxyHops: 1, MaxKeys: 10000}); cfg.RateLimit != want {
+		t.Errorf("RateLimit = %+v, want %+v", cfg.RateLimit, want)
 	}
 }
 
@@ -358,5 +362,51 @@ func TestLoad_ICESecretLength(t *testing.T) {
 	t.Setenv("PUBLIC_URL", "https://stream.example.com")
 	if _, err := Load(""); err != nil {
 		t.Errorf("prod without TURN: %v", err)
+	}
+}
+
+func TestLoad_RateLimit(t *testing.T) {
+	set := func(enabled, hops, keys string) {
+		clearEnv(t)
+		t.Setenv("POSTGRES_DSN", "postgres://u:p@localhost:5432/db")
+		t.Setenv("RATE_LIMIT_ENABLED", enabled)
+		t.Setenv("TRUSTED_PROXY_HOPS", hops)
+		t.Setenv("RATE_LIMIT_MAX_KEYS", keys)
+	}
+
+	set("false", "0", "100")
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if want := (RateLimit{Enabled: false, TrustedProxyHops: 0, MaxKeys: 100}); cfg.RateLimit != want {
+		t.Errorf("RateLimit = %+v, want %+v", cfg.RateLimit, want)
+	}
+
+	set("true", "2", "1000000")
+	if cfg, err = Load(""); err != nil || cfg.RateLimit.TrustedProxyHops != 2 || cfg.RateLimit.MaxKeys != 1_000_000 {
+		t.Fatalf("hops 2, max keys 1e6: %+v, %v", cfg, err)
+	}
+
+	set("maybe", "-1", "99")
+	_, err = Load("")
+	if err == nil {
+		t.Fatal("invalid rate limit settings accepted")
+	}
+	for _, want := range []string{"RATE_LIMIT_ENABLED", "TRUSTED_PROXY_HOPS", "RATE_LIMIT_MAX_KEYS"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error does not mention %s:\n%s", want, err)
+		}
+	}
+
+	set("1", "many", "lots")
+	_, err = Load("")
+	if err == nil || !strings.Contains(err.Error(), "TRUSTED_PROXY_HOPS") || !strings.Contains(err.Error(), "RATE_LIMIT_MAX_KEYS") {
+		t.Fatalf("non-integer settings: %v", err)
+	}
+
+	set("true", "11", "1000001")
+	if _, err = Load(""); err == nil {
+		t.Fatal("too large hops and max keys accepted")
 	}
 }
