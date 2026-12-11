@@ -55,15 +55,7 @@ func UserError(err error) (status int, body dto.Error, ok bool) {
 // ValidationFields переводит ошибки полей домена в коды контракта. Поле с
 // незнакомой ошибкой получает код invalid.
 func ValidationFields(ve *user.ValidationError) map[string]dto.FieldErrorCode {
-	out := make(map[string]dto.FieldErrorCode, len(ve.Fields))
-	for name, err := range ve.Fields {
-		code, ok := FieldErrorCode(err)
-		if !ok {
-			code = dto.FieldErrorCodeInvalid
-		}
-		out[name] = code
-	}
-	return out
+	return fieldCodes(ve.Fields)
 }
 
 // InviteList — страница своих инвайтов. next — курсор следующей страницы
