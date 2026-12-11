@@ -29,15 +29,9 @@ export interface RetryOptions {
   baseDelayMs?: number
 }
 
-/**
- * Стоит ли повторять: нет связи, таймаут, ошибка сервера (5xx) или лимит частоты (429).
- * Таймаут — как сетевой сбой: ответ мог потеряться, а повторяются только идемпотентные вызовы.
- */
+/** Стоит ли повторять: нет связи, ошибка сервера (5xx) или лимит частоты (429). */
 function isRetryable(e: unknown): e is ApiError {
-  return (
-    isApiError(e) &&
-    (e.code === 'network' || e.code === 'timeout' || e.status >= 500 || e.status === 429)
-  )
+  return isApiError(e) && (e.code === 'network' || e.status >= 500 || e.status === 429)
 }
 
 function sleep(ms: number, signal: AbortSignal | undefined): Promise<void> {
@@ -59,7 +53,7 @@ function sleep(ms: number, signal: AbortSignal | undefined): Promise<void> {
 }
 
 /**
- * Выполняет fn и повторяет при `network`, `timeout`, 5xx и 429 с экспоненциальной паузой
+ * Выполняет fn и повторяет при `network`, 5xx и 429 с экспоненциальной паузой
  * (у 429 — не меньше `retryAfter`). Остальные ошибки и отмена пробрасываются сразу.
  * `attempt` — номер попытки с нуля.
  */

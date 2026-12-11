@@ -1,93 +1,138 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ApiError, call, DEFAULT_TIMEOUT_MS, setTransport } from './http'
+import { ApiError } from './errors'
+import { call, DEFAULT_TIMEOUT_MS, setTransport } from './http'
 import { withRetry } from './idempotency'
 
-/** Транспорт без сети: ответ не приходит, пока запрос не оборван его сигналом. */
-function hangingTransport(): typeof fetch {
+/** Транспорт, который не отвечает, пока запрос не отменят (как fetch к зависшему серверу). */
+function hangingTransport(seen: AbortSignal[] = []): typeof fetch {
   return (_input, init) =>
     new Promise<Response>((_resolve, reject) => {
       const signal = init?.signal
-      // Как настоящий fetch: уже отменённый сигнал — отказ сразу.
-      if (signal?.aborted) {
-        reject(new DOMException('aborted', 'AbortError'))
-        return
-      }
-      signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), {
-        once: true,
-      })
+      if (!signal) return
+      seen.push(signal)
+      const fail = () => reject(new DOMException('The operation was aborted.', 'AbortError'))
+      if (signal.aborted) fail()
+      else signal.addEventListener('abort', fail, { once: true })
     })
 }
 
-async function errorOf(p: Promise<unknown>): Promise<ApiError> {
+function json(status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  })
+}
+
+async function caught(p: Promise<unknown>): Promise<ApiError> {
   try {
     await p
   } catch (e) {
-    if (e instanceof ApiError) return e
-    throw e
+    expect(e).toBeInstanceOf(ApiError)
+    return e as ApiError
   }
-  throw new Error('запрос завершился без ошибки')
+  throw new Error('запрос не упал')
 }
 
-describe('call: таймаут и отмена', () => {
+describe('call: таймаут', () => {
   beforeEach(() => {
     vi.useFakeTimers()
-    setTransport(hangingTransport())
   })
+
   afterEach(() => {
     setTransport(null)
     vi.useRealTimers()
   })
 
-  it('по истечении таймаута по умолчанию — ApiError timeout', async () => {
-    const result = errorOf(call('getMe', {}))
+  it('по умолчанию через DEFAULT_TIMEOUT_MS превращает зависший запрос в network', async () => {
+    setTransport(hangingTransport())
+    const result = caught(call('getMe', {}))
+
     await vi.advanceTimersByTimeAsync(DEFAULT_TIMEOUT_MS - 1)
     let settled = false
     void result.then(() => (settled = true))
     await Promise.resolve()
     expect(settled).toBe(false)
+
     await vi.advanceTimersByTimeAsync(1)
     const err = await result
-    expect(err.code).toBe('timeout')
+    expect(err.code).toBe('network')
     expect(err.status).toBe(0)
   })
 
-  it('таймаут переопределяется на запрос', async () => {
-    const result = errorOf(call('getMe', {}, { timeoutMs: 100 }))
-    await vi.advanceTimersByTimeAsync(100)
-    expect((await result).code).toBe('timeout')
+  it('timeoutMs задаёт свой срок', async () => {
+    setTransport(hangingTransport())
+    const result = caught(call('getMe', {}, { timeoutMs: 1000 }))
+    await vi.advanceTimersByTimeAsync(1000)
+    expect((await result).code).toBe('network')
   })
 
-  it('отмена вызывающим — aborted, а не timeout', async () => {
+  it('timeoutMs: 0 отключает таймаут', async () => {
+    const seen: AbortSignal[] = []
+    setTransport(hangingTransport(seen))
     const controller = new AbortController()
-    const result = errorOf(call('getMe', {}, { signal: controller.signal }))
-    await vi.advanceTimersByTimeAsync(10)
+    const result = caught(call('getMe', {}, { timeoutMs: 0, signal: controller.signal }))
+    await vi.advanceTimersByTimeAsync(DEFAULT_TIMEOUT_MS * 10)
+    expect(seen[0]?.aborted).toBe(false)
     controller.abort()
     expect((await result).code).toBe('aborted')
   })
 
-  it('уже отменённый сигнал — aborted', async () => {
+  it('отмена снаружи до таймаута — aborted, а не network', async () => {
+    setTransport(hangingTransport())
+    const controller = new AbortController()
+    const result = caught(call('getMe', {}, { signal: controller.signal }))
+    await vi.advanceTimersByTimeAsync(1000)
+    controller.abort()
+    expect((await result).code).toBe('aborted')
+  })
+
+  it('уже отменённый сигнал — aborted сразу', async () => {
+    setTransport(hangingTransport())
     const controller = new AbortController()
     controller.abort()
-    expect((await errorOf(call('getMe', {}, { signal: controller.signal }))).code).toBe('aborted')
+    expect((await caught(call('getMe', {}, { signal: controller.signal }))).code).toBe('aborted')
   })
 
-  it('успешный ответ снимает таймер', async () => {
-    setTransport(() => Promise.resolve(new Response('{"id":1}', { status: 200 })))
+  it('таймер снимается после ответа и не трогает следующий запрос', async () => {
+    const seen: AbortSignal[] = []
+    setTransport((_input, init) => {
+      if (init?.signal) seen.push(init.signal)
+      return Promise.resolve(json(200, { id: 1 }))
+    })
     await expect(call('getMe', {})).resolves.toEqual({ id: 1 })
     expect(vi.getTimerCount()).toBe(0)
+    await vi.advanceTimersByTimeAsync(DEFAULT_TIMEOUT_MS * 2)
+    expect(seen[0]?.aborted).toBe(false)
   })
 
-  it('withRetry повторяет запрос после таймаута', async () => {
-    let attempts = 0
-    setTransport((input, init) => {
-      attempts++
-      if (attempts === 1) return hangingTransport()(input, init)
-      return Promise.resolve(new Response('{"id":1}', { status: 200 }))
+  it('таймаут покрывает и чтение тела ответа', async () => {
+    setTransport((_input, init) => {
+      const signal = init?.signal
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          signal?.addEventListener('abort', () => controller.error(signal.reason), {
+            once: true,
+          })
+        },
+      })
+      return Promise.resolve(new Response(body, { status: 200 }))
     })
-    const result = withRetry(() => call('getMe', {}, { timeoutMs: 100 }), { baseDelayMs: 10 })
-    await vi.advanceTimersByTimeAsync(100)
+    const result = caught(call('getMe', {}, { timeoutMs: 500 }))
+    await vi.advanceTimersByTimeAsync(500)
+    expect((await result).code).toBe('network')
+  })
+
+  it('withRetry повторяет после таймаута и получает ответ', async () => {
+    let calls = 0
+    setTransport((input, init) => {
+      calls++
+      if (calls === 1) return hangingTransport()(input, init)
+      return Promise.resolve(json(201, { id: 7 }))
+    })
+    const result = withRetry(() => call('getMe', {}, { timeoutMs: 1000 }), { baseDelayMs: 10 })
+    await vi.advanceTimersByTimeAsync(1000)
     await vi.advanceTimersByTimeAsync(20)
-    await expect(result).resolves.toEqual({ id: 1 })
-    expect(attempts).toBe(2)
+    await expect(result).resolves.toEqual({ id: 7 })
+    expect(calls).toBe(2)
   })
 })

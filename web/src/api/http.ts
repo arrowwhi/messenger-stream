@@ -11,20 +11,24 @@ import { ApiError, errorFromResponse } from './errors'
 export { ApiError, isAborted, isApiError, fieldErrors } from './errors'
 export type { ApiErrorCode, FieldErrors } from './errors'
 
-/** Таймаут запроса `call` по умолчанию, мс. */
-export const DEFAULT_TIMEOUT_MS = 15_000
-
 export interface RequestOptions {
   /** Отмена запроса: отменённый запрос завершается ApiError с кодом `aborted`. */
   signal?: AbortSignal
-  /**
-   * Таймаут всего запроса (ответ и чтение тела), мс; по умолчанию DEFAULT_TIMEOUT_MS,
-   * `0` — без таймаута. По истечении запрос обрывается с ApiError `timeout`.
-   */
-  timeoutMs?: number
   /** Токен гостя: уходит в `Authorization: Bearer`, 401 по нему не сбрасывает сессию. */
   guestToken?: string
+  /**
+   * Сколько ждать ответа целиком (заголовки и тело), мс; по умолчанию
+   * DEFAULT_TIMEOUT_MS. Истёкший таймаут — ApiError с кодом `network` (withRetry его
+   * повторяет); 0 — без таймаута.
+   */
+  timeoutMs?: number
 }
+
+/**
+ * Таймаут запроса по умолчанию, мс. Без него запрос к зависшему серверу не завершается
+ * никогда, а очередь отправки сообщений чата стоит за ним в «отправляется».
+ */
+export const DEFAULT_TIMEOUT_MS = 15_000
 
 let transport: typeof fetch | null = null
 
@@ -113,30 +117,33 @@ function isAbortError(err: unknown, signal: AbortSignal | undefined): boolean {
 }
 
 /**
- * Сигнал запроса: отмена вызывающим или таймаут. Связка вручную, без AbortSignal.any и
- * AbortSignal.timeout, — чтобы отличать таймаут от отмены и работать в старых Safari.
- * `cleanup` снимает таймер и подписку, когда запрос завершён.
+ * Сигнал запроса: внешний `signal` плюс таймаут. Свой контроллер с setTimeout, а не
+ * `AbortSignal.timeout` + `AbortSignal.any`: так таймер снимается сразу после ответа,
+ * подписка на внешний сигнал не копится, а тесты управляют временем подставными таймерами.
+ * `timedOut()` отличает срабатывание таймаута от отмены снаружи.
  */
-function linkSignal(
-  outer: AbortSignal | undefined,
+function withTimeout(
+  signal: AbortSignal | undefined,
   timeoutMs: number,
-): { signal: AbortSignal | undefined; timedOut: () => boolean; cleanup: () => void } {
-  if (timeoutMs <= 0) return { signal: outer, timedOut: () => false, cleanup: () => {} }
+): { signal: AbortSignal | undefined; timedOut: () => boolean; dispose: () => void } {
+  if (!(timeoutMs > 0) || !Number.isFinite(timeoutMs)) {
+    return { signal, timedOut: () => false, dispose: () => undefined }
+  }
   const controller = new AbortController()
-  let expired = false
-  const onAbort = () => controller.abort(outer?.reason)
-  if (outer?.aborted) controller.abort(outer.reason)
-  else outer?.addEventListener('abort', onAbort, { once: true })
+  let fired = false
+  const onAbort = () => controller.abort(signal?.reason)
   const timer = setTimeout(() => {
-    expired = true
-    controller.abort(new DOMException('Таймаут запроса', 'TimeoutError'))
+    fired = true
+    controller.abort(new DOMException('Сервер не ответил вовремя', 'TimeoutError'))
   }, timeoutMs)
+  if (signal?.aborted) onAbort()
+  else signal?.addEventListener('abort', onAbort, { once: true })
   return {
     signal: controller.signal,
-    timedOut: () => expired && outer?.aborted !== true,
-    cleanup: () => {
+    timedOut: () => fired,
+    dispose: () => {
       clearTimeout(timer)
-      outer?.removeEventListener('abort', onAbort)
+      signal?.removeEventListener('abort', onAbort)
     },
   }
 }
@@ -144,8 +151,7 @@ function linkSignal(
 /**
  * Вызов операции контракта по имени. Путь и метод берутся из ROUTES, типы аргументов
  * и результата — из generated/rest.ts. Ошибки — только ApiError: ответы сервера с
- * ошибкой, `network`, `aborted` (отменил вызывающий), `timeout` (истёк `timeoutMs`),
- * `http_error`.
+ * ошибкой, `network` (в том числе истёкший таймаут), `aborted`, `http_error`.
  */
 export async function call<K extends Op>(
   op: K,
@@ -165,7 +171,8 @@ export async function call<K extends Op>(
   if (body !== undefined) headers.set('Content-Type', 'application/json')
   if (opts.guestToken) headers.set('Authorization', `Bearer ${opts.guestToken}`)
 
-  const link = linkSignal(opts.signal, opts.timeoutMs ?? DEFAULT_TIMEOUT_MS)
+  const { signal } = opts
+  const deadline = withTimeout(signal, opts.timeoutMs ?? DEFAULT_TIMEOUT_MS)
   let response: Response
   let text: string
   try {
@@ -174,15 +181,17 @@ export async function call<K extends Op>(
       headers,
       body: body === undefined ? undefined : JSON.stringify(body),
       credentials: 'same-origin',
-      signal: link.signal,
+      signal: deadline.signal,
     })
     text = await response.text()
   } catch (err) {
-    if (link.timedOut()) throw new ApiError(0, 'timeout', 'Сервер не ответил вовремя')
-    if (isAbortError(err, opts.signal)) throw new ApiError(0, 'aborted', 'Запрос отменён')
+    // Отмена снаружи важнее таймаута: экран ушёл — ошибку не показывают и не повторяют.
+    if (signal?.aborted) throw new ApiError(0, 'aborted', 'Запрос отменён')
+    if (deadline.timedOut()) throw new ApiError(0, 'network', 'Сервер не отвечает')
+    if (isAbortError(err, signal)) throw new ApiError(0, 'aborted', 'Запрос отменён')
     throw new ApiError(0, 'network', 'Нет связи с сервером')
   } finally {
-    link.cleanup()
+    deadline.dispose()
   }
 
   let parsed: unknown = undefined

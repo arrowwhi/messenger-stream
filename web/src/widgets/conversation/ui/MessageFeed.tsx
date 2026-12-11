@@ -579,10 +579,6 @@ export function MessageFeed({ chat, meId, ref }: MessageFeedProps) {
       )}
       {touch && (
         <FeedSheet
-          // Свой <dialog> на каждый лист: событие close закрытого листа приходит задачей
-          // позже и не должно закрыть следующий, открытый сразу за ним (лист действий →
-          // «кто поставил»).
-          key={sheet ? `${sheet.type}:${sheet.messageId}` : 'none'}
           sheet={sheet}
           items={items}
           meId={meId}

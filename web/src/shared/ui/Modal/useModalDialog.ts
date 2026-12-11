@@ -12,14 +12,22 @@ import { pushModal, removeModal } from './modalStack'
  * (например, ConfirmDialog во время загрузки), окно открывается снова.
  *
  * onClose вызывается один раз на одно действие: при неотменяемом cancel о закрытии
- * сообщает только обработчик close. Событие close приходит асинхронно, поэтому
- * устаревшее (окно уже открыто снова — так бывает в StrictMode, где эффект
- * запускается дважды и очистка успевает вызвать close()) пропускается.
+ * сообщает только обработчик close.
+ *
+ * Событие close приходит асинхронно — отдельной задачей, а в Chrome бывает и пачкой
+ * спустя сотни миллисекунд. Поэтому закрытия, которые хук сделал сам (проп open стал
+ * false, размонтирование, повторный запуск эффекта в StrictMode), считаются в
+ * ownCloses, и столько же событий close пропускается: они приходят по порядку, раньше
+ * любого закрытия, сделанного браузером позже. Иначе close от прошлого закрытия,
+ * пришедший, когда окно открыли снова (open уже true, а showModal() ещё не вызван
+ * или уже вызван), закрыл бы новое окно.
  */
 export function useModalDialog(open: boolean, onClose: () => void) {
   const ref = useRef<HTMLDialogElement>(null)
   const pressedOnBackdrop = useRef(false)
   const openRef = useRef(open)
+  // Сколько событий close от наших собственных вызовов close() ещё не пришло
+  const ownCloses = useRef(0)
 
   useLayoutEffect(() => {
     openRef.current = open
@@ -33,7 +41,10 @@ export function useModalDialog(open: boolean, onClose: () => void) {
     pushModal(dialog)
     return () => {
       removeModal(dialog)
-      if (dialog.open) dialog.close()
+      if (dialog.open) {
+        ownCloses.current += 1
+        dialog.close()
+      }
       previous?.focus({ preventScroll: true })
     }
   }, [open])
@@ -52,7 +63,13 @@ export function useModalDialog(open: boolean, onClose: () => void) {
     // Браузер закрыл окно сам: сообщаем родителю, а если он окно не закрыл — открываем снова
     onClose: (event: SyntheticEvent<HTMLDialogElement, Event>) => {
       if (event.target !== event.currentTarget) return
-      // Окно закрыто по пропу open или событие устарело: окно уже открыто снова
+      // Эхо нашего же close(): окно закрыто по пропу open, а сейчас, возможно, уже
+      // открыто снова (и даже ещё не успело вызвать showModal())
+      if (ownCloses.current > 0) {
+        ownCloses.current -= 1
+        return
+      }
+      // Окно закрыто по пропу open или уже открыто снова
       if (!openRef.current || event.currentTarget.open) return
       onClose()
       window.setTimeout(() => {
