@@ -2,7 +2,7 @@
 //
 // Порядок: конфиг → логгер → пул PostgreSQL → миграции → проверки здоровья →
 // репозитории и usecase (auth) с фоновой чисткой сессий → хаб WebSocket →
-// HTTP-сервер и маршруты.
+// usecase chat (события публикует хаб) → HTTP-сервер и маршруты.
 // Остановка: сервер инфраструктуры ловит SIGINT/SIGTERM, дожидается текущих
 // запросов, затем хуком закрывает WebSocket-соединения (всё в пределах
 // SHUTDOWN_TIMEOUT); после этого останавливается чистка сессий и закрывается пул.
@@ -20,6 +20,7 @@ import (
 	"github.com/arrowwhi/infrastructure/observability/health"
 
 	"github.com/arrowwhi/messenger-stream/internal/config"
+	"github.com/arrowwhi/messenger-stream/internal/domain/realtime"
 	"github.com/arrowwhi/messenger-stream/internal/pkg/logger"
 	"github.com/arrowwhi/messenger-stream/internal/pkg/password"
 	"github.com/arrowwhi/messenger-stream/internal/repository/postgres"
@@ -28,6 +29,7 @@ import (
 	"github.com/arrowwhi/messenger-stream/internal/transport/http/middleware"
 	"github.com/arrowwhi/messenger-stream/internal/transport/ws"
 	"github.com/arrowwhi/messenger-stream/internal/usecase/auth"
+	chatuc "github.com/arrowwhi/messenger-stream/internal/usecase/chat"
 	"github.com/arrowwhi/messenger-stream/internal/usecase/ice"
 	"github.com/arrowwhi/messenger-stream/web"
 )
@@ -114,6 +116,12 @@ func Run(ctx context.Context, envFile string) error {
 		return err
 	}
 
+	// --- переписка: события публикует хаб ---
+	chatSvc, err := newChatService(pool, hub)
+	if err != nil {
+		return err
+	}
+
 	// --- http ---
 	srv, err := transporthttp.NewServer(cfg.HTTP, transporthttp.DefaultTimeouts(cfg.App.ShutdownTimeout), checks,
 		hub.Shutdown)
@@ -139,6 +147,7 @@ func Run(ctx context.Context, envFile string) error {
 		API: &transporthttp.APIDeps{
 			Auth:          authSvc,
 			ICE:           iceSvc,
+			Chats:         chatSvc,
 			PublicOrigin:  cfg.HTTP.PublicOrigin,
 			SecureCookies: cookies.Secure,
 			WSSessions:    hub,
@@ -257,4 +266,21 @@ func readinessCheck(name string, check health.CheckFunc) health.CheckFunc {
 		}
 		return nil
 	}
+}
+
+// newChatService собирает сценарии переписки поверх пула; события публикует
+// хаб WebSocket. Звонков пока нет (CallRoster — заглушка до этапа звонков).
+func newChatService(pool *postgres.Pool, events realtime.Publisher) (*chatuc.Service, error) {
+	svc, err := chatuc.NewService(chatuc.Deps{
+		Chats:     postgres.NewChatRepo(pool),
+		Members:   postgres.NewChatMemberRepo(pool),
+		Messages:  postgres.NewChatMessageRepo(pool),
+		Reactions: postgres.NewChatReactionRepo(pool),
+		Tx:        postgres.NewTransactor(pool),
+		Events:    events,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("build chat service: %w", err)
+	}
+	return svc, nil
 }
