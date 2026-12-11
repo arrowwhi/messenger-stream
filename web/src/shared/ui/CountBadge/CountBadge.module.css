@@ -1,0 +1,14 @@
+.badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: var(--radius-full);
+  background: var(--accent-solid);
+  color: var(--text-on-accent);
+  font: var(--text-caption-accent);
+  font-variant-numeric: tabular-nums;
+}

@@ -109,7 +109,7 @@ func (f *fakeAuth) UsersByIDs(_ context.Context, ids []int64) ([]user.User, erro
 
 func newAPIHandler(t *testing.T, f *fakeAuth, deps APIDeps) http.Handler {
 	t.Helper()
-	srv, err := NewServer(config.HTTP{Host: "127.0.0.1", Port: "0"}, time.Second, health.New())
+	srv, err := NewServer(config.HTTP{Host: "127.0.0.1", Port: "0"}, DefaultTimeouts(time.Second), health.New())
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}

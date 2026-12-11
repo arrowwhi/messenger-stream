@@ -39,7 +39,7 @@ jobs:
           go-version-file: go.mod
           cache: true
       # Docker на раннере ubuntu-latest уже есть — testcontainers поднимет postgres:17-alpine.
-      - run: go test -race -count=1 -tags=integration ./internal/repository/...
+      - run: go test -race -count=1 -tags=integration ./internal/...
 
   api:
     name: API contracts (spec lint, generated code up to date)
@@ -141,7 +141,7 @@ jobs:
             echo "::error::Секрет COOLIFY_TOKEN не задан в настройках репозитория"
             exit 1
           fi
-          code=$(curl --silent --show-error --connect-timeout 10 --max-time 60 --output /dev/null --write-out '%{http_code}' -X GET \
+          code=$(curl --silent --show-error --connect-timeout 10 --max-time 60 --output /dev/null --write-out '%{http_code}' -X POST \
             -H "Authorization: Bearer $COOLIFY_TOKEN" \
             "http://45.129.142.96:8000/api/v1/deploy?uuid=yz2jw0dpf1jmzftfrrwftc1h&force=false")
           echo "Coolify API: HTTP $code"

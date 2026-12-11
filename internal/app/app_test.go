@@ -29,7 +29,7 @@ func TestReady_DoesNotLeakDatabaseDetails(t *testing.T) {
 		return errors.New(dbErr)
 	}))
 
-	srv, err := transporthttp.NewServer(config.HTTP{Host: "127.0.0.1", Port: "0"}, time.Second, checks)
+	srv, err := transporthttp.NewServer(config.HTTP{Host: "127.0.0.1", Port: "0"}, transporthttp.DefaultTimeouts(time.Second), checks)
 	if err != nil {
 		t.Fatal(err)
 	}

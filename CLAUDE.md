@@ -25,7 +25,7 @@ make up / make down       # full stack in Docker (APP_PORT / POSTGRES_PORT overr
 make lint                 # golangci-lint v2 (config includes the `integration` build tag)
 make fmt                  # gofumpt + prettier
 make test                 # unit tests: go test -race -count=1 ./...  (no network, no Docker)
-make test-integration     # testcontainers Postgres 17, -tags=integration ./internal/repository/...
+make test-integration     # testcontainers Postgres 17, -tags=integration ./internal/...
 make mocks                # go generate: gomock mocks of domain ports for usecase tests
 ```
 
@@ -47,7 +47,7 @@ Clean architecture, dependencies point inward: `domain` ← `usecase` ← `repos
 - `internal/domain/{user,chat,call}` — entities, domain errors, **ports declared on the consumer side**. Stdlib only, no struct tags.
 - `internal/usecase/{auth,chat,call,guest}` — scenarios; depend on domain ports only.
 - `internal/repository/postgres` — infra `connections/postgres` pool, goose migrations via infra `migrate` (applied **at app start**, embedded from `migrations/`), `errors.go` maps pgx errors to domain errors (`user_errors.go` for the user domain). Repos call `*Pool` methods with the incoming ctx; `tx.go` `Transactor.WithinTx` puts the tx into ctx (nested → SAVEPOINT; fn may be retried — DB work only). `repository/memory` — call rooms and guest tokens (in-process state, not persisted).
-- `internal/transport/http` — infra `http/server` (chi; Recoverer, RequestID, RealIP, access log with `DisableBodyLogging: true`, `/healthz`, `/ready`, SIGTERM handling). `router.go` registers `/api/*` (unknown → JSON 404) and the SPA catch-all; `api_routes.go` mounts the generated strict server (`dto.HandlerWithOptions`) as a chi group with Origin + session middleware (run before param/body parsing). `handler/api.go` — root `API`: handler groups (`Auth`, `Invites`, `Users`) embedded at depth 1, `Unimplemented` (all ops → 501) at depth 2; a new group = one embedded field + filling it in `api_routes.go`. Handlers return errors, `handler/errors.go` maps them via `converter.UserError` (add a mapper per domain). `middleware/`: `Session`/`RequireSession`, `PublicOperations` (must match `security: []`, tested), `Origin`, `Cookies`.
+- `internal/transport/http` — infra `http/server` (chi; Recoverer, RequestID, RealIP, access log with `DisableBodyLogging: true`, `/healthz`, `/ready`, SIGTERM handling). `router.go` registers `/api/*` (unknown → JSON 404), `GET /ws` and the SPA catch-all; `api_routes.go` mounts the generated strict server (`dto.HandlerWithOptions`) as a chi group with Origin + session middleware (run before param/body parsing). `handler/api.go` — root `API`: handler groups (`Auth`, `Invites`, `Users`) embedded at depth 1, `Unimplemented` (all ops → 501) at depth 2; a new group = one embedded field + filling it in `api_routes.go`. Handlers return errors, `handler/errors.go` maps them via `converter.UserError` (add a mapper per domain). `middleware/`: `Session`/`RequireSession`, `PublicOperations` (must match `security: []`, tested), `Origin`, `Cookies`.
 - `internal/transport/ws` — WebSocket hub/protocol (stage 2, `coder/websocket`). Mutations go through REST; WS carries server events and ephemeral client messages.
 - `internal/pkg/logger` — wrapper over infra zerolog logger; add fields with `logger.With(ctx, k, v)`, write with `logger.Info(ctx)...Msg(...)`.
 - Not used on purpose: metrics, tracing, Swagger, Redis, a separate migrate binary.
@@ -56,7 +56,15 @@ Many packages are still `doc.go` stubs describing their responsibility and the P
 
 ### Frontend (`web/src`)
 
-Feature-sliced: `app/` (root, react-router routes), `pages/`, `widgets/`, `features/`, `entities/`, `shared/` (ui, hooks, `styles/tokens.css` with DESIGN.md tokens for `[data-theme='light'|'dark']`, `theme/` — system default + localStorage, mirrored by the inline script in `index.html`), `api/` (`http.ts` fetch wrapper). CSS Modules + CSS variables only (no hex in components). React 19, Vite, TypeScript strict, ESLint + Prettier. Built `web/dist` is embedded via `web/embed.go`; only `web/dist/.gitkeep` is committed (kept by `web/public/.gitkeep`).
+Feature-sliced, full description in `docs/ARCHITECTURE.md` (Фронтенд): `app/` (root, react-router routes in `router.tsx`, layouts `AppShell` / `AuthLayout` / `GuestLayout`), `pages/<section>/` (one folder per section; `dev-ui/` is the dev-only showcase at `/__ui`, never in the prod bundle), `widgets/`, `features/`, `entities/` (screen tasks), `shared/` (`ui/` kit, `styles/` tokens, `theme/`, `hooks/`, `lib/`, `config/`), `api/` (`http.ts`). Import alias `@/` → `src`.
+
+- UI kit: `shared/ui/<Name>/{Name.tsx,Name.module.css,index.ts}`, imported only via `@/shared/ui`. Props are a stable contract — only additions, no changes. Chat and call components do not go into `shared/ui` (they live in `entities/`/`widgets/`).
+- Styling: CSS Modules (camelCase classes) + CSS variables only, no hex in components. Variants via `data-variant`/`data-size`, states via pseudo-classes and `aria-*`; interactive components also accept `data-preview="hover|pressed|focus"` for the showcase.
+- Tokens: `styles/tokens.css` (DESIGN.md §1.1–1.4, `bg/app` → `--bg-app`, themes via `[data-theme]` on `<html>`), `styles/accent.css` (everything derived from the accent — change the accent there), `styles/typography.css` (Inter Variable from `@fontsource-variable/inter`, latin + cyrillic). Breakpoints: `shared/config/breakpoints.ts` + `useMediaQuery` / `useBreakpoint`.
+- Icons: `Icon` with a typed registry in `shared/ui/Icon/icons.ts`; never import `lucide-react` elsewhere.
+- Product name: `VITE_APP_NAME` in `web/.env` (committed) → `shared/config/brand.ts` and `<title>`.
+
+React 19, Vite, TypeScript strict, ESLint + Prettier. Built `web/dist` is embedded via `web/embed.go`; only `web/dist/.gitkeep` is committed (kept by `web/public/.gitkeep`).
 
 ## Rules
 

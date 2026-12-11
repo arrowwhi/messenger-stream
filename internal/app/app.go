@@ -1,8 +1,10 @@
 // Package app собирает зависимости вручную и запускает сервис.
 //
 // Порядок: конфиг → логгер → пул PostgreSQL → миграции → проверки здоровья →
-// репозитории и usecase (auth) с фоновой чисткой сессий → HTTP-сервер и маршруты. Остановка: сервер инфраструктуры ловит SIGINT/SIGTERM,
-// дожидается текущих запросов (SHUTDOWN_TIMEOUT), затем закрывается пул.
+// репозитории и usecase (auth) с фоновой чисткой сессий → HTTP-сервер и маршруты.
+// Остановка: сервер инфраструктуры ловит SIGINT/SIGTERM, дожидается текущих
+// запросов, затем хуком закрывает WebSocket-соединения (всё в пределах
+// SHUTDOWN_TIMEOUT); после этого останавливается чистка сессий и закрывается пул.
 // Новые зависимости (репозитории, usecase, хаб WebSocket) добавляются сюда же
 // явным кодом — без DI-контейнеров.
 package app
@@ -22,6 +24,7 @@ import (
 	"github.com/arrowwhi/messenger-stream/internal/repository/postgres"
 	transporthttp "github.com/arrowwhi/messenger-stream/internal/transport/http"
 	"github.com/arrowwhi/messenger-stream/internal/transport/http/handler"
+	"github.com/arrowwhi/messenger-stream/internal/transport/ws"
 	"github.com/arrowwhi/messenger-stream/internal/usecase/auth"
 	"github.com/arrowwhi/messenger-stream/web"
 )
@@ -95,8 +98,14 @@ func Run(ctx context.Context, envFile string) error {
 		background.Wait()
 	}()
 
+	// --- websocket: временный эхо-обработчик до хаба этапа 2 ---
+	// Захваченные соединения http.Server при остановке не закрывает — это
+	// делает хук остановки.
+	wsEcho := ws.NewEcho(ws.EchoConfig{})
+
 	// --- http ---
-	srv, err := transporthttp.NewServer(cfg.HTTP, cfg.App.ShutdownTimeout, checks)
+	srv, err := transporthttp.NewServer(cfg.HTTP, transporthttp.DefaultTimeouts(cfg.App.ShutdownTimeout), checks,
+		wsEcho.Shutdown)
 	if err != nil {
 		return err
 	}
@@ -108,6 +117,7 @@ func Run(ctx context.Context, envFile string) error {
 
 	transporthttp.RegisterRoutes(srv.Router(), transporthttp.RouterDeps{
 		SPA: spa,
+		WS:  wsEcho,
 		API: &transporthttp.APIDeps{
 			Auth:          authSvc,
 			PublicOrigin:  cfg.HTTP.PublicOrigin,
