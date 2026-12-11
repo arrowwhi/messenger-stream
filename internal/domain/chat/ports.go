@@ -86,10 +86,12 @@ type MemberStore interface {
 	// ErrUserNotFound, никто не добавлен. added — добавленные в порядке
 	// userIDs. Указатель новичка — текущий last_message_id чата (или 0).
 	Add(ctx context.Context, chatID int64, userIDs []int64) (added []int64, err error)
-	// Remove удаляет участника группы — и «удалить», и «выйти». Владелец —
-	// ErrOwnerMustTransfer, не участник — ErrNotMember, личный чат —
+	// Remove удаляет участника группы — и «удалить», и «выйти». Владелец,
+	// оставшийся единственным участником, удаляет группу целиком вместе с
+	// перепиской (groupDeleted = true); владелец при других участниках —
+	// ErrOwnerMustTransfer. Не участник — ErrNotMember, личный чат —
 	// ErrGroupOnly, нет чата — ErrChatNotFound.
-	Remove(ctx context.Context, chatID, userID int64) error
+	Remove(ctx context.Context, chatID, userID int64) (groupDeleted bool, err error)
 	// TransferOwnership делает участника владельцем группы; прежний владелец
 	// остаётся участником. Не участник — ErrNotMember, личный чат —
 	// ErrGroupOnly, нет чата — ErrChatNotFound.

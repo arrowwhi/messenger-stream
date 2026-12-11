@@ -139,16 +139,83 @@ func TestChatMemberRepo(t *testing.T) {
 		u := chatFixtureNUsers(t, db, 3)
 		g := chatFixtureGroup(t, db, u[0], u[1])
 
-		chatMust(t, "Remove", db.members.Remove(ctx, g.ID, u[1]))
+		remove := func(chatID, userID int64) error {
+			deleted, err := db.members.Remove(ctx, chatID, userID)
+			if deleted {
+				t.Fatalf("Remove(%d, %d) deleted the group", chatID, userID)
+			}
+			return err
+		}
+		chatMust(t, "Remove", remove(g.ID, u[1]))
 		_, err := db.members.Get(ctx, g.ID, u[1])
 		chatWantErr(t, "removed", err, chat.ErrNotMember)
-		chatWantErr(t, "Remove again", db.members.Remove(ctx, g.ID, u[1]), chat.ErrNotMember)
-		chatWantErr(t, "Remove owner", db.members.Remove(ctx, g.ID, u[0]), chat.ErrOwnerMustTransfer)
-		chatWantErr(t, "Remove stranger", db.members.Remove(ctx, g.ID, u[2]), chat.ErrNotMember)
+		chatWantErr(t, "Remove again", remove(g.ID, u[1]), chat.ErrNotMember)
+		chatWantErr(t, "Remove stranger", remove(g.ID, u[2]), chat.ErrNotMember)
+
+		// Владелец при других участниках не выходит.
+		g2 := chatFixtureGroup(t, db, u[0], u[1])
+		chatWantErr(t, "Remove owner", remove(g2.ID, u[0]), chat.ErrOwnerMustTransfer)
 
 		d := chatFixtureDirect(t, db, u[0], u[1])
-		chatWantErr(t, "Remove direct", db.members.Remove(ctx, d.ID, u[1]), chat.ErrGroupOnly)
-		chatWantErr(t, "Remove missing chat", db.members.Remove(ctx, 9999, u[1]), chat.ErrChatNotFound)
+		chatWantErr(t, "Remove direct", remove(d.ID, u[1]), chat.ErrGroupOnly)
+		chatWantErr(t, "Remove missing chat", remove(9999, u[1]), chat.ErrChatNotFound)
+	})
+
+	t.Run("RemoveSoleOwnerDeletesGroup", func(t *testing.T) {
+		db.reset(t)
+		ctx := chatCtx(t)
+		u := chatFixtureNUsers(t, db, 2)
+		g := chatFixtureGroup(t, db, u[0], u[1])
+		other := chatFixtureGroup(t, db, u[0], u[1])
+
+		m1 := chatFixtureText(t, db, g.ID, u[0])
+		m2 := chatFixtureText(t, db, g.ID, u[1])
+		if _, _, err := db.messages.InsertText(ctx, chat.NewText{ChatID: g.ID, AuthorID: u[0], Text: "ответ", ReplyToID: m1.ID}); err != nil {
+			t.Fatalf("reply: %v", err)
+		}
+		for _, id := range []int64{m1.ID, m2.ID} {
+			_, err := db.reactions.Set(ctx, id, u[0], chat.EmojiFire)
+			chatMust(t, "Set reaction", err)
+		}
+		keep := chatFixtureText(t, db, other.ID, u[0])
+		_, err := db.reactions.Set(ctx, keep.ID, u[1], chat.EmojiFire)
+		chatMust(t, "Set reaction other", err)
+
+		// Участник выходит — владелец остаётся один.
+		deleted, err := db.members.Remove(ctx, g.ID, u[1])
+		chatMust(t, "member leaves", err)
+		if deleted {
+			t.Fatal("member leaving must not delete the group")
+		}
+		deleted, err = db.members.Remove(ctx, g.ID, u[0])
+		chatMust(t, "sole owner leaves", err)
+		if !deleted {
+			t.Fatal("sole owner leaving must delete the group")
+		}
+
+		_, err = db.chats.Get(ctx, g.ID)
+		chatWantErr(t, "Get deleted", err, chat.ErrChatNotFound)
+		for _, q := range []struct{ what, sql string }{
+			{"members", `SELECT count(*) FROM chat_members WHERE chat_id = $1`},
+			{"messages", `SELECT count(*) FROM messages WHERE chat_id = $1`},
+			{"reactions", `SELECT count(*) FROM reactions r JOIN messages m ON m.id = r.message_id WHERE m.chat_id = $1`},
+		} {
+			if n := chatCount(t, db, q.sql, g.ID); n != 0 {
+				t.Errorf("%s of deleted group = %d, want 0", q.what, n)
+			}
+		}
+		if n := chatCount(t, db, `SELECT count(*) FROM reactions WHERE message_id = ANY($1)`, []int64{m1.ID, m2.ID}); n != 0 {
+			t.Errorf("reactions on deleted messages = %d, want 0", n)
+		}
+		// Другая группа не задета.
+		if n := chatCount(t, db, `SELECT count(*) FROM messages WHERE chat_id = $1`, other.ID); n != 1 {
+			t.Errorf("messages of other group = %d, want 1", n)
+		}
+		if n := chatCount(t, db, `SELECT count(*) FROM reactions`); n != 1 {
+			t.Errorf("reactions left = %d, want 1", n)
+		}
+		_, err = db.members.Remove(ctx, g.ID, u[0])
+		chatWantErr(t, "Remove from deleted", err, chat.ErrChatNotFound)
 	})
 
 	t.Run("TransferOwnership", func(t *testing.T) {
@@ -166,8 +233,11 @@ func TestChatMemberRepo(t *testing.T) {
 		if _, err := db.members.Get(ctx, g.ID, u[0]); err != nil {
 			t.Errorf("previous owner must stay a member: %v", err)
 		}
-		chatMust(t, "previous owner leaves", db.members.Remove(ctx, g.ID, u[0]))
-		chatWantErr(t, "new owner leaves", db.members.Remove(ctx, g.ID, u[1]), chat.ErrOwnerMustTransfer)
+		_, err = db.members.Remove(ctx, g.ID, u[0])
+		chatMust(t, "previous owner leaves", err)
+		chatMust(t, "Add back", func() error { _, err := db.members.Add(ctx, g.ID, []int64{u[0]}); return err }())
+		_, err = db.members.Remove(ctx, g.ID, u[1])
+		chatWantErr(t, "new owner leaves", err, chat.ErrOwnerMustTransfer)
 
 		chatWantErr(t, "Transfer to stranger", db.members.TransferOwnership(ctx, g.ID, u[2]), chat.ErrNotMember)
 		d := chatFixtureDirect(t, db, u[0], u[1])

@@ -164,15 +164,22 @@ func (r *ChatMemberRepo) Add(ctx context.Context, chatID int64, userIDs []int64)
 	return added, nil
 }
 
-// Remove удаляет участника группы (и «удалить», и «выйти»).
-func (r *ChatMemberRepo) Remove(ctx context.Context, chatID, userID int64) error {
-	return r.pool.InTx(ctx, func(ctx context.Context) error {
+// Remove удаляет участника группы (и «удалить», и «выйти»). Выход владельца,
+// оставшегося единственным участником, удаляет группу: участники, сообщения и
+// реакции уходят каскадом от строки chats. Число участников считается под
+// блокировкой чата, поэтому параллельное Add либо успевает раньше (тогда
+// ErrOwnerMustTransfer), либо ждёт и получает ErrChatNotFound.
+func (r *ChatMemberRepo) Remove(ctx context.Context, chatID, userID int64) (bool, error) {
+	var groupDeleted bool
+	err := r.pool.InTx(ctx, func(ctx context.Context) error {
+		// Транзакция может повториться: результат прошлой попытки не в счёт.
+		groupDeleted = false
 		c, err := r.lockGroup(ctx, chatID)
 		if err != nil {
 			return err
 		}
 		if c.IsOwner(userID) {
-			return chat.ErrOwnerMustTransfer
+			return r.removeSoleOwner(ctx, chatID, &groupDeleted)
 		}
 		n, err := chatExec(ctx, r.pool, "chat.member_remove", infrapg.Builder().
 			Delete("chat_members").
@@ -185,6 +192,37 @@ func (r *ChatMemberRepo) Remove(ctx context.Context, chatID, userID int64) error
 		}
 		return nil
 	})
+	if err != nil {
+		return false, err
+	}
+	return groupDeleted, nil
+}
+
+// removeSoleOwner удаляет группу, если владелец в ней один; иначе —
+// ErrOwnerMustTransfer. Вызывается под блокировкой строки чата.
+func (r *ChatMemberRepo) removeSoleOwner(ctx context.Context, chatID int64, groupDeleted *bool) error {
+	var members int64
+	err := chatQueryRow(ctx, r.pool, "chat.members_count", infrapg.Builder().
+		Select("count(*)").From("chat_members").
+		Where(sq.Eq{chatColChatID: chatID}),
+	).Scan(&members)
+	if err != nil {
+		return mapChatError("count members", err, nil)
+	}
+	if members > 1 {
+		return chat.ErrOwnerMustTransfer
+	}
+	n, err := chatExec(ctx, r.pool, "chat.group_delete", infrapg.Builder().
+		Delete("chats").
+		Where(sq.Eq{"id": chatID}))
+	if err != nil {
+		return mapChatError("delete group", err, nil)
+	}
+	if n == 0 {
+		return chat.ErrChatNotFound
+	}
+	*groupDeleted = true
+	return nil
 }
 
 // TransferOwnership делает участника владельцем группы.
