@@ -14,10 +14,11 @@ import (
 	"github.com/arrowwhi/messenger-stream/internal/pkg/weborigin"
 )
 
-// Список публичных операций обязан совпадать с операциями `security: []`
-// в контракте: новая публичная операция без правки PublicOperations (или
-// наоборот) — провал теста.
-func TestPublicOperationsMatchContract(t *testing.T) {
+// contractOperations — операции api/openapi.yaml («operationId МЕТОД путь»),
+// для которых keep(security) истинно; security — nil, если у операции нет
+// своего поля security.
+func contractOperations(t *testing.T, keep func(security *[]map[string]any) bool) []string {
+	t.Helper()
 	raw, err := os.ReadFile("../../../../api/openapi.yaml")
 	if err != nil {
 		t.Fatal(err)
@@ -29,7 +30,7 @@ func TestPublicOperationsMatchContract(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var want []string
+	var out []string
 	for path, item := range spec.Paths {
 		for method, node := range item {
 			var op struct {
@@ -39,21 +40,78 @@ func TestPublicOperationsMatchContract(t *testing.T) {
 			if method == "parameters" || node.Decode(&op) != nil || op.OperationID == "" {
 				continue
 			}
-			if op.Security != nil && len(*op.Security) == 0 {
-				want = append(want, op.OperationID+" "+strings.ToUpper(method)+" "+path)
+			if keep(op.Security) {
+				out = append(out, op.OperationID+" "+strings.ToUpper(method)+" "+path)
 			}
 		}
 	}
+	sort.Strings(out)
+	return out
+}
 
-	got := make([]string, 0, len(PublicOperations))
-	for _, op := range PublicOperations {
-		got = append(got, op.ID+" "+op.Method+" "+op.Path)
+func operationList(ops []Operation) []string {
+	out := make([]string, 0, len(ops))
+	for _, op := range ops {
+		out = append(out, op.ID+" "+op.Method+" "+op.Path)
 	}
-	sort.Strings(want)
-	sort.Strings(got)
+	sort.Strings(out)
+	return out
+}
+
+// Список публичных операций обязан совпадать с операциями `security: []`
+// в контракте: новая публичная операция без правки PublicOperations (или
+// наоборот) — провал теста.
+func TestPublicOperationsMatchContract(t *testing.T) {
+	want := contractOperations(t, func(sec *[]map[string]any) bool { return sec != nil && len(*sec) == 0 })
+	got := operationList(PublicOperations)
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("PublicOperations do not match security: [] in api/openapi.yaml\n got:\n  %s\nwant:\n  %s",
 			strings.Join(got, "\n  "), strings.Join(want, "\n  "))
+	}
+}
+
+// Список гостевых операций обязан совпадать с операциями, у которых в
+// security есть guestBearer.
+func TestGuestOperationsMatchContract(t *testing.T) {
+	want := contractOperations(t, func(sec *[]map[string]any) bool {
+		if sec == nil {
+			return false
+		}
+		for _, req := range *sec {
+			if _, ok := req["guestBearer"]; ok {
+				return true
+			}
+		}
+		return false
+	})
+	if len(want) == 0 {
+		t.Fatal("no guestBearer operations in api/openapi.yaml")
+	}
+	got := operationList(GuestOperations)
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("GuestOperations do not match guestBearer in api/openapi.yaml\n got:\n  %s\nwant:\n  %s",
+			strings.Join(got, "\n  "), strings.Join(want, "\n  "))
+	}
+}
+
+func TestBearerToken(t *testing.T) {
+	for header, want := range map[string]string{
+		"":                "",
+		"Bearer":          "",
+		"Bearer ":         "",
+		"Basic abc":       "",
+		"Bearer abc":      "abc",
+		"bearer  abc ":    "abc",
+		"BEARER tok.en-1": "tok.en-1",
+	} {
+		r := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/", nil)
+		if header != "" {
+			r.Header.Set("Authorization", header)
+		}
+		got, ok := bearerToken(r)
+		if got != want || ok != (want != "") {
+			t.Errorf("bearerToken(%q) = %q, %v; want %q", header, got, ok, want)
+		}
 	}
 }
 
@@ -139,5 +197,11 @@ func TestContextHelpers(t *testing.T) {
 	}
 	if _, ok := SessionFrom(context.Background()); ok {
 		t.Error("empty context has no session")
+	}
+	if _, ok := GuestFrom(context.Background()); ok {
+		t.Error("empty context has no guest")
+	}
+	if g, ok := GuestFrom(WithGuest(context.Background(), Guest{ID: "x"})); !ok || g.ID != "x" {
+		t.Errorf("GuestFrom = %+v, %v", g, ok)
 	}
 }

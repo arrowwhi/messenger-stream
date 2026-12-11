@@ -1,0 +1,21 @@
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+/* Кнопка отправки отделена от полей чуть больше, чем поля друг от друга */
+.submit {
+  margin-top: var(--space-2);
+}
+
+.lead {
+  color: var(--text-secondary);
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.lead strong {
+  color: var(--text-primary);
+  font: var(--text-body-accent);
+}
