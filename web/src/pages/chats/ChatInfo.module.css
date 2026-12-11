@@ -1,0 +1,54 @@
+/* Правая панель «Информация»: шапка как у остальных панелей раздела, тело прокручивается */
+.pane {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.header {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  height: var(--layout-header-height);
+  padding: 0 var(--space-2) 0 var(--layout-page-padding);
+  border-bottom: 1px solid var(--border-default);
+  background: var(--bg-surface);
+}
+
+.title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font: var(--text-title-s);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+/* Кнопка «назад» нужна только в мобильной раскладке, крестик — только в широкой */
+.back {
+  display: none;
+}
+
+@media (max-width: 767px) {
+  .header {
+    padding-left: var(--space-1);
+  }
+
+  .back {
+    display: inline-grid;
+  }
+
+  .close {
+    display: none;
+  }
+}

@@ -1,0 +1,133 @@
+/* Элемент списка пользователей (DESIGN.md §2.2) и результаты поиска */
+.row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  width: 100%;
+  min-height: 56px;
+  padding: var(--space-2) var(--space-3);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-primary);
+  text-align: start;
+}
+
+.row[data-interactive] {
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+@media (hover: hover) {
+  .row[data-interactive]:hover {
+    background: var(--state-hover);
+  }
+}
+
+.row[data-interactive]:active {
+  background: var(--state-pressed);
+}
+
+.row[data-selected] {
+  background: var(--bg-selected);
+}
+
+.row:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.nameLine {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.name,
+.login,
+.actionLabel {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.name {
+  min-width: 0;
+  font: var(--text-body-accent);
+}
+
+.row[data-selected] .login {
+  color: var(--text-secondary);
+}
+
+.login {
+  color: var(--text-tertiary);
+  font: var(--text-small);
+}
+
+.actionLabel {
+  color: var(--accent-text);
+  font: var(--text-body-accent);
+}
+
+.actionIcon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--radius-full);
+  background: var(--bg-selected);
+  color: var(--accent-text);
+}
+
+.trailing {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  color: var(--text-tertiary);
+}
+
+.skeletonLines {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.results {
+  display: flex;
+  flex-direction: column;
+  /* Строки выступают за поля окна, чтобы подсветка доходила до краёв */
+  margin: 0 calc(-1 * var(--space-3));
+}
+
+.message {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-6) var(--space-4);
+  color: var(--text-secondary);
+  text-align: center;
+}
+
+.sentinel {
+  height: 1px;
+}
+
+.more {
+  display: flex;
+  justify-content: center;
+  padding: var(--space-3);
+  color: var(--text-tertiary);
+}

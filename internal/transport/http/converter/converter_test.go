@@ -310,6 +310,9 @@ func TestErrors(t *testing.T) {
 		field.ErrTooLong:       dto.FieldErrorCodeTooLong,
 		field.ErrInvalidFormat: dto.FieldErrorCodeInvalidFormat,
 		field.ErrInvalid:       dto.FieldErrorCodeInvalid,
+		field.ErrNotFound:      dto.FieldErrorCodeNotFound,
+		field.ErrNotMember:     dto.FieldErrorCodeNotMember,
+		field.ErrSelf:          dto.FieldErrorCodeSelf,
 	}
 	for err, want := range cases {
 		if got, ok := converter.FieldErrorCode(err); !ok || got != want {

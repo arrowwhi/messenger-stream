@@ -209,6 +209,24 @@ func (r *ChatMessageRepo) Get(ctx context.Context, messageID int64) (chat.Messag
 	return msgs[0], nil
 }
 
+// GetForUpdate блокирует строку сообщения до конца транзакции и возвращает
+// сообщение с цитатой и реакциями. FOR NO KEY UPDATE, а не FOR UPDATE:
+// изменения реакций сообщения сериализуются (режим конфликтует сам с собой),
+// но не ждут вставки, ссылающиеся на сообщение внешним ключом (ответы,
+// реакции других сообщений берут FOR KEY SHARE).
+func (r *ChatMessageRepo) GetForUpdate(ctx context.Context, messageID int64) (chat.Message, error) {
+	var id int64
+	err := chatQueryRow(ctx, r.pool, "chat.message_lock", infrapg.Builder().
+		Select("id").From("messages").
+		Where(sq.Eq{"id": messageID}).
+		Suffix("FOR NO KEY UPDATE"),
+	).Scan(&id)
+	if err != nil {
+		return chat.Message{}, mapChatError("lock message", err, chat.ErrMessageNotFound)
+	}
+	return r.Get(ctx, messageID)
+}
+
 // chatHistoryMode — вид запроса истории.
 type chatHistoryMode int
 

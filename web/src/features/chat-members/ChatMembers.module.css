@@ -1,0 +1,92 @@
+.details {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding: var(--space-6) var(--layout-page-padding);
+}
+
+.hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  text-align: center;
+}
+
+.hero > :first-child {
+  margin-bottom: var(--space-2);
+}
+
+.name {
+  max-width: 100%;
+  font: var(--text-title-m);
+  overflow-wrap: anywhere;
+}
+
+.sub {
+  color: var(--text-secondary);
+  font: var(--text-small);
+}
+
+.rename {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  width: 100%;
+  text-align: start;
+}
+
+.renameActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+
+.members {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.sectionTitle {
+  color: var(--text-secondary);
+  font: var(--text-small-accent);
+}
+
+.memberList {
+  display: flex;
+  flex-direction: column;
+  margin: 0 calc(-1 * var(--space-3));
+  padding: 0;
+  list-style: none;
+}
+
+.inlineError {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  color: var(--danger-text);
+  font: var(--text-small);
+}
+
+.hint {
+  color: var(--text-tertiary);
+  font: var(--text-small);
+}
+
+.leave {
+  align-self: flex-start;
+}
+
+.dialogBody {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.fieldError {
+  color: var(--danger-text);
+  font: var(--text-small);
+}

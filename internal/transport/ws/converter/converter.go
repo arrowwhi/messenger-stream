@@ -1,6 +1,8 @@
 // Package converter — мапперы domain → dto для WebSocket. Общие с REST модели
 // (сообщение, чат, сводка звонка, участник, гостевая ссылка) переводит
-// transport/http/converter; здесь — только то, что есть лишь в протоколе WS:
+// transport/http/converter; здесь — то, что есть лишь в протоколе WS:
+// доменные события в кадры (Event: события чатов message.new,
+// message.reaction, chat.read, chat.created, chat.updated, chat.removed),
 // состояние комнаты, чат звонка, вызов, завершение, ready, коды ошибок.
 package converter
 
@@ -165,8 +167,40 @@ var ErrUnknownEvent = errors.New("unknown realtime event")
 // Event переводит доменное событие в тип и нагрузку кадра. Ветки добавляют
 // задачи, объявляющие события (чат, звонки); событие без ветки —
 // ErrUnknownEvent: хаб пишет его в лог и кадр не отправляет.
+//
+// События переписки (domain/chat/events.go): message.new одинаково для всех
+// получателей (у нового сообщения нет реакций, mine не нужен);
+// message.reaction, chat.created и chat.updated уже несут получателя
+// (ViewerID) — для его mine и last_message. Сводка звонка в Chat — null до
+// этапа звонков.
 func Event(e realtime.Event) (dto.Type, any, error) {
-	switch e.(type) {
+	switch ev := e.(type) {
+	case chat.MessageNew:
+		msg, err := httpconv.Message(ev.Message, 0)
+		if err != nil {
+			return "", nil, err
+		}
+		return dto.TypeMessageNew, dto.MessageNewPayload{Message: msg}, nil
+	case chat.MessageReaction:
+		return dto.TypeMessageReaction, httpconv.MessageReactions(ev.ChatID, ev.MessageID, ev.Reactions, ev.ViewerID), nil
+	case chat.ChatRead:
+		return dto.TypeChatRead, dto.ChatReadPayload{
+			ChatID: ev.ChatID, UserID: ev.UserID, LastReadMessageID: ev.LastReadMessageID,
+		}, nil
+	case chat.ChatCreated:
+		c, err := httpconv.Chat(ev.View, nil, ev.ViewerID)
+		if err != nil {
+			return "", nil, err
+		}
+		return dto.TypeChatCreated, dto.ChatPayload{Chat: c}, nil
+	case chat.ChatUpdated:
+		c, err := httpconv.Chat(ev.View, nil, ev.ViewerID)
+		if err != nil {
+			return "", nil, err
+		}
+		return dto.TypeChatUpdated, dto.ChatPayload{Chat: c}, nil
+	case chat.ChatRemoved:
+		return dto.TypeChatRemoved, dto.ChatRemovedPayload{ChatID: ev.ChatID}, nil
 	case nil:
 		return "", nil, fmt.Errorf("%w: nil", ErrUnknownEvent)
 	default:
