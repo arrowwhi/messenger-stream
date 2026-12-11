@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { AppShell } from '@/app/layouts/AppShell'
 import {
   CallProvider,
+  chatSeenMarker,
   isStagePhase,
   useCallSnapshot,
   useCallUi,
@@ -14,7 +15,7 @@ import { useMediaQuery } from '@/shared/hooks/useMediaQuery'
 import { THEME_OPTIONS } from '@/shared/theme/options'
 import { useTheme } from '@/shared/theme/useTheme'
 import { Button, Segmented, Spinner, TextLink, toast } from '@/shared/ui'
-import { CollapsedCallBar, IncomingCallCard } from '@/widgets/call'
+import { CallHost, CollapsedCallBar, IncomingCallCard } from '@/widgets/call'
 import { ChatListMock, ChatMock } from './ChatMock'
 import styles from './CallDemo.module.css'
 
@@ -76,7 +77,7 @@ export function CallDemoPage() {
       deviceMenuOpen: scenario.ui?.deviceMenuOpen ?? false,
       guestLinkOpen: scenario.ui?.guestLinkOpen ?? false,
       chatSeenId: scenario.ui?.chatSeen
-        ? (controller.getSnapshot().chat.messages.at(-1)?.id ?? null)
+        ? chatSeenMarker(controller.getSnapshot().chat.messages)
         : null,
     })
 
@@ -115,7 +116,11 @@ export function CallDemoPage() {
       {scenario.role === 'guest' ? (
         <GuestCallPage key={`${scene.scenarioId}-${run}`} />
       ) : (
-        <MemberScene key={`${scene.scenarioId}-${run}`} />
+        <>
+          {/* Как в каркасе: хост живёт всё время звонка, страница перемонтируется */}
+          <CallHost key={`host-${scene.scenarioId}-${run}`} />
+          <MemberScene key={`${scene.scenarioId}-${run}`} />
+        </>
       )}
       <DevPanel
         mock={mock}

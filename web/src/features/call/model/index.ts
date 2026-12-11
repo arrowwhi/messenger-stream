@@ -11,6 +11,7 @@ export {
 } from './hooks'
 export { useCallUi, type CallPanelTab, type CallUiState } from './uiStore'
 export {
+  chatSeenMarker,
   countUnread,
   firstName,
   formatElapsed,

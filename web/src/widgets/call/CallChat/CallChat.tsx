@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import {
+  chatSeenMarker,
   useCallActions,
   useCallSnapshot,
   useCallUi,
@@ -31,11 +32,12 @@ export function CallChat({ active }: CallChatProps) {
   const [text, setText] = useState('')
   const listRef = useRef<HTMLDivElement>(null)
   const lastId = messages.at(-1)?.id ?? null
+  const seenMarker = chatSeenMarker(messages)
 
   // Пока чат открыт, всё в нём прочитано
   useEffect(() => {
-    if (active) markChatSeen(lastId)
-  }, [active, lastId, markChatSeen])
+    if (active) markChatSeen(seenMarker)
+  }, [active, seenMarker, markChatSeen])
 
   // Новое сообщение — прокрутка вниз
   useEffect(() => {

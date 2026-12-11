@@ -32,8 +32,22 @@ export function isChatAvailable(snapshot: Pick<CallSnapshot, 'kind' | 'participa
 }
 
 /**
- * Непрочитанные сообщения чата звонка: чужие текстовые после последнего прочитанного.
- * Прочитанное выпало из окна последних сообщений (или не задано) — считаем все чужие.
+ * Отметка «прочитано до»: id последнего чужого текстового сообщения. Свои сообщения
+ * в отметку не попадают — у неподтверждённого id меняется (client_id → серверный),
+ * и отметка потерялась бы. Чужие сообщения приходят уже с серверным id.
+ */
+export function chatSeenMarker(messages: readonly CallChatMessageView[]): string | null {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i]!
+    if (m.kind === 'text' && !m.isSelf) return m.id
+  }
+  return null
+}
+
+/**
+ * Непрочитанные сообщения чата звонка: чужие текстовые после отметки chatSeenMarker.
+ * Свои никогда не непрочитанные. Отметка выпала из окна последних сообщений (окно
+ * отбрасывает старые) или не задана — все оставшиеся чужие новее неё.
  */
 export function countUnread(
   messages: readonly CallChatMessageView[],
