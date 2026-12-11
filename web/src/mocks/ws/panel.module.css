@@ -1,0 +1,78 @@
+/* Dev-панель подставного WebSocket (только `npm run dev:mock`). Только переменные проекта. */
+
+.panel {
+  position: fixed;
+  right: var(--space-3);
+  bottom: var(--space-3);
+  z-index: var(--z-toast);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  max-width: 240px;
+  padding: var(--space-2);
+  border: 1px solid var(--border-raised);
+  border-radius: var(--radius-md);
+  background: var(--bg-raised);
+  box-shadow: var(--shadow-m);
+  color: var(--text-primary);
+  font: var(--text-small);
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: var(--text-small-accent);
+  cursor: pointer;
+}
+
+.dot {
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border-radius: var(--radius-full);
+  background: var(--text-tertiary);
+}
+
+.dot[data-kind='open'] {
+  background: var(--accent-solid);
+}
+
+.status {
+  flex: 1;
+  text-align: left;
+}
+
+.buttons {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-1);
+}
+
+.buttons[hidden] {
+  display: none;
+}
+
+.button {
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font: var(--text-small);
+  text-align: left;
+  cursor: pointer;
+}
+
+.button:hover {
+  background: var(--state-hover);
+}
+
+.button:active {
+  background: var(--state-pressed);
+}

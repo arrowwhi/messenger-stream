@@ -11,12 +11,11 @@
 // Доставка синхронная, в порядке поступления от источника. Статус: без источника —
 // `connecting`; `navigator.onLine === false` — `offline`; иначе — статус источника.
 //
-// Источник подключается в одном месте — connectRealtimeSource(source):
-// - сейчас в `npm run dev:mock` его подключает подставной `mocks/live/setup.ts` (переводит
-//   факты шины mocks/bus.ts в кадры глазами текущего пользователя);
-// - клиент WebSocket (Ф2) вызовет `connectRealtimeSource(wsRealtimeSource)` из
-//   `app/session/sessionEffects.ts` при входе и отключит при выходе. Подставной
-//   `mocks/live` удаляет тот, кто сливается вторым. Экраны при этом не меняются.
+// Источник подключается в одном месте — connectRealtimeSource(source): клиент WebSocket
+// (`wsRealtimeSource` из `@/ws`) подключает `startSessionEffects()` в
+// `app/session/sessionEffects.ts`, в обоих режимах. В `npm run dev:mock` кадры шлёт
+// подставной WS-сервер `src/mocks/ws` (dev-панель и `window.__ws`). Экраны и сторы `@/ws`
+// напрямую не импортируют.
 
 export { connectRealtimeSource, realtime } from './realtime'
 export type {

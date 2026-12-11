@@ -153,21 +153,43 @@ __stream.mock.set({ fail: [{ op: '*', code: 'unauthorized' }] }) // до mock.re
 __stream.mock.reset() // переключатели по умолчанию
 ```
 
-Живые события (`shared/realtime`) в подставном режиме даёт `src/mocks/live`: изменения
-`db` приходят кадрами `message.new`, `chat.read`, `chat.created|updated|removed`,
-`message.reaction`. Остальное — вручную:
-
-```js
-__stream.live.emit({ type: 'chat.typing', payload: { chat_id: 10, user_id: 2 } }) // «печатает…»
-__stream.live.setStatus('reconnecting') // баннер «Нет соединения»; 'online' — связь вернулась
-```
-
 Переключатели хранятся в `localStorage` (`stream.mock.controls`), вход — в
 `sessionStorage` (так имитируется cookie). Статус принудительной ошибки выводится из
 кода (`rate_limited` → 429 с `retry_after`).
 
 Звонков в подставном мире нет: гостевая ссылка отвечает `403 not_in_call`, гостевой
 вход — `404 guest_link_invalid`; ICE отдаёт заглушки и принимает любой `Bearer`.
+
+WebSocket в подставном режиме тоже подставной (`src/mocks/ws`): кадры строятся из тех же
+данных, внизу справа — dev-панель сценариев (собеседник написал, реакция, «печатает…»,
+обрыв, 4401, 4429, входящий вызов, гость), в консоли — `window.__ws`. Подробно — в
+`src/ws/README.md`.
+
+Экраны чатов получают эти кадры через фасад `shared/realtime` (источник —
+`wsRealtimeSource`, подключается в `app/session/sessionEffects.ts`). Ручные проверки:
+
+```js
+__ws.scenarios.peerTyping() // «печатает…» в открытом (или верхнем) чате
+__ws.scenarios.peerMessage() // новое сообщение: чат поднимается, счётчик +1
+__ws.scenarios.drop() // обрыв 1006: баннер «Нет соединения», затем ready {recovered: true}
+// «Идёт звонок» (сценария в панели нет) — кадр call.summary напрямую:
+const { sendToUser } = await import('/src/mocks/ws/server.ts')
+sendToUser(__stream.db.currentUserId(), {
+  type: 'call.summary',
+  payload: {
+    chat_id: 10,
+    call: {
+      call_id: crypto.randomUUID(),
+      chat_id: 10,
+      kind: 'direct',
+      count: 2,
+      capacity: 5,
+      participants: [],
+      started_at: new Date().toISOString(),
+    },
+  },
+})
+```
 
 **Запросов не видно во вкладке Network**: подставной сервер работает в той же странице,
 подменяя транспорт клиента (`setTransport`). Смотрите консоль — одна строка на запрос:

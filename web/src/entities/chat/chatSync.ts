@@ -5,12 +5,12 @@ import { useSessionStore } from '@/entities/session'
 import { realtime } from '@/shared/realtime'
 import {
   applyCall,
+  applyCalls,
   applyMessage,
   applyRead,
-  loadFirst,
+  refreshChats,
   removeChat,
   upsertChat,
-  useChatsStore,
 } from './chatStore'
 
 function meId(): number | null {
@@ -35,11 +35,12 @@ export function startChatsSync(): () => void {
     realtime.on('chat.updated', ({ chat }) => upsertChat(chat)),
     realtime.on('chat.removed', ({ chat_id }) => removeChat(chat_id)),
     realtime.on('call.summary', ({ chat_id, call }) => applyCall(chat_id, call)),
-    realtime.onReady((ready, { recovered }) => {
-      // После обрыва пропущенное перечитывается по REST (PROTOCOL.md §2); список, который
-      // ещё не загружался, загрузит сам экран.
-      if (recovered && useChatsStore.getState().status !== 'idle') void loadFirst()
-      for (const call of ready.calls) applyCall(call.chat_id, call)
+    realtime.onReady((ready) => {
+      // Любой `ready` (вход, восстановление после обрыва): сообщения между первой загрузкой
+      // по REST и подключением или во время обрыва могли пройти мимо — первая страница
+      // перечитывается слиянием (PROTOCOL.md §2). Незагруженный список загрузит экран.
+      void refreshChats()
+      applyCalls(ready.calls)
     }),
   ]
   const stop = () => {
