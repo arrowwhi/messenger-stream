@@ -28,6 +28,10 @@ func TestFields(t *testing.T) {
 
 // События переписки публикуются через realtime.Publisher.
 var _ = []realtime.Event{
-	chat.MessageNew{}, chat.MessageReaction{}, chat.ChatRead{},
-	chat.ChatCreated{}, chat.ChatUpdated{}, chat.ChatRemoved{},
+	chat.MessageNew{},
+	chat.MessageReaction{},
+	chat.ChatRead{},
+	chat.ChatCreated{},
+	chat.ChatUpdated{},
+	chat.ChatRemoved{},
 }
