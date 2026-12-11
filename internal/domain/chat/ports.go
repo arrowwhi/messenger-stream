@@ -157,6 +157,11 @@ type MessageStore interface {
 	InsertSystem(ctx context.Context, chatID, actorID int64, ev SystemEvent) (Message, error)
 	// Get — сообщение с цитатой и реакциями; нет — ErrMessageNotFound.
 	Get(ctx context.Context, messageID int64) (Message, error)
+	// GetForUpdate — Get с блокировкой строки сообщения до конца транзакции
+	// (SELECT … FOR NO KEY UPDATE): изменения реакций одного сообщения идут по
+	// очереди, и снимок реакций после изменения не теряет параллельные.
+	// Имеет смысл только внутри Transactor.WithinTx.
+	GetForUpdate(ctx context.Context, messageID int64) (Message, error)
 	// History — страница истории чата с цитатами и реакциями (постоянное
 	// число запросов). Нет чата — ErrChatNotFound.
 	History(ctx context.Context, chatID int64, q HistoryQuery) (HistoryPage, error)

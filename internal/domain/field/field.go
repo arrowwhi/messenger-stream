@@ -15,6 +15,13 @@ var (
 	ErrTooLong       = errors.New("value is too long")
 	ErrInvalidFormat = errors.New("value has invalid format")
 	ErrInvalid       = errors.New("value is not allowed")
+	// ErrNotFound — значение ссылается на несуществующий объект (пользователь,
+	// сообщение).
+	ErrNotFound = errors.New("referenced object not found")
+	// ErrNotMember — указанный пользователь не участник чата.
+	ErrNotMember = errors.New("user is not a chat member")
+	// ErrSelf — нельзя указать самого себя.
+	ErrSelf = errors.New("value refers to oneself")
 )
 
 // Length проверяет длину строки в символах Unicode: пустая — ErrRequired,

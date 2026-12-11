@@ -25,7 +25,8 @@ const notBuiltMessage = "Фронтенд не собран. Соберите е
 
 // SPA отдаёт встроенный фронтенд: существующие файлы — как есть, остальные
 // пути — index.html, чтобы клиентский роутер открывал любую страницу по
-// прямой ссылке и после перезагрузки.
+// прямой ссылке и после перезагрузки. Несуществующие пути, похожие на файлы
+// (looksLikeFile), — 404.
 //
 // Служебные адреса (/api/*, /ws, /healthz, /ready) SPA не перехватывает:
 // если до неё дошёл такой запрос, значит обработчика нет, и ответ — 404.
@@ -93,7 +94,7 @@ func (s *SPA) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// Несуществующий ассет — 404, а не index.html: иначе браузер получит HTML
 	// вместо скрипта старой сборки и упадёт с непонятной ошибкой.
-	if strings.HasPrefix(name, "assets/") {
+	if strings.HasPrefix(name, "assets/") || looksLikeFile(name) {
 		http.NotFound(w, r)
 		return
 	}
@@ -105,6 +106,18 @@ func (s *SPA) serveIndex(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", cacheNoCache)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	http.ServeContent(w, r, "index.html", time.Time{}, bytes.NewReader(s.index))
+}
+
+// looksLikeFile — путь похож на запрос файла, а не страницы: в последнем
+// сегменте есть точка (/.env, /dump.sql, /wp-login.php), какой-то сегмент
+// начинается с точки (/.git/config) или путь начинается с /wp- (сканеры
+// WordPress). Маршруты фронтенда (/chats/123,
+// /register/<код>, /g/<токен>, /settings) точек не содержат, поэтому такой
+// несуществующий путь получает 404, а не index.html: сканер не принимает
+// ответ 200 за найденный файл.
+func looksLikeFile(name string) bool {
+	return strings.HasPrefix(name, "wp-") || strings.HasPrefix(name, ".") ||
+		strings.Contains(name, "/.") || strings.Contains(path.Base(name), ".")
 }
 
 // isAPIPath — адреса REST API. Неизвестные из них получают JSON-ошибку.
