@@ -125,7 +125,8 @@ func Run(ctx context.Context, envFile string) error {
 	defer func() { _ = limits.Close(context.WithoutCancel(ctx)) }()
 
 	// --- http ---
-	srv, err := transporthttp.NewServer(cfg.HTTP, transporthttp.DefaultTimeouts(cfg.App.ShutdownTimeout), checks,
+	srv, err := transporthttp.NewServer(cfg.HTTP, transporthttp.DefaultTimeouts(cfg.App.ShutdownTimeout),
+		cfg.RateLimit.TrustedProxyHops, checks,
 		hub.Shutdown, limits.Close)
 	if err != nil {
 		return err

@@ -95,7 +95,7 @@ func TestWS_HubThroughServer(t *testing.T) {
 		Write:      wsTestHTTPTimeout,
 		Idle:       wsTestHTTPTimeout,
 		Shutdown:   wsTestShutdownTimeout,
-	}, health.New(), hub.Shutdown)
+	}, 0, health.New(), hub.Shutdown)
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}

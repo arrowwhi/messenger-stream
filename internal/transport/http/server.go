@@ -42,13 +42,18 @@ func DefaultTimeouts(shutdown time.Duration) Timeouts {
 	}
 }
 
-// NewServer собирает HTTP-сервер инфраструктуры. checks — общий реестр
-// проверок зависимостей, его результат отдаёт /ready. shutdownHooks
+// NewServer собирает HTTP-сервер инфраструктуры. trustedProxyHops — число
+// доверенных прокси перед сервисом (TRUSTED_PROXY_HOPS): по нему RealIP
+// библиотеки берёт адрес клиента для r.RemoteAddr и access-лога из
+// X-Forwarded-For (элемент с этим номером справа), при 0 RemoteAddr не
+// меняется. checks — общий реестр проверок зависимостей, его результат
+// отдаёт /ready. shutdownHooks
 // вызываются по порядку после остановки HTTP-сервера; их ошибки сервер
 // только пишет в лог.
 func NewServer(
 	cfg config.HTTP,
 	timeouts Timeouts,
+	trustedProxyHops int,
 	checks *health.Registry,
 	shutdownHooks ...func(context.Context) error,
 ) (*httpserver.Server, error) {
@@ -68,6 +73,9 @@ func NewServer(
 		ShutdownTimeout:   timeouts.Shutdown,
 		// В телах запросов и ответов будут пароли и переписка — в лог их не пишем.
 		DisableBodyLogging: true,
+		// Адрес клиента — из X-Forwarded-For с учётом числа прокси; True-Client-IP
+		// и X-Real-IP, которые Traefik пропускает от клиента, не читаются.
+		TrustedProxyHops: trustedProxyHops,
 		// Метрики, pprof, Swagger, HTTP/3 и TLS не нужны: TLS снимает прокси Coolify.
 		MetricsEnabled:   false,
 		PprofEnabled:     false,
