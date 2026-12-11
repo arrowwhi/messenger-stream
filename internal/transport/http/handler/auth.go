@@ -28,11 +28,10 @@ type SessionCloser interface {
 
 // AuthLimiter — лимиты частоты входа и перебора кодов инвайтов (реализует
 // middleware.RateLimits; адрес клиента берётся из контекста). Методы *Allowed
-// возвращают *middleware.RateLimitedError — ответ 429.
+// возвращают *middleware.RateLimitedError — ответ 429. BeginLogin резервирует
+// попытку входа до проверки пароля; её итог сообщается через LoginAttempt.
 type AuthLimiter interface {
-	LoginAllowed(ctx context.Context, login string) error
-	LoginFailed(ctx context.Context, login string)
-	LoginSucceeded(ctx context.Context, login string)
+	BeginLogin(ctx context.Context, login string) (middleware.LoginAttempt, error)
 	InviteAllowed(ctx context.Context) error
 	InviteFailed(ctx context.Context)
 }
@@ -40,11 +39,18 @@ type AuthLimiter interface {
 // noLimits — AuthLimiter без ограничений (limits == nil).
 type noLimits struct{}
 
-func (noLimits) LoginAllowed(context.Context, string) error { return nil }
-func (noLimits) LoginFailed(context.Context, string)        {}
-func (noLimits) LoginSucceeded(context.Context, string)     {}
-func (noLimits) InviteAllowed(context.Context) error        { return nil }
-func (noLimits) InviteFailed(context.Context)               {}
+func (noLimits) BeginLogin(context.Context, string) (middleware.LoginAttempt, error) {
+	return noAttempt{}, nil
+}
+func (noLimits) InviteAllowed(context.Context) error { return nil }
+func (noLimits) InviteFailed(context.Context)        {}
+
+// noAttempt — попытка входа без лимитов.
+type noAttempt struct{}
+
+func (noAttempt) Failed()    {}
+func (noAttempt) Succeeded() {}
+func (noAttempt) Abort()     {}
 
 // orNoLimits подставляет noLimits вместо nil.
 func orNoLimits(l AuthLimiter) AuthLimiter {
@@ -55,8 +61,10 @@ func orNoLimits(l AuthLimiter) AuthLimiter {
 }
 
 // isInviteFailure — ошибка означает неверный код инвайта (перебор кодов).
+// Register и InvitePreview сводят несуществующий, использованный и отозванный
+// инвайт к user.ErrInviteInvalid (404), поэтому другие ошибки не считаются.
 func isInviteFailure(err error) bool {
-	return errors.Is(err, user.ErrInviteInvalid) || errors.Is(err, user.ErrInviteUsed)
+	return errors.Is(err, user.ErrInviteInvalid)
 }
 
 // Auth — операции register, login, logout, getMe, updateMe.
@@ -101,23 +109,26 @@ func (h *Auth) Register(ctx context.Context, req dto.RegisterRequestObject) (dto
 
 // Login — POST /api/auth/login.
 //
-// Лимиты (AuthLimiter) проверяются до пароля: при блокировке — 429 без
-// сверки bcrypt, даже если пароль верный. Неудачей считается только
-// invalid_credentials — одинаково для существующего и несуществующего логина;
-// удачный вход сбрасывает счётчик «логин + адрес».
+// Лимиты (AuthLimiter) проверяются и попытка резервируется как неудача до
+// пароля: при блокировке — 429 без сверки bcrypt, даже если пароль верный.
+// Неудачей остаётся только invalid_credentials — одинаково для существующего
+// и несуществующего логина; удачный вход сбрасывает счётчик «логин + адрес»,
+// прочие ошибки снимают резерв.
 func (h *Auth) Login(ctx context.Context, req dto.LoginRequestObject) (dto.LoginResponseObject, error) {
-	login := req.Body.Login
-	if err := h.limits.LoginAllowed(ctx, login); err != nil {
-		return nil, err
-	}
-	res, err := h.svc.Login(ctx, login, req.Body.Password)
+	attempt, err := h.limits.BeginLogin(ctx, req.Body.Login)
 	if err != nil {
-		if errors.Is(err, user.ErrInvalidCredentials) {
-			h.limits.LoginFailed(ctx, login)
-		}
 		return nil, err
 	}
-	h.limits.LoginSucceeded(ctx, login)
+	res, err := h.svc.Login(ctx, req.Body.Login, req.Body.Password)
+	switch {
+	case errors.Is(err, user.ErrInvalidCredentials):
+		attempt.Failed()
+		return nil, err
+	case err != nil:
+		attempt.Abort()
+		return nil, err
+	}
+	attempt.Succeeded()
 	cookie := h.cookies.Session(res.Token)
 	return dto.Login200JSONResponse{
 		Body:    converter.Me(ctx, res.User),

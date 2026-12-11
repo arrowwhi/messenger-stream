@@ -1,6 +1,7 @@
 package ratelimit
 
 import (
+	"hash/maphash"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -39,6 +40,12 @@ type Decision struct {
 	// Started — этот вызов первым получил отказ (Limiter) или начал блокировку
 	// (Penalty). По нему пишется одна запись в лог, а не по каждому отказу.
 	Started bool
+
+	// reserved, windowStart, until — резерв Penalty.Reserve: что отменять в
+	// Penalty.Release.
+	reserved    bool
+	windowStart int64
+	until       int64
 }
 
 // Sweeper — то, что умеет удалять отжившие записи (все типы пакета).
@@ -88,7 +95,11 @@ type store[V any] struct {
 	expired  func(v *V, now int64) bool
 	pinned   func(v *V, now int64) bool
 	lastFull atomic.Int64
-	shards   [shardCount]shard[V]
+	// seed — случайная соль хеша шардов (своя в каждом процессе): ключи
+	// приходят от клиента, и без соли можно подобрать ключи одного шарда и
+	// вытеснять из него чужие записи.
+	seed   maphash.Seed
+	shards [shardCount]shard[V]
 }
 
 func newStore[V any](o Options, expired, pinned func(v *V, now int64) bool) *store[V] {
@@ -99,6 +110,7 @@ func newStore[V any](o Options, expired, pinned func(v *V, now int64) bool) *sto
 		onFull:   o.OnFull,
 		expired:  expired,
 		pinned:   pinned,
+		seed:     maphash.MakeSeed(),
 	}
 	if s.now == nil {
 		s.now = time.Now
@@ -109,18 +121,9 @@ func newStore[V any](o Options, expired, pinned func(v *V, now int64) bool) *sto
 	return s
 }
 
-// shardOf — FNV-1a ключа по модулю числа шардов.
+// shardOf — шард ключа по хешу maphash с солью процесса.
 func (s *store[V]) shardOf(key string) *shard[V] {
-	const (
-		offset = 2166136261
-		prime  = 16777619
-	)
-	h := uint32(offset)
-	for i := 0; i < len(key); i++ {
-		h ^= uint32(key[i])
-		h *= prime
-	}
-	return &s.shards[h%shardCount]
+	return &s.shards[maphash.String(s.seed, key)%shardCount]
 }
 
 // do вызывает fn под мьютексом шарда. create — завести запись, если её нет

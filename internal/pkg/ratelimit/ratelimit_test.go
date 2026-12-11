@@ -214,6 +214,78 @@ func TestPenalty_InvalidPolicy(t *testing.T) {
 	}
 }
 
+func TestPenalty_ReserveRelease(t *testing.T) {
+	c := newClock()
+	pn := mustPenalty(t, loginPolicy, Options{MaxKeys: 100, Now: c.Now})
+
+	ds := make([]Decision, 0, 4)
+	for range 4 {
+		d := pn.Reserve("k")
+		if !d.Allowed || d.Started {
+			t.Fatalf("reserve below threshold: %+v", d)
+		}
+		ds = append(ds, d)
+	}
+	// Удачная попытка снимает свой резерв: снова 3 неудачи.
+	pn.Release("k", ds[3])
+	if d := pn.Reserve("k"); !d.Allowed || d.Started {
+		t.Fatalf("4th after release: %+v", d)
+	}
+	// Пятый резерв начинает блокировку, но сама попытка разрешена.
+	fifth := pn.Reserve("k")
+	if !fifth.Allowed || !fifth.Started || fifth.RetryAfter != time.Minute {
+		t.Fatalf("5th reserve: %+v, want allowed and block started", fifth)
+	}
+	if d := pn.Reserve("k"); d.Allowed {
+		t.Fatalf("reserve during block: %+v", d)
+	}
+	// Пятая попытка оказалась удачной — блокировка снята, серия не растёт.
+	pn.Release("k", fifth)
+	if d := pn.Check("k"); !d.Allowed {
+		t.Fatalf("still blocked after release: %+v", d)
+	}
+	c.Advance(time.Second)
+	if d := pn.Failure("k"); d.Allowed || d.RetryAfter != time.Minute {
+		t.Fatalf("next failure: %+v, want 1m block again", d)
+	}
+	// Отмена старого резерва не трогает новую блокировку.
+	pn.Release("k", fifth)
+	if d := pn.Check("k"); d.Allowed {
+		t.Fatal("stale release lifted a newer block")
+	}
+	// Отказ и Failure ничего не резервируют.
+	pn.Release("k", pn.Reserve("k"))
+	if d := pn.Check("k"); d.Allowed {
+		t.Fatal("release of a denied reserve lifted the block")
+	}
+}
+
+func TestPenalty_ReserveIsAtomic(t *testing.T) {
+	pn := mustPenalty(t, loginPolicy, Options{MaxKeys: 100})
+	const n = 30
+	var (
+		wg      sync.WaitGroup
+		mu      sync.Mutex
+		allowed int
+		start   = make(chan struct{})
+	)
+	for range n {
+		wg.Go(func() {
+			<-start
+			if pn.Reserve("k").Allowed {
+				mu.Lock()
+				allowed++
+				mu.Unlock()
+			}
+		})
+	}
+	close(start)
+	wg.Wait()
+	if allowed != loginPolicy.Threshold {
+		t.Fatalf("%d of %d parallel attempts allowed, want %d", allowed, n, loginPolicy.Threshold)
+	}
+}
+
 func TestFamiliar(t *testing.T) {
 	c := newClock()
 	f, err := NewFamiliar(30*24*time.Hour, Options{MaxKeys: 100, Now: c.Now})

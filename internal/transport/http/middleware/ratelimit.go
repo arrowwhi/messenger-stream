@@ -221,10 +221,13 @@ func warnStoreFull(name string) {
 // Guard — middleware группы API, первым до Origin и сессии:
 //   - кладёт адрес клиента в контекст (ClientAddr, ClientAddrFrom);
 //   - потолок анонимных запросов к /api на адрес (PolicyUnauthenticated):
-//     считаются публичные операции, запросы без cookie сессии и без
-//     Authorization и ответы 401 (за них платят после ответа). Запрос с
-//     действующей сессией не считается — друзья за одним NAT не мешают
-//     друг другу;
+//     публичные операции и запросы без cookie сессии и без Authorization
+//     сверх лимита получают 429. Запрос с cookie или Authorization не
+//     отклоняется никогда, даже поддельный: до проверки сессии их не
+//     отличить, а отказ всем запросам с cookie запер бы вошедших друзей за
+//     одним NAT со сканером. Его ответ 401 только списывается из лимита
+//     адреса после ответа — это исчерпывает лимит анонимных запросов
+//     сканера, а сам запрос стоит одного индексного запроса к базе;
 //   - лимиты публичных операций по адресу (AddressOperationLimits).
 func (l *RateLimits) Guard(next http.Handler) http.Handler {
 	if l == nil {
@@ -320,56 +323,98 @@ func (l *RateLimits) charge(r *http.Request, policy, key string) {
 
 // --- вход и инвайты (порт handler.AuthLimiter) ---
 
-// LoginAllowed проверяет блокировки входа до проверки пароля (ключи — логин
-// без учёта регистра и адрес клиента из контекста):
+// BeginLogin начинает попытку входа — до проверки пароля (ключи — логин без
+// учёта регистра и адрес клиента из контекста). Три счётчика неудач:
 //   - логин + адрес (PolicyLogin);
 //   - адрес по всем логинам (PolicyLoginAddress);
 //   - логин со всех адресов (PolicyLoginAccount) — только для незнакомых
 //     адресов: с адреса, с которого в этот логин входили за последние 30
 //     дней, владелец входит и во время перебора с чужих адресов.
 //
-// Заблокирован — *RateLimitedError (429), пароль не проверяется.
-func (l *RateLimits) LoginAllowed(ctx context.Context, login string) error {
+// Попытка сразу резервируется как неудача (ratelimit.Penalty.Reserve), и
+// проверка с резервом атомарна: параллельная пачка входов не проходит
+// проверку раньше, чем записана первая неудача, поэтому до bcrypt доходит не
+// больше порога. Заблокирован — *RateLimitedError (429), ничего не учтено.
+// Итог попытки сообщается ровно одним вызовом LoginAttempt: Failed,
+// Succeeded или Abort.
+func (l *RateLimits) BeginLogin(ctx context.Context, login string) (LoginAttempt, error) {
 	if l == nil {
-		return nil
+		return noAttempt{}, nil
 	}
-	addr, lk := ClientAddrFrom(ctx), loginKey(login)
-	if d := l.penalty[PolicyLogin].Check(pairKey(lk, addr)); !d.Allowed {
-		return &RateLimitedError{Policy: PolicyLogin, RetryAfter: d.RetryAfter}
+	a := &loginAttempt{l: l, ctx: ctx, addr: ClientAddrFrom(ctx), login: loginKey(login)}
+	a.pairKey = pairKey(a.login, a.addr)
+
+	a.pair = l.penalty[PolicyLogin].Reserve(a.pairKey)
+	if !a.pair.Allowed {
+		return nil, &RateLimitedError{Policy: PolicyLogin, RetryAfter: a.pair.RetryAfter}
 	}
-	if d := l.penalty[PolicyLoginAddress].Check(addr); !d.Allowed {
-		return &RateLimitedError{Policy: PolicyLoginAddress, RetryAfter: d.RetryAfter}
+	a.address = l.penalty[PolicyLoginAddress].Reserve(a.addr)
+	if !a.address.Allowed {
+		a.Abort()
+		return nil, &RateLimitedError{Policy: PolicyLoginAddress, RetryAfter: a.address.RetryAfter}
 	}
-	if d := l.penalty[PolicyLoginAccount].Check(lk); !d.Allowed && !l.familiar.Known(lk, addr) {
-		return &RateLimitedError{Policy: PolicyLoginAccount, RetryAfter: d.RetryAfter}
+	a.account = l.penalty[PolicyLoginAccount].Reserve(a.login)
+	if !a.account.Allowed && !l.familiar.Known(a.login, a.addr) {
+		a.Abort()
+		return nil, &RateLimitedError{Policy: PolicyLoginAccount, RetryAfter: a.account.RetryAfter}
 	}
-	return nil
+	return a, nil
 }
 
-// LoginFailed учитывает неверный логин или пароль (только
-// invalid_credentials) во всех трёх счётчиках — одинаково для существующих и
-// несуществующих логинов.
-func (l *RateLimits) LoginFailed(ctx context.Context, login string) {
-	if l == nil {
-		return
-	}
-	addr, lk := ClientAddrFrom(ctx), loginKey(login)
-	l.fail(ctx, PolicyLogin, pairKey(lk, addr))
-	l.fail(ctx, PolicyLoginAddress, addr)
-	l.fail(ctx, PolicyLoginAccount, lk)
+// LoginAttempt — начатая попытка входа (BeginLogin).
+type LoginAttempt interface {
+	// Failed — неверный логин или пароль (только invalid_credentials),
+	// одинаково для существующих и несуществующих логинов: неудача остаётся
+	// учтённой.
+	Failed()
+	// Succeeded — вход удался: счётчик «логин + адрес» сбрасывается, резервы
+	// по адресу и логину снимаются (удачный вход их не обнуляет — иначе
+	// перебор можно было бы разбавлять входами в свой аккаунт), адрес
+	// запоминается как знакомый для логина.
+	Succeeded()
+	// Abort — попытка не состоялась (ошибка, не связанная с паролем):
+	// резервы снимаются.
+	Abort()
 }
 
-// LoginSucceeded сбрасывает счётчик «логин + адрес» и запоминает адрес как
-// знакомый для логина. Счётчики по адресу и по логину удачный вход не
-// сбрасывает: иначе перебор можно было бы разбавлять входами в свой аккаунт.
-func (l *RateLimits) LoginSucceeded(ctx context.Context, login string) {
-	if l == nil {
-		return
-	}
-	addr, lk := ClientAddrFrom(ctx), loginKey(login)
-	l.penalty[PolicyLogin].Success(pairKey(lk, addr))
-	l.familiar.Remember(lk, addr)
+// loginAttempt — резервы трёх счётчиков одной попытки.
+type loginAttempt struct {
+	l                      *RateLimits
+	ctx                    context.Context //nolint:containedctx // нужен только для лога итога попытки
+	addr, login, pairKey   string
+	pair, address, account ratelimit.Decision
 }
+
+func (a *loginAttempt) Failed() {
+	for _, r := range []struct {
+		policy string
+		d      ratelimit.Decision
+	}{{PolicyLogin, a.pair}, {PolicyLoginAddress, a.address}, {PolicyLoginAccount, a.account}} {
+		if r.d.Started {
+			logLimited(a.ctx, r.policy, r.d.RetryAfter)
+		}
+	}
+}
+
+func (a *loginAttempt) Succeeded() {
+	a.l.penalty[PolicyLogin].Success(a.pairKey)
+	a.l.penalty[PolicyLoginAddress].Release(a.addr, a.address)
+	a.l.penalty[PolicyLoginAccount].Release(a.login, a.account)
+	a.l.familiar.Remember(a.login, a.addr)
+}
+
+func (a *loginAttempt) Abort() {
+	a.l.penalty[PolicyLogin].Release(a.pairKey, a.pair)
+	a.l.penalty[PolicyLoginAddress].Release(a.addr, a.address)
+	a.l.penalty[PolicyLoginAccount].Release(a.login, a.account)
+}
+
+// noAttempt — попытка без лимитов (лимиты выключены).
+type noAttempt struct{}
+
+func (noAttempt) Failed()    {}
+func (noAttempt) Succeeded() {}
+func (noAttempt) Abort()     {}
 
 // InviteAllowed проверяет блокировку адреса за перебор кодов инвайтов
 // (PolicyInviteCode) — до проверки кода в getInvitePreview и register.
@@ -383,7 +428,7 @@ func (l *RateLimits) InviteAllowed(ctx context.Context) error {
 	return nil
 }
 
-// InviteFailed учитывает недействительный или использованный код инвайта.
+// InviteFailed учитывает недействительный код инвайта.
 func (l *RateLimits) InviteFailed(ctx context.Context) {
 	if l == nil {
 		return

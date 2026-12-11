@@ -69,6 +69,29 @@ func wantLimited(t *testing.T, err error, policy string, want time.Duration) {
 	}
 }
 
+// loginAllowed — пробная попытка: проверка без учёта (резерв снимается).
+func loginAllowed(l *RateLimits, ctx context.Context, login string) error {
+	a, err := l.BeginLogin(ctx, login)
+	if err == nil {
+		a.Abort()
+	}
+	return err
+}
+
+// loginFailed — попытка с неверным паролем (если не заблокирована).
+func loginFailed(l *RateLimits, ctx context.Context, login string) {
+	if a, err := l.BeginLogin(ctx, login); err == nil {
+		a.Failed()
+	}
+}
+
+// loginSucceeded — удачная попытка (если не заблокирована).
+func loginSucceeded(l *RateLimits, ctx context.Context, login string) {
+	if a, err := l.BeginLogin(ctx, login); err == nil {
+		a.Succeeded()
+	}
+}
+
 // --- таблицы против контракта ---
 
 func TestRateLimitTablesMatchContract(t *testing.T) {
@@ -107,23 +130,23 @@ func TestLogin_PairBlocks(t *testing.T) {
 	ctx := addrCtx("203.0.113.7")
 
 	for i := range 5 {
-		if err := l.LoginAllowed(ctx, "anna"); err != nil {
+		if err := loginAllowed(l, ctx, "anna"); err != nil {
 			t.Fatalf("attempt %d: %v", i+1, err)
 		}
-		l.LoginFailed(ctx, "anna")
+		loginFailed(l, ctx, "anna")
 	}
-	wantLimited(t, l.LoginAllowed(ctx, "anna"), PolicyLogin, time.Minute)
+	wantLimited(t, loginAllowed(l, ctx, "anna"), PolicyLogin, time.Minute)
 	// Регистр и крайние пробелы — тот же логин.
-	wantLimited(t, l.LoginAllowed(ctx, " ANNA "), PolicyLogin, time.Minute)
+	wantLimited(t, loginAllowed(l, ctx, " ANNA "), PolicyLogin, time.Minute)
 	// Тот же логин с другого адреса и другой логин с того же — свободны.
-	if err := l.LoginAllowed(addrCtx("198.51.100.1"), "anna"); err != nil {
+	if err := loginAllowed(l, addrCtx("198.51.100.1"), "anna"); err != nil {
 		t.Fatalf("other address blocked: %v", err)
 	}
-	if err := l.LoginAllowed(ctx, "boris"); err != nil {
+	if err := loginAllowed(l, ctx, "boris"); err != nil {
 		t.Fatalf("other login blocked: %v", err)
 	}
 	c.Advance(time.Minute)
-	if err := l.LoginAllowed(ctx, "anna"); err != nil {
+	if err := loginAllowed(l, ctx, "anna"); err != nil {
 		t.Fatalf("still blocked after the pause: %v", err)
 	}
 }
@@ -134,24 +157,79 @@ func TestLogin_PairSeriesReachesCap(t *testing.T) {
 	ctx := addrCtx("203.0.113.7")
 	for _, want := range []time.Duration{1, 2, 4, 8, 15, 15} {
 		for range 5 {
-			l.LoginFailed(ctx, "anna")
+			loginFailed(l, ctx, "anna")
 		}
-		wantLimited(t, l.LoginAllowed(ctx, "anna"), PolicyLogin, want*time.Minute)
+		wantLimited(t, loginAllowed(l, ctx, "anna"), PolicyLogin, want*time.Minute)
 		c.Advance(want * time.Minute)
 	}
+}
+
+// Параллельная пачка попыток: до проверки пароля доходит не больше порога,
+// хотя ни одна ещё не сообщила о неудаче.
+func TestLogin_ParallelAttemptsReserveBeforeBcrypt(t *testing.T) {
+	l, _ := newTestLimits(t, 1)
+	ctx := addrCtx("203.0.113.7")
+	const n = 30
+	var (
+		wg       sync.WaitGroup
+		mu       sync.Mutex
+		attempts []LoginAttempt
+		start    = make(chan struct{})
+	)
+	for range n {
+		wg.Go(func() {
+			<-start
+			a, err := l.BeginLogin(ctx, "anna")
+			if err != nil {
+				wantLimited(t, err, PolicyLogin, time.Minute)
+				return
+			}
+			mu.Lock()
+			attempts = append(attempts, a)
+			mu.Unlock()
+		})
+	}
+	close(start)
+	wg.Wait()
+	if len(attempts) != 5 {
+		t.Fatalf("%d of %d parallel attempts reached the password check, want 5", len(attempts), n)
+	}
+	for _, a := range attempts {
+		a.Failed()
+	}
+	wantLimited(t, loginAllowed(l, ctx, "anna"), PolicyLogin, time.Minute)
+}
+
+// Ошибка, не связанная с паролем, снимает резерв — в том числе блокировку,
+// которую начал её резерв.
+func TestLogin_AbortReleasesReservation(t *testing.T) {
+	l, _ := newTestLimits(t, 1)
+	ctx := addrCtx("203.0.113.7")
+	for range 4 {
+		loginFailed(l, ctx, "anna")
+	}
+	for range 10 {
+		a, err := l.BeginLogin(ctx, "anna")
+		if err != nil {
+			t.Fatalf("aborted attempts counted: %v", err)
+		}
+		a.Abort()
+	}
+	loginFailed(l, ctx, "anna")
+	wantLimited(t, loginAllowed(l, ctx, "anna"), PolicyLogin, time.Minute)
 }
 
 func TestLogin_SuccessResetsPair(t *testing.T) {
 	l, _ := newTestLimits(t, 1)
 	ctx := addrCtx("203.0.113.7")
 	for range 4 {
-		l.LoginFailed(ctx, "anna")
+		loginFailed(l, ctx, "anna")
 	}
-	l.LoginSucceeded(ctx, "anna")
+	loginSucceeded(l, ctx, "anna")
 	for range 4 {
-		l.LoginFailed(ctx, "anna")
+		loginFailed(l, ctx, "anna")
 	}
-	if err := l.LoginAllowed(ctx, "anna"); err != nil {
+	if err := loginAllowed(l, ctx, "anna"); err != nil {
 		t.Fatalf("success did not reset the pair counter: %v", err)
 	}
 }
@@ -162,16 +240,16 @@ func TestLogin_AddressAcrossLogins(t *testing.T) {
 	// 30 неудач по 2 на логин: счётчик пары не срабатывает.
 	for i := range 30 {
 		login := "user" + strconv.Itoa(i/2)
-		if err := l.LoginAllowed(ctx, login); err != nil {
+		if err := loginAllowed(l, ctx, login); err != nil {
 			t.Fatalf("attempt %d: %v", i+1, err)
 		}
-		l.LoginFailed(ctx, login)
+		loginFailed(l, ctx, login)
 	}
-	wantLimited(t, l.LoginAllowed(ctx, "fresh"), PolicyLoginAddress, 15*time.Minute)
+	wantLimited(t, loginAllowed(l, ctx, "fresh"), PolicyLoginAddress, 15*time.Minute)
 	// Удачный вход с адреса блокировку адреса не снимает.
-	l.LoginSucceeded(ctx, "fresh")
-	wantLimited(t, l.LoginAllowed(ctx, "fresh"), PolicyLoginAddress, 15*time.Minute)
-	if err := l.LoginAllowed(addrCtx("198.51.100.1"), "fresh"); err != nil {
+	loginSucceeded(l, ctx, "fresh")
+	wantLimited(t, loginAllowed(l, ctx, "fresh"), PolicyLoginAddress, 15*time.Minute)
+	if err := loginAllowed(l, addrCtx("198.51.100.1"), "fresh"); err != nil {
 		t.Fatalf("other address blocked: %v", err)
 	}
 }
@@ -179,18 +257,18 @@ func TestLogin_AddressAcrossLogins(t *testing.T) {
 func TestLogin_AccountSparesFamiliarAddress(t *testing.T) {
 	l, _ := newTestLimits(t, 1)
 	home := addrCtx("203.0.113.7")
-	l.LoginSucceeded(home, "anna")
+	loginSucceeded(l, home, "anna")
 
 	// 50 неудач с 50 разных адресов: каждый адрес — одна неудача.
 	for i := range 50 {
-		l.LoginFailed(addrCtx("198.51.100."+strconv.Itoa(i+1)), "anna")
+		loginFailed(l, addrCtx("198.51.100."+strconv.Itoa(i+1)), "anna")
 	}
-	wantLimited(t, l.LoginAllowed(addrCtx("192.0.2.1"), "anna"), PolicyLoginAccount, 15*time.Minute)
-	wantLimited(t, l.LoginAllowed(addrCtx("192.0.2.1"), "Anna"), PolicyLoginAccount, 15*time.Minute)
-	if err := l.LoginAllowed(home, "anna"); err != nil {
+	wantLimited(t, loginAllowed(l, addrCtx("192.0.2.1"), "anna"), PolicyLoginAccount, 15*time.Minute)
+	wantLimited(t, loginAllowed(l, addrCtx("192.0.2.1"), "Anna"), PolicyLoginAccount, 15*time.Minute)
+	if err := loginAllowed(l, home, "anna"); err != nil {
 		t.Fatalf("familiar address blocked: %v", err)
 	}
-	if err := l.LoginAllowed(addrCtx("192.0.2.1"), "boris"); err != nil {
+	if err := loginAllowed(l, addrCtx("192.0.2.1"), "boris"); err != nil {
 		t.Fatalf("other login blocked: %v", err)
 	}
 }
@@ -200,9 +278,9 @@ func TestLogin_SameForUnknownLogins(t *testing.T) {
 	ctx := addrCtx("203.0.113.7")
 	long := strings.Repeat("x", 10_000)
 	for range 5 {
-		l.LoginFailed(ctx, long)
+		loginFailed(l, ctx, long)
 	}
-	wantLimited(t, l.LoginAllowed(ctx, long), PolicyLogin, time.Minute)
+	wantLimited(t, loginAllowed(l, ctx, long), PolicyLogin, time.Minute)
 	if k := loginKey(long); len(k) > maxLoginKeyLen+1 {
 		t.Errorf("long login key has %d bytes", len(k))
 	}
@@ -239,13 +317,13 @@ func TestRateLimits_NilIsNoop(t *testing.T) {
 	var l *RateLimits
 	ctx := addrCtx("203.0.113.7")
 	for range 100 {
-		l.LoginFailed(ctx, "anna")
+		loginFailed(l, ctx, "anna")
 		l.InviteFailed(ctx)
 	}
-	if l.LoginAllowed(ctx, "anna") != nil || l.InviteAllowed(ctx) != nil {
+	if loginAllowed(l, ctx, "anna") != nil || l.InviteAllowed(ctx) != nil {
 		t.Fatal("nil limits block")
 	}
-	l.LoginSucceeded(ctx, "anna")
+	loginSucceeded(l, ctx, "anna")
 	if err := l.Close(context.Background()); err != nil {
 		t.Fatal(err)
 	}
