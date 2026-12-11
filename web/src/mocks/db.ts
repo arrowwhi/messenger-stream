@@ -30,6 +30,12 @@ interface State {
   /** `${authorId}:${clientId}` → id сообщения (идемпотентность отправки). */
   clientIds: Map<string, number>
   nextMessageId: number
+  /** userId → email (`Me.email`). */
+  emails: Map<number, string | null>
+  /** `${chatId}:${userId}` → когда вступил; нет записи — с создания чата. */
+  joinedAt: Map<string, string>
+  nextChatId: number
+  nextInviteId: number
 }
 
 let state: State = load('default')
@@ -59,6 +65,10 @@ function load(scenario: Scenario): State {
     invites: data.invites,
     clientIds,
     nextMessageId: Math.max(maxId, 1000) + 1,
+    emails: new Map(data.users.map((u) => [u.user.id, u.email ?? null])),
+    joinedAt: new Map(),
+    nextChatId: data.chats.reduce((max, c) => Math.max(max, c.id), 100) + 1,
+    nextInviteId: data.invites.reduce((max, i) => Math.max(max, i.invite.id), 0) + 1,
   }
 }
 
@@ -158,6 +168,53 @@ export function withViewer(message: S['Message'], viewerId: number): S['Message'
   const copy = structuredClone(message)
   for (const r of copy.reactions) r.mine = r.user_ids.includes(viewerId)
   return copy
+}
+
+// ——— Вспомогательное для групп, инвайтов и профиля (добавлено вместе с подставным REST) ———
+
+function now(): string {
+  return new Date().toISOString()
+}
+
+function requireUser(userId: number): SeedUser {
+  const found = state.users.find((u) => u.user.id === userId)
+  if (!found) throw new Error(`Пользователь ${userId} не найден`)
+  return found
+}
+
+function requireGroupOwner(chat: SeedChat, actorId: number): void {
+  if (chat.type !== 'group') throw new Error(`Чат ${chat.id} не группа`)
+  if (chat.ownerId !== actorId)
+    throw new Error(`Пользователь ${actorId} не владелец чата ${chat.id}`)
+}
+
+function toMe(u: SeedUser): S['Me'] {
+  return { ...u.user, email: state.emails.get(u.user.id) ?? null }
+}
+
+/** Системное сообщение в конец чата (id растут, как при сериализованной вставке на сервере). */
+function pushSystem(chat: SeedChat, authorId: number, system: S['SystemEvent']): S['Message'] {
+  const message: S['Message'] = {
+    id: state.nextMessageId++,
+    chat_id: chat.id,
+    author_id: authorId,
+    kind: 'system',
+    text: null,
+    reply_to: null,
+    system,
+    reactions: [],
+    client_id: null,
+    created_at: now(),
+  }
+  state.messages.push(message)
+  return message
+}
+
+/** Случайная строка base64url — код инвайта. */
+function randomCode(length = 16): string {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
+  const bytes = crypto.getRandomValues(new Uint8Array(length))
+  return Array.from(bytes, (b) => alphabet[b % 64]).join('')
 }
 
 export const db = {
@@ -334,5 +391,257 @@ export const db = {
     if (messageId <= (chat.lastRead[userId] ?? 0)) return
     chat.lastRead[userId] = messageId
     bus.emit('chat.read', { chatId, userId, messageId })
+  },
+
+  // ——— Добавлено вместе с подставным REST: профиль, инвайты, группы, участники ———
+
+  /** Профиль с email (`Me`). */
+  me(userId: number): S['Me'] | undefined {
+    const found = state.users.find((u) => u.user.id === userId)
+    return found ? toMe(found) : undefined
+  },
+
+  /** Пользователь по логину без учёта регистра. */
+  userByLogin(login: string): S['User'] | undefined {
+    const lower = login.toLowerCase()
+    const found = state.users.find((u) => u.user.login === lower)
+    return found ? { ...found.user } : undefined
+  },
+
+  /** Проверка логина (без учёта регистра) и пароля; undefined — неверно. */
+  authenticate(login: string, password: string): S['Me'] | undefined {
+    const lower = login.toLowerCase()
+    const found = state.users.find((u) => u.user.login === lower && u.password === password)
+    return found ? toMe(found) : undefined
+  },
+
+  /** Меняет имя и/или email; `email: null` удаляет. Проверки длин — в слое REST. */
+  updateProfile(userId: number, patch: { name?: string; email?: string | null }): S['Me'] {
+    const u = requireUser(userId)
+    if (patch.name !== undefined) u.user.name = patch.name
+    if (patch.email !== undefined) state.emails.set(userId, patch.email)
+    return toMe(u)
+  },
+
+  /**
+   * Регистрация по активному инвайту: новый пользователь, инвайт становится `used`.
+   * Ошибка, если инвайт не активен или логин занят. Сессию не трогает.
+   */
+  registerUser(input: {
+    inviteCode: string
+    name: string
+    login: string
+    password: string
+    email: string | null
+  }): S['Me'] {
+    const entry = state.invites.find((i) => i.invite.code === input.inviteCode)
+    if (!entry || entry.invite.status !== 'active') {
+      throw new Error(`Инвайт ${input.inviteCode} недействителен`)
+    }
+    const login = input.login.toLowerCase()
+    if (state.users.some((u) => u.user.login === login)) throw new Error(`Логин ${login} занят`)
+    const id = state.users.reduce((max, u) => Math.max(max, u.user.id), 0) + 1
+    const created: SeedUser = { user: { id, login, name: input.name }, password: input.password }
+    state.users.push(created)
+    state.emails.set(id, input.email)
+    entry.invite.status = 'used'
+    entry.invite.used_by = { ...created.user }
+    entry.invite.used_at = now()
+    return toMe(created)
+  },
+
+  /** Неотозванные инвайты пользователя, новые первыми. */
+  invites(ownerId: number): S['Invite'][] {
+    return state.invites
+      .filter((i) => i.ownerId === ownerId)
+      .map((i) => structuredClone(i.invite))
+      .sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id - a.id)
+  },
+
+  /** Инвайт по коду (любой статус) и кто его создал. */
+  inviteByCode(code: string): { invite: S['Invite']; ownerId: number } | undefined {
+    const found = state.invites.find((i) => i.invite.code === code)
+    return found ? { invite: structuredClone(found.invite), ownerId: found.ownerId } : undefined
+  },
+
+  /** Новый активный инвайт. Лимит активных проверяет слой REST. */
+  createInvite(ownerId: number): S['Invite'] {
+    requireUser(ownerId)
+    const invite: S['Invite'] = {
+      id: state.nextInviteId++,
+      code: randomCode(),
+      status: 'active',
+      used_by: null,
+      created_at: now(),
+      used_at: null,
+    }
+    state.invites.push({ invite, ownerId })
+    return structuredClone(invite)
+  },
+
+  /** Отзыв своего активного инвайта: он исчезает (отозванный неотличим от несуществующего). */
+  revokeInvite(ownerId: number, inviteId: number): void {
+    const index = state.invites.findIndex((i) => i.invite.id === inviteId && i.ownerId === ownerId)
+    const entry = state.invites[index]
+    if (!entry) throw new Error(`Инвайт ${inviteId} не найден`)
+    if (entry.invite.status !== 'active') throw new Error(`Инвайт ${inviteId} уже использован`)
+    state.invites.splice(index, 1)
+  },
+
+  /** Сообщение по id; с viewerId — глазами зрителя, без — нейтральное. */
+  message(messageId: number, viewerId?: number): S['Message'] | undefined {
+    const found = state.messages.find((m) => m.id === messageId)
+    if (!found) return undefined
+    return viewerId === undefined ? neutral(found) : withViewer(found, viewerId)
+  },
+
+  /** Сообщение, ранее отправленное автором с этим client_id (в любом чате). */
+  messageByClientId(authorId: number, clientId: string): S['Message'] | undefined {
+    const id = state.clientIds.get(`${authorId}:${clientId}`)
+    return id === undefined ? undefined : neutral(requireMessage(id))
+  },
+
+  /**
+   * Личный чат с собеседником: существующий (`created: false`) или новый. Новый пуст и
+   * виден только создателю; `chat.created` — только ему (другим его вкладкам).
+   */
+  openDirectChat(userId: number, peerId: number): { chat: S['Chat']; created: boolean } {
+    requireUser(userId)
+    requireUser(peerId)
+    if (userId === peerId) throw new Error('Личный чат с самим собой не создаётся')
+    const existing = state.chats.find(
+      (c) => c.type === 'direct' && c.memberIds.includes(userId) && c.memberIds.includes(peerId),
+    )
+    if (existing) return { chat: toChat(existing, userId), created: false }
+    const chat: SeedChat = {
+      id: state.nextChatId++,
+      type: 'direct',
+      title: null,
+      ownerId: userId,
+      createdAt: now(),
+      memberIds: [userId, peerId],
+      lastRead: { [userId]: 0, [peerId]: 0 },
+    }
+    state.chats.push(chat)
+    bus.emit('chat.created', { chatId: chat.id, userIds: [userId] })
+    return { chat: toChat(chat, userId), created: true }
+  },
+
+  /**
+   * Группа: создатель — владелец, `memberIds` без него и без повторов. Пишет
+   * `group_created` и (если есть участники) `members_added`; указатели прочтения всех —
+   * на последнее из них. Шлёт `chat.created` всем участникам, `message.created` — нет.
+   */
+  createGroup(ownerId: number, title: string, memberIds: number[]): S['Chat'] {
+    requireUser(ownerId)
+    const others = [...new Set(memberIds)].filter((id) => id !== ownerId)
+    others.forEach(requireUser)
+    const chat: SeedChat = {
+      id: state.nextChatId++,
+      type: 'group',
+      title,
+      ownerId,
+      createdAt: now(),
+      memberIds: [ownerId, ...others],
+      lastRead: {},
+    }
+    state.chats.push(chat)
+    let last = pushSystem(chat, ownerId, { event: 'group_created' })
+    if (others.length > 0) {
+      last = pushSystem(chat, ownerId, { event: 'members_added', user_ids: others })
+    }
+    for (const id of chat.memberIds) chat.lastRead[id] = last.id
+    bus.emit('chat.created', { chatId: chat.id, userIds: [...chat.memberIds] })
+    return toChat(chat, ownerId)
+  },
+
+  /** Участники: владелец первым, остальные по имени. */
+  members(chatId: number): S['Member'][] {
+    const chat = requireChat(chatId)
+    return chat.memberIds
+      .map((id) => ({
+        user: { ...requireUser(id).user },
+        is_owner: id === chat.ownerId,
+        joined_at: state.joinedAt.get(`${chatId}:${id}`) ?? chat.createdAt,
+      }))
+      .sort(
+        (a, b) =>
+          Number(b.is_owner) - Number(a.is_owner) || a.user.name.localeCompare(b.user.name, 'ru'),
+      )
+  },
+
+  /**
+   * Добавляет в группу (только владелец); уже состоящие пропускаются. Пишет
+   * `members_added`, указатель прочтения новичков — на него. События: `message.created`,
+   * `chat.created` новичкам, `chat.updated`. Возвращает id действительно добавленных.
+   */
+  addMembers(chatId: number, actorId: number, userIds: number[]): number[] {
+    const chat = requireChat(chatId)
+    requireGroupOwner(chat, actorId)
+    const added = [...new Set(userIds)].filter((id) => !chat.memberIds.includes(id))
+    added.forEach(requireUser)
+    if (added.length === 0) return []
+    chat.memberIds.push(...added)
+    const message = pushSystem(chat, actorId, { event: 'members_added', user_ids: added })
+    const joined = now()
+    for (const id of added) {
+      chat.lastRead[id] = message.id
+      state.joinedAt.set(`${chatId}:${id}`, joined)
+    }
+    bus.emit('message.created', { chatId, message: neutral(message) })
+    bus.emit('chat.created', { chatId, userIds: added })
+    bus.emit('chat.updated', { chatId })
+    return added
+  },
+
+  /**
+   * `userId === actorId` — выход (`member_left`; владельцу нельзя), иначе удаление
+   * владельцем (`member_removed`). События: `message.created` (оставшимся), `chat.updated`,
+   * `chat.removed` ушедшему.
+   */
+  removeMember(chatId: number, actorId: number, userId: number): void {
+    const chat = requireChat(chatId)
+    if (chat.type !== 'group') throw new Error(`Чат ${chatId} не группа`)
+    requireMember(chat, actorId)
+    requireMember(chat, userId)
+    if (userId === actorId) {
+      if (chat.ownerId === actorId) throw new Error('Владелец не может выйти, не передав группу')
+    } else {
+      requireGroupOwner(chat, actorId)
+    }
+    chat.memberIds = chat.memberIds.filter((id) => id !== userId)
+    delete chat.lastRead[userId]
+    state.joinedAt.delete(`${chatId}:${userId}`)
+    const message = pushSystem(
+      chat,
+      actorId,
+      userId === actorId ? { event: 'member_left' } : { event: 'member_removed', user_id: userId },
+    )
+    bus.emit('message.created', { chatId, message: neutral(message) })
+    bus.emit('chat.updated', { chatId })
+    bus.emit('chat.removed', { chatId, userId })
+  },
+
+  /** Переименование группы владельцем: `group_renamed`, `message.created`, `chat.updated`. */
+  renameChat(chatId: number, actorId: number, title: string): S['Chat'] {
+    const chat = requireChat(chatId)
+    requireGroupOwner(chat, actorId)
+    chat.title = title
+    const message = pushSystem(chat, actorId, { event: 'group_renamed', title })
+    bus.emit('message.created', { chatId, message: neutral(message) })
+    bus.emit('chat.updated', { chatId })
+    return toChat(chat, actorId)
+  },
+
+  /** Передача группы участнику: `owner_changed`, `message.created`, `chat.updated`. */
+  transferOwnership(chatId: number, actorId: number, userId: number): S['Chat'] {
+    const chat = requireChat(chatId)
+    requireGroupOwner(chat, actorId)
+    requireMember(chat, userId)
+    chat.ownerId = userId
+    const message = pushSystem(chat, actorId, { event: 'owner_changed', user_id: userId })
+    bus.emit('message.created', { chatId, message: neutral(message) })
+    bus.emit('chat.updated', { chatId })
+    return toChat(chat, actorId)
   },
 }
