@@ -109,8 +109,10 @@ export function CallControls() {
         >
           <Icon name="chevronDown" size={16} />
         </button>
-        <DeviceMenu anchorRef={micGroupRef} triggerRef={chevronRef} />
       </div>
+      {/* После капсулы, а не внутри: ref капсулы уже назначен, когда поповер открывается
+          сразу при монтировании (layout-эффекты детей идут раньше ref родителя) */}
+      <DeviceMenu anchorRef={micGroupRef} triggerRef={chevronRef} />
 
       {self.canShareScreen && (
         <span className={styles.tipWrap}>
