@@ -116,6 +116,21 @@ func TestRoomSummaryAndDuration(t *testing.T) {
 	}
 }
 
+// У группы ActiveSince может быть не задан: длительность считается от StartedAt.
+func TestGroupDurationWithoutActiveSince(t *testing.T) {
+	start := time.Date(2026, 12, 11, 15, 0, 0, 0, time.UTC)
+	r := &call.Room{Kind: call.KindGroup, State: call.StateActive, StartedAt: start}
+	if got := r.Duration(start.Add(34 * time.Minute)); got != 34*time.Minute {
+		t.Errorf("Duration = %v, want 34m", got)
+	}
+	if got := r.Duration(start.Add(-time.Second)); got != 0 {
+		t.Errorf("Duration before start = %v, want 0", got)
+	}
+	if got := (&call.Room{State: call.StateActive}).Duration(start); got != 0 {
+		t.Errorf("Duration without any start = %v, want 0", got)
+	}
+}
+
 func TestConversationStart(t *testing.T) {
 	invited := time.Date(2026, 12, 11, 15, 0, 0, 0, time.UTC)
 	answered := invited.Add(10 * time.Second)

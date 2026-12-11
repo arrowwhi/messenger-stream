@@ -133,12 +133,17 @@ func (r *Room) StopScreen(id PeerID) bool {
 	return true
 }
 
-// Duration — длительность разговора к моменту now (0, если не было active).
+// Duration — длительность разговора к моменту now от ConversationStart
+// (0, если разговор не начался: комната не active).
 func (r *Room) Duration(now time.Time) time.Duration {
-	if r.State != StateActive || r.ActiveSince.IsZero() || now.Before(r.ActiveSince) {
+	if r.State != StateActive {
 		return 0
 	}
-	return now.Sub(r.ActiveSince)
+	start := r.ConversationStart()
+	if start.IsZero() || now.Before(start) {
+		return 0
+	}
+	return now.Sub(start)
 }
 
 // Summary — сводка для участников чата.
