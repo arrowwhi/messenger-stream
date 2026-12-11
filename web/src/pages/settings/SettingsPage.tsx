@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router'
 import { useLogout } from '@/features/auth'
+import { InvitesSection } from '@/features/invites'
 import { ProfileForm } from '@/features/profile'
 import { useIsMobile } from '@/shared/hooks/useBreakpoint'
 import { THEME_OPTIONS } from '@/shared/theme/options'
@@ -92,7 +93,9 @@ export function SettingsPage() {
               <NotificationsSettings />
             </div>
           </Section>
-          <Section title="Приглашения">{/* Приглашения: <InvitesSection /> от Ф6 */}</Section>
+          <Section title="Приглашения">
+            <InvitesSection />
+          </Section>
           <Section title="Аккаунт">
             <Button
               variant="dangerText"
