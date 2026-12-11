@@ -13,7 +13,10 @@
     "lint": "eslint .",
     "typecheck": "tsc -b",
     "format": "prettier --write .",
-    "format:check": "prettier --check ."
+    "format:check": "prettier --check .",
+    "gen:api": "npm run gen:api:rest && npm run gen:api:ws",
+    "gen:api:rest": "openapi-typescript ../api/openapi.yaml -o src/api/generated/rest.ts",
+    "gen:api:ws": "json2ts -i ../api/ws/protocol.yaml -o src/api/generated/ws.ts --unreachableDefinitions"
   },
   "dependencies": {
     "react": "^19.3.1",
@@ -30,9 +33,16 @@
     "eslint-plugin-react-hooks": "^7.1.1",
     "eslint-plugin-react-refresh": "^0.5.8",
     "globals": "^17.15.0",
+    "json-schema-to-typescript": "^16.0.0",
+    "openapi-typescript": "^7.13.0",
     "prettier": "^3.10.2",
     "typescript": "~6.0.3",
     "typescript-eslint": "^8.75.0",
     "vite": "^8.4.2"
+  },
+  "overrides": {
+    "openapi-typescript": {
+      "typescript": "$typescript"
+    }
   }
 }

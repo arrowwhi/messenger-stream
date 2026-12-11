@@ -1,0 +1,14 @@
+# Конфигурация oapi-codegen: серверный интерфейс chi (strict) и модели REST.
+# Вход — собранная Redocly спецификация (одним файлом, см. make gen-go):
+# oapi-codegen разворачивает ссылки между файлами api/schemas/*.yaml в
+# анонимные структуры, а после bundle они становятся именованными компонентами.
+package: dto
+generate:
+  chi-server: true
+  strict-server: true
+  models: true
+compatibility:
+  # Константы enum всегда с префиксом типа: ChatTypeGroup и CallKindGroup не
+  # конфликтуют, а имя константы не меняется от появления новых enum.
+  always-prefix-enum-values: true
+output: internal/transport/http/dto/api.gen.go

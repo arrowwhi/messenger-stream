@@ -1,3 +1,5 @@
 dist
 node_modules
 package-lock.json
+# Сгенерировано из api/ (npm run gen:api) — форматирование задаёт генератор.
+src/api/generated
