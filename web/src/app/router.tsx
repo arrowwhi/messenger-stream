@@ -18,6 +18,7 @@ import { MessageNotifications, NotificationPrompt } from '@/features/message-not
 import { GuestPage } from '@/pages/guest/GuestPage'
 import { NotFoundPage } from '@/pages/not-found/NotFoundPage'
 import { SettingsPage } from '@/pages/settings/SettingsPage'
+import { CALLS_ENABLED } from '@/shared/config/features'
 
 // Витрина компонентов — только в разработке. В сборке import.meta.env.DEV === false,
 // ветка вырезается вместе с динамическим импортом, и в dist витрины нет.
@@ -46,6 +47,12 @@ const devRoutes: RouteObject[] = import.meta.env.DEV
     ]
   : []
 
+// Гостевая ссылка на звонок — только при включённых звонках (shared/config/features.ts).
+// При выключенных /g/<токен> попадает в общий маршрут «Страница не найдена».
+const guestRoutes: RouteObject[] = CALLS_ENABLED
+  ? [{ element: <GuestLayout />, children: [{ path: '/g/:token', element: <GuestPage /> }] }]
+  : []
+
 const infoHandle: ShellRouteHandle = { aside: <ChatInfoPage /> }
 
 // Маршруты приложения. Сервер отдаёт index.html на любой неизвестный путь,
@@ -54,7 +61,7 @@ const infoHandle: ShellRouteHandle = { aside: <ChatInfoPage /> }
 // Охрана: SessionGate проверяет сессию один раз при старте и держит экран ожидания, пока
 // статус неизвестен; RequireAnonymous пускает на вход и регистрацию только гостя,
 // RequireAuth пускает в приложение только вошедшего (гостя — на /login?next=…).
-// Гостевая ссылка /g/:token, витрина /__ui и 404 от сессии не зависят.
+// Гостевая ссылка /g/:token (при включённых звонках), витрина /__ui и 404 от сессии не зависят.
 export const router = createBrowserRouter([
   {
     element: <RootLayout />,
@@ -99,10 +106,7 @@ export const router = createBrowserRouter([
           },
         ],
       },
-      {
-        element: <GuestLayout />,
-        children: [{ path: '/g/:token', element: <GuestPage /> }],
-      },
+      ...guestRoutes,
       ...devRoutes,
       { path: '*', element: <NotFoundPage /> },
     ],

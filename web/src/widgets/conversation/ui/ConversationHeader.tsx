@@ -1,6 +1,7 @@
 import { useNavigate } from 'react-router'
 import type { S } from '@/api'
 import { chatColorKey, chatTitle } from '@/entities/chat'
+import { CALLS_ENABLED } from '@/shared/config/features'
 import { Avatar, IconButton } from '@/shared/ui'
 import { membersLabel } from '../lib/membersLabel'
 import { useTypingNames } from '../lib/useTypingNames'
@@ -41,12 +42,14 @@ export function ConversationHeader({ chat, meId }: ConversationHeaderProps) {
           !direct && <p className={styles.subtitle}>{membersLabel(chat.member_count)}</p>
         )}
       </div>
-      <IconButton
-        icon="phone"
-        label={direct ? 'Позвонить' : 'Начать звонок'}
-        // TODO(звонки): точка входа в звонок — подключит экран звонка (этап 4–5).
-        onClick={() => {}}
-      />
+      {CALLS_ENABLED && (
+        <IconButton
+          icon="phone"
+          label={direct ? 'Позвонить' : 'Начать звонок'}
+          // TODO(звонки): точка входа в звонок — подключит экран звонка (этап 4–5).
+          onClick={() => {}}
+        />
+      )}
       <IconButton
         icon="more"
         label="Информация о чате"
