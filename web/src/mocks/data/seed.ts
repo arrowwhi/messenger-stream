@@ -9,6 +9,8 @@ type S = components['schemas']
 export interface SeedUser {
   user: S['User']
   password: string
+  /** `Me.email`; нет поля — null. */
+  email?: string | null
 }
 
 export interface SeedChat {
@@ -72,6 +74,8 @@ const people: [login: string, name: string][] = [
 const users: SeedUser[] = people.map(([login, name], i) => ({
   user: { id: i + 1, login, name },
   password: SEED_PASSWORD,
+  // У половины пользователей email есть, у половины — нет (`Me.email: null`).
+  email: i % 2 === 0 ? `${login}@example.org` : null,
 }))
 
 const ANNA = 1
