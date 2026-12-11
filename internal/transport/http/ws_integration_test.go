@@ -247,7 +247,7 @@ func TestWS_SessionRecheck(t *testing.T) {
 
 	addr := freeAddr(t)
 	host, port, _ := net.SplitHostPort(addr)
-	srv, err := NewServer(config.HTTP{Host: host, Port: port}, DefaultTimeouts(wsTestShutdownTimeout), health.New(), hub.Shutdown)
+	srv, err := NewServer(config.HTTP{Host: host, Port: port}, DefaultTimeouts(wsTestShutdownTimeout), 0, health.New(), hub.Shutdown)
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}
