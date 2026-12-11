@@ -33,6 +33,25 @@ func Origin(publicOrigin string) func(http.Handler) http.Handler {
 	}
 }
 
+// RequireOrigin — та же проверка Origin, что у Origin, но для любого метода.
+// Ею закрыты /ws и /ws/guest: апгрейд идёт GET-запросом, а cookie сессии
+// браузер отправляет и при межсайтовом открытии WebSocket. Чужой Origin или
+// его отсутствие — 403 origin_invalid до апгрейда.
+func RequireOrigin(publicOrigin string) func(http.Handler) http.Handler {
+	if norm, ok := weborigin.Normalize(publicOrigin); ok {
+		publicOrigin = norm
+	}
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if originAllowed(r, publicOrigin) {
+				next.ServeHTTP(w, r)
+				return
+			}
+			writeError(w, r, http.StatusForbidden, dto.ErrorCodeOriginInvalid, converter.MsgOriginInvalid)
+		})
+	}
+}
+
 func isUnsafeMethod(method string) bool {
 	switch method {
 	case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:

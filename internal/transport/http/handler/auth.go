@@ -19,15 +19,22 @@ type AuthService interface {
 	UpdateMe(ctx context.Context, userID int64, in auth.ProfileInput) (user.User, error)
 }
 
+// SessionCloser закрывает открытые соединения WebSocket сессии (хаб
+// transport/ws) — после выхода из аккаунта.
+type SessionCloser interface {
+	CloseSession(sessionID int64)
+}
+
 // Auth — операции register, login, logout, getMe, updateMe.
 type Auth struct {
 	svc     AuthService
 	cookies middleware.Cookies
+	ws      SessionCloser // nil — соединения WebSocket не закрываются (тесты без хаба)
 }
 
-// NewAuth создаёт группу обработчиков входа и профиля.
-func NewAuth(svc AuthService, cookies middleware.Cookies) *Auth {
-	return &Auth{svc: svc, cookies: cookies}
+// NewAuth создаёт группу обработчиков входа и профиля. ws может быть nil.
+func NewAuth(svc AuthService, cookies middleware.Cookies, ws SessionCloser) *Auth {
+	return &Auth{svc: svc, cookies: cookies, ws: ws}
 }
 
 // Register — POST /api/auth/register: аккаунт по инвайту и сразу сессия.
@@ -69,6 +76,9 @@ func (h *Auth) Logout(ctx context.Context, _ dto.LogoutRequestObject) (dto.Logou
 	}
 	if err := h.svc.Logout(ctx, sess.ID); err != nil {
 		return nil, err
+	}
+	if h.ws != nil {
+		h.ws.CloseSession(sess.ID)
 	}
 	cookie := h.cookies.Clear()
 	return dto.Logout204Response{Headers: dto.Logout204ResponseHeaders{SetCookie: &cookie}}, nil

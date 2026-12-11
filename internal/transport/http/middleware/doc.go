@@ -9,6 +9,8 @@
 //     (гость в контексте — GuestFrom);
 //   - Origin: проверка заголовка Origin на изменяющих запросах (защита от CSRF
 //     вместе с SameSite=Lax), эталон — origin PUBLIC_URL, в dev без него — Host;
+//   - RequireOrigin: та же проверка для любого метода — на /ws и /ws/guest до
+//     апгрейда (403 origin_invalid);
 //   - Cookies: сборка Set-Cookie сессии (HttpOnly, SameSite=Lax, Secure при https).
 //
 // Ошибки отдаются в едином формате контракта {"error": {"code", "message"}}.
