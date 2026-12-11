@@ -14,6 +14,7 @@ import { ChatInfoPage } from '@/pages/chats/ChatInfoPage'
 import { ChatListStub } from '@/pages/chats/ChatListStub'
 import { ChatPage } from '@/pages/chats/ChatPage'
 import { ChatsIndexPage } from '@/pages/chats/ChatsIndexPage'
+import { NotificationPrompt } from '@/features/message-notifications'
 import { GuestPage } from '@/pages/guest/GuestPage'
 import { NotFoundPage } from '@/pages/not-found/NotFoundPage'
 import { SettingsPage } from '@/pages/settings/SettingsPage'
@@ -80,7 +81,7 @@ export const router = createBrowserRouter([
             children: [
               { path: '/', element: <Navigate to="/chats" replace /> },
               {
-                element: <AppShell list={<ChatListStub />} />,
+                element: <AppShell list={<ChatListStub />} banner={<NotificationPrompt />} />,
                 children: [
                   { path: '/chats', element: <ChatsIndexPage /> },
                   { path: '/chats/:chatId', element: <ChatPage /> },
