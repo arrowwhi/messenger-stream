@@ -29,9 +29,15 @@ type APIDeps struct {
 	// Chats — сценарии переписки (usecase chat.Service); nil — операции
 	// чатов отвечают 501.
 	Chats handler.ChatService
-	// Guests — проверка токена гостя для GuestOperations; nil — гостевой вход
-	// выключен (до этапа 7), гость получает 401.
+	// Guests — проверка токена гостя для GuestOperations
+	// (middleware.GuestAuth); nil — гостевой вход выключен, гость получает 401.
 	Guests middleware.GuestAuthenticator
+	// GuestLinks — гостевая ссылка звонка (usecase guest.Service); nil —
+	// операции ссылки отвечают 501.
+	GuestLinks handler.GuestLinkService
+	// GuestAccess — страница входа гостя и выдача гостевой сессии (usecase
+	// guest.Service); nil — операции отвечают 501.
+	GuestAccess handler.GuestService
 	// PublicOrigin — origin PUBLIC_URL для проверки Origin; пусто — dev,
 	// сверка с Host запроса.
 	PublicOrigin string
@@ -64,8 +70,10 @@ func registerAPI(r chi.Router, d *APIDeps) {
 		Users:   handler.NewUsers(d.Auth),
 		// С nil-сервисом группа отвечает 501 сама: nil-указатель на группу
 		// оставлять нельзя — её метод на первом уровне перекрывает заглушку.
-		ICE:   handler.NewICE(d.ICE),
-		Chats: handler.NewChats(d.Chats),
+		ICE:        handler.NewICE(d.ICE),
+		Chats:      handler.NewChats(d.Chats),
+		GuestLinks: handler.NewGuestLinks(d.GuestLinks),
+		Guests:     handler.NewGuests(d.GuestAccess),
 	}
 
 	strict := dto.NewStrictHandlerWithOptions(api, nil, dto.StrictHTTPServerOptions{

@@ -45,6 +45,7 @@ func BadRequest(message string) error {
 var errorMappers = []func(error) (int, dto.Error, bool){
 	converter.UserError,
 	converter.ChatError,
+	converter.GuestError,
 }
 
 // RequestErrorHandler — strict-сервер не смог разобрать тело запроса (не JSON,
