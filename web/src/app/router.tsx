@@ -3,8 +3,11 @@ import { AuthLayout } from './layouts/AuthLayout'
 import { AppShell, type ShellRouteHandle } from './layouts/AppShell'
 import { GuestLayout } from './layouts/GuestLayout'
 import { RootLayout } from './layouts/RootLayout'
+import { RequireAnonymous } from './guards/RequireAnonymous'
+import { RequireAuth } from './guards/RequireAuth'
 import { RouteError } from './RouteError'
 import { RouteFallback } from './RouteFallback'
+import { SessionGate } from './session/SessionGate'
 import { LoginPage } from '@/pages/auth/LoginPage'
 import { RegisterPage } from '@/pages/auth/RegisterPage'
 import { ChatInfoStub } from '@/pages/chats/ChatInfoStub'
@@ -42,7 +45,11 @@ const infoHandle: ShellRouteHandle = { aside: <ChatInfoStub /> }
 
 // Маршруты приложения. Сервер отдаёт index.html на любой неизвестный путь,
 // поэтому прямые ссылки (/chats/42, /g/<токен>) открываются и после перезагрузки.
-// Защиты по входу пока нет (этап 1).
+//
+// Охрана: SessionGate проверяет сессию один раз при старте и держит экран ожидания, пока
+// статус неизвестен; RequireAnonymous пускает на вход и регистрацию только гостя,
+// RequireAuth пускает в приложение только вошедшего (гостя — на /login?next=…).
+// Гостевая ссылка /g/:token, витрина /__ui и 404 от сессии не зависят.
 export const router = createBrowserRouter([
   {
     element: <RootLayout />,
@@ -50,20 +57,35 @@ export const router = createBrowserRouter([
     hydrateFallbackElement: <RouteFallback />,
     children: [
       {
-        element: <AuthLayout />,
+        element: <SessionGate />,
         children: [
-          { path: '/login', element: <LoginPage /> },
-          { path: '/register/:invite', element: <RegisterPage /> },
-        ],
-      },
-      { path: '/', element: <Navigate to="/chats" replace /> },
-      {
-        element: <AppShell list={<ChatListStub />} />,
-        children: [
-          { path: '/chats', element: <ChatsIndexPage /> },
-          { path: '/chats/:chatId', element: <ChatPage /> },
-          { path: '/chats/:chatId/info', element: <ChatPage />, handle: infoHandle },
-          { path: '/settings', element: <SettingsPage /> },
+          {
+            element: <RequireAnonymous />,
+            children: [
+              {
+                element: <AuthLayout />,
+                children: [
+                  { path: '/login', element: <LoginPage /> },
+                  { path: '/register/:invite', element: <RegisterPage /> },
+                ],
+              },
+            ],
+          },
+          {
+            element: <RequireAuth />,
+            children: [
+              { path: '/', element: <Navigate to="/chats" replace /> },
+              {
+                element: <AppShell list={<ChatListStub />} />,
+                children: [
+                  { path: '/chats', element: <ChatsIndexPage /> },
+                  { path: '/chats/:chatId', element: <ChatPage /> },
+                  { path: '/chats/:chatId/info', element: <ChatPage />, handle: infoHandle },
+                  { path: '/settings', element: <SettingsPage /> },
+                ],
+              },
+            ],
+          },
         ],
       },
       {

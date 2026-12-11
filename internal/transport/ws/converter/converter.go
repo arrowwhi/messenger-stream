@@ -6,9 +6,12 @@ package converter
 
 import (
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/arrowwhi/messenger-stream/internal/domain/call"
+	"github.com/arrowwhi/messenger-stream/internal/domain/chat"
+	"github.com/arrowwhi/messenger-stream/internal/domain/realtime"
 	"github.com/arrowwhi/messenger-stream/internal/domain/user"
 	httpconv "github.com/arrowwhi/messenger-stream/internal/transport/http/converter"
 	httpdto "github.com/arrowwhi/messenger-stream/internal/transport/http/dto"
@@ -151,9 +154,38 @@ func ReadyForGuest(peer call.Peer, now time.Time, summary call.Summary) dto.Read
 	}
 }
 
-// ErrorCode переводит доменную ошибку звонка в код ошибки протокола.
+// ErrBadRequest — команда не по схеме: кривая нагрузка, лишние поля, неверные
+// значения. Обработчики команд оборачивают её (ws.DecodePayload делает это
+// сам), ErrorCode переводит в bad_request.
+var ErrBadRequest = errors.New("bad request")
+
+// ErrUnknownEvent — у события нет кадра в протоколе (нет ветки в Event).
+var ErrUnknownEvent = errors.New("unknown realtime event")
+
+// Event переводит доменное событие в тип и нагрузку кадра. Ветки добавляют
+// задачи, объявляющие события (чат, звонки); событие без ветки —
+// ErrUnknownEvent: хаб пишет его в лог и кадр не отправляет.
+func Event(e realtime.Event) (dto.Type, any, error) {
+	switch e.(type) {
+	case nil:
+		return "", nil, fmt.Errorf("%w: nil", ErrUnknownEvent)
+	default:
+		return "", nil, fmt.Errorf("%w: %T", ErrUnknownEvent, e)
+	}
+}
+
+// ErrorCode переводит доменную ошибку команды в код ошибки протокола.
+// Незнакомая ошибка — internal.
 func ErrorCode(err error) dto.ErrorCode {
 	switch {
+	case errors.Is(err, ErrBadRequest):
+		return dto.ErrBadRequest
+	case errors.Is(err, user.ErrUnauthorized):
+		return dto.ErrUnauthorized
+	case errors.Is(err, chat.ErrNotMember):
+		return dto.ErrForbidden
+	case errors.Is(err, chat.ErrChatNotFound):
+		return dto.ErrNotFound
 	case errors.Is(err, call.ErrRoomFull):
 		return dto.ErrRoomFull
 	case errors.Is(err, call.ErrScreenBusy):
@@ -164,4 +196,27 @@ func ErrorCode(err error) dto.ErrorCode {
 		return dto.ErrNotInCall
 	}
 	return dto.ErrInternal
+}
+
+// errorMessages — тексты ошибок команд для человека.
+var errorMessages = map[dto.ErrorCode]string{
+	dto.ErrBadRequest:   "Некорректная команда.",
+	dto.ErrUnauthorized: "Требуется вход.",
+	dto.ErrForbidden:    "Недостаточно прав.",
+	dto.ErrNotFound:     "Не найдено.",
+	dto.ErrRoomFull:     "В звонке нет свободных мест.",
+	dto.ErrNotInCall:    "Вы не в этом звонке.",
+	dto.ErrScreenBusy:   "Экран уже показывает другой участник.",
+	dto.ErrBusy:         "Уже идёт другой вызов.",
+	dto.ErrCallEnded:    "Звонок уже закончился.",
+	dto.ErrRateLimited:  "Слишком много команд, подождите немного.",
+	dto.ErrInternal:     "Внутренняя ошибка сервера.",
+}
+
+// ErrorMessage — текст ошибки на русском для кода протокола.
+func ErrorMessage(code dto.ErrorCode) string {
+	if m, ok := errorMessages[code]; ok {
+		return m
+	}
+	return errorMessages[dto.ErrInternal]
 }

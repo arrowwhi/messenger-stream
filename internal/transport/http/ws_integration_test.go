@@ -3,7 +3,9 @@
 package http
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"net"
 	"net/http"
 	"os"
@@ -15,10 +17,18 @@ import (
 
 	"github.com/arrowwhi/infrastructure/observability/health"
 	"github.com/coder/websocket"
+	"github.com/testcontainers/testcontainers-go"
+	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
+	"github.com/testcontainers/testcontainers-go/wait"
 
 	"github.com/arrowwhi/messenger-stream/internal/config"
+	"github.com/arrowwhi/messenger-stream/internal/pkg/password"
+	"github.com/arrowwhi/messenger-stream/internal/repository/postgres"
 	"github.com/arrowwhi/messenger-stream/internal/transport/http/handler"
+	"github.com/arrowwhi/messenger-stream/internal/transport/http/middleware"
 	"github.com/arrowwhi/messenger-stream/internal/transport/ws"
+	wsdto "github.com/arrowwhi/messenger-stream/internal/transport/ws/dto"
+	"github.com/arrowwhi/messenger-stream/internal/usecase/auth"
 )
 
 // Короткие таймауты HTTP: соединение WebSocket должно пережить паузу
@@ -27,36 +37,73 @@ const (
 	wsTestHTTPTimeout     = 300 * time.Millisecond
 	wsTestIdlePause       = 1500 * time.Millisecond
 	wsTestShutdownTimeout = 3 * time.Second
-	wsTestOverallTimeout  = 15 * time.Second
+	wsTestOverallTimeout  = 3 * time.Minute
+	wsTestPassword        = "correct-horse-battery"
 )
 
-// TestWS_ThroughServer поднимает настоящий сервер (инфраструктура + маршруты
-// + временный эхо-обработчик) на свободном порту и проверяет: апгрейд через
-// access-лог, эхо, жизнь соединения дольше таймаутов HTTP, запись о
-// подключении в логе и закрытие кодом 1001 при штатной остановке.
-func TestWS_ThroughServer(t *testing.T) {
+// TestWS_HubThroughServer поднимает настоящий сервер (инфраструктура +
+// маршруты + хаб) и PostgreSQL в контейнере и проверяет: вход через REST даёт
+// сессию, с её cookie /ws отдаёт ready; typing одного участника общего чата
+// доходит до другого; без сессии — закрытие 4401; соединение переживает паузу
+// дольше таймаутов HTTP; при штатной остановке — закрытие 1001.
+func TestWS_HubThroughServer(t *testing.T) {
 	testCtx, cancelTest := context.WithTimeout(context.Background(), wsTestOverallTimeout)
 	defer cancelTest()
 
+	// --- база, сервисы ---
+	pool := startWSTestPostgres(testCtx, t)
+	hasher, err := password.New(password.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authSvc, err := auth.NewService(auth.Deps{
+		Users:    postgres.NewUserRepo(pool),
+		Sessions: postgres.NewSessionRepo(pool),
+		Invites:  postgres.NewInviteRepo(pool),
+		Tx:       postgres.NewTransactor(pool),
+		Hasher:   hasher,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	anna, err := authSvc.CreateUser(testCtx, "anna", "Анна", "", wsTestPassword)
+	if err != nil {
+		t.Fatalf("create anna: %v", err)
+	}
+	boris, err := authSvc.CreateUser(testCtx, "boris", "Борис", "", wsTestPassword)
+	if err != nil {
+		t.Fatalf("create boris: %v", err)
+	}
+	group, err := postgres.NewChatRepo(pool).CreateGroup(testCtx, anna.ID, "Друзья", []int64{boris.ID})
+	if err != nil {
+		t.Fatalf("create group: %v", err)
+	}
+
+	hub, err := ws.NewHub(ws.Deps{Auth: authSvc, Members: postgres.NewChatMemberRepo(pool)}, ws.HubConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	logs := captureLogs(t)
 
+	// --- сервер ---
 	addr := freeAddr(t)
 	host, port, _ := net.SplitHostPort(addr)
-
-	echo := ws.NewEcho(ws.EchoConfig{})
 	srv, err := NewServer(config.HTTP{Host: host, Port: port}, Timeouts{
 		Read:       wsTestHTTPTimeout,
 		ReadHeader: wsTestHTTPTimeout,
 		Write:      wsTestHTTPTimeout,
 		Idle:       wsTestHTTPTimeout,
 		Shutdown:   wsTestShutdownTimeout,
-	}, health.New(), echo.Shutdown)
+	}, health.New(), hub.Shutdown)
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}
 	RegisterRoutes(srv.Router(), RouterDeps{
-		SPA: handler.NewSPA(fstest.MapFS{"index.html": {Data: []byte(testIndex)}}),
-		WS:  echo,
+		SPA:     handler.NewSPA(fstest.MapFS{"index.html": {Data: []byte(testIndex)}}),
+		WS:      hub,
+		WSGuest: hub.GuestHandler(),
+		API:     &APIDeps{Auth: authSvc, WSSessions: hub},
 	})
 
 	runCtx, stopServer := context.WithCancel(testCtx)
@@ -76,43 +123,62 @@ func TestWS_ThroughServer(t *testing.T) {
 		}
 	})
 
-	waitHealthy(testCtx, t, "http://"+addr+"/healthz", runErr)
+	base := "http://" + addr
+	waitHealthy(testCtx, t, base+"/healthz", runErr)
 
-	conn, resp, err := websocket.Dial(testCtx, "ws://"+addr+"/ws", nil)
-	if resp != nil && resp.Body != nil {
-		_ = resp.Body.Close()
-	}
-	if err != nil {
-		status := 0
-		if resp != nil {
-			status = resp.StatusCode
+	// --- вход и ready ---
+	annaWS := wsDial(testCtx, t, addr, wsLogin(testCtx, t, base, "anna"))
+	borisWS := wsDial(testCtx, t, addr, wsLogin(testCtx, t, base, "boris"))
+	for who, c := range map[int64]*websocket.Conn{anna.ID: annaWS, boris.ID: borisWS} {
+		var ready wsdto.ReadyPayload
+		wsExpect(testCtx, t, c, wsdto.TypeReady, &ready)
+		if ready.UserID == nil || *ready.UserID != who || ready.Peer != nil {
+			t.Fatalf("ready %+v, want user %d", ready, who)
 		}
-		t.Fatalf("dial /ws: status %d: %v", status, err)
 	}
-	defer func() { _ = conn.CloseNow() }()
-
-	expectEcho(testCtx, t, conn, "hello")
 	logs.waitFor(testCtx, t, "ws connected")
 
+	// --- без сессии: апгрейд и 4401 ---
+	stranger := wsDial(testCtx, t, addr, "")
+	if _, _, err := stranger.Read(testCtx); websocket.CloseStatus(err) != wsdto.CloseUnauthorized {
+		t.Fatalf("without session: %v, want close 4401", err)
+	}
+
 	// Без трафика дольше всех таймаутов HTTP: дедлайны сняты при Hijack.
-	idle := time.NewTimer(wsTestIdlePause)
 	select {
-	case <-idle.C:
+	case <-time.After(wsTestIdlePause):
 	case <-testCtx.Done():
 		t.Fatal("test timed out during idle pause")
 	}
-	expectEcho(testCtx, t, conn, "still alive")
 
-	// Клиент читает, чтобы ответить на кадр закрытия сервера.
-	readErr := make(chan error, 1)
-	go func() {
-		_, _, err := conn.Read(testCtx)
-		readErr <- err
-	}()
+	// --- typing между участниками общего чата ---
+	wsSend(testCtx, t, annaWS, `{"type":"typing","id":"t-1","payload":{"chat_id":`+itoa(group.ID)+`}}`)
+	var ack wsdto.AckPayload
+	wsExpect(testCtx, t, annaWS, wsdto.TypeAck, &ack)
+	if ack.ID != "t-1" {
+		t.Errorf("ack id %q, want t-1", ack.ID)
+	}
+	var typing wsdto.ChatTypingPayload
+	wsExpect(testCtx, t, borisWS, wsdto.TypeChatTyping, &typing)
+	if typing.ChatID != group.ID || typing.UserID != anna.ID {
+		t.Errorf("chat.typing %+v, want chat %d user %d", typing, group.ID, anna.ID)
+	}
+
+	// --- остановка: 1001 обоим ---
+	readErr := make(chan error, 2)
+	for _, c := range []*websocket.Conn{annaWS, borisWS} {
+		go func() {
+			for {
+				if _, _, err := c.Read(testCtx); err != nil {
+					readErr <- err
+					return
+				}
+			}
+		}()
+	}
 
 	stopped := time.Now()
 	stopServer()
-
 	select {
 	case err := <-runErr:
 		if err != nil {
@@ -124,34 +190,137 @@ func TestWS_ThroughServer(t *testing.T) {
 	case <-testCtx.Done():
 		t.Fatal("srv.Run did not return after context cancel")
 	}
-
-	select {
-	case err := <-readErr:
-		if code := websocket.CloseStatus(err); code != websocket.StatusGoingAway {
-			t.Errorf("close status %d (err %v), want %d", code, err, websocket.StatusGoingAway)
+	for range 2 {
+		select {
+		case err := <-readErr:
+			if code := websocket.CloseStatus(err); code != websocket.StatusGoingAway {
+				t.Errorf("close status %d (err %v), want 1001", code, err)
+			}
+		case <-testCtx.Done():
+			t.Fatal("client did not receive close frame")
 		}
-	case <-testCtx.Done():
-		t.Fatal("client did not receive close frame")
 	}
 
-	// Access-лог о /ws пишется после выхода из обработчика; ждём его, чтобы
-	// ни одна горутина сервера не писала в лог после возврата os.Stdout.
-	logs.waitFor(testCtx, t, `"path":"/ws"`)
+	// Access-лог о /ws пишется после выхода из обработчика; ждём записи обо
+	// всех трёх соединениях, чтобы ни одна горутина сервера не писала в лог
+	// после возврата os.Stdout.
+	logs.waitForCount(testCtx, t, `"path":"/ws"`, 3)
 }
 
-func expectEcho(ctx context.Context, t *testing.T, conn *websocket.Conn, msg string) {
+// startWSTestPostgres поднимает PostgreSQL 17 в контейнере и применяет миграции.
+func startWSTestPostgres(ctx context.Context, t *testing.T) *postgres.Pool {
 	t.Helper()
-
-	if err := conn.Write(ctx, websocket.MessageText, []byte(msg)); err != nil {
-		t.Fatalf("write %q: %v", msg, err)
-	}
-	typ, data, err := conn.Read(ctx)
+	container, err := tcpostgres.Run(ctx, "postgres:17-alpine",
+		tcpostgres.WithDatabase("stream"),
+		tcpostgres.WithUsername("stream"),
+		tcpostgres.WithPassword("stream"),
+		testcontainers.WithWaitStrategy(
+			// Образ перезапускает сервер после инициализации, поэтому строка
+			// о готовности появляется дважды.
+			wait.ForLog("database system is ready to accept connections").
+				WithOccurrence(2).WithStartupTimeout(90*time.Second),
+		),
+	)
+	testcontainers.CleanupContainer(t, container)
 	if err != nil {
-		t.Fatalf("read echo of %q: %v", msg, err)
+		t.Fatalf("start postgres container: %v", err)
 	}
-	if typ != websocket.MessageText || string(data) != msg {
-		t.Fatalf("echo: type %v, data %q; want text %q", typ, data, msg)
+	dsn, err := container.ConnectionString(ctx, "sslmode=disable")
+	if err != nil {
+		t.Fatalf("connection string: %v", err)
 	}
+	pool, err := postgres.NewPool(ctx, config.Postgres{DSN: dsn, MaxConns: 4, MinConns: 0})
+	if err != nil {
+		t.Fatalf("NewPool: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	if err := postgres.Migrate(ctx, pool); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+	return pool
+}
+
+// wsLogin входит через REST и возвращает токен сессии из Set-Cookie.
+func wsLogin(ctx context.Context, t *testing.T, base, login string) string {
+	t.Helper()
+	body, _ := json.Marshal(map[string]string{"login": login, "password": wsTestPassword})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/api/auth/login", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", base)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("login %s: %v", login, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("login %s: status %d", login, resp.StatusCode)
+	}
+	for _, ck := range resp.Cookies() {
+		if ck.Name == middleware.SessionCookieName && ck.Value != "" {
+			return ck.Value
+		}
+	}
+	t.Fatalf("login %s: no session cookie", login)
+	return ""
+}
+
+// wsDial открывает /ws с Origin сервера и cookie сессии (пустой токен — без неё).
+func wsDial(ctx context.Context, t *testing.T, addr, token string) *websocket.Conn {
+	t.Helper()
+	header := http.Header{"Origin": {"http://" + addr}}
+	if token != "" {
+		header.Set("Cookie", middleware.SessionCookieName+"="+token)
+	}
+	c, resp, err := websocket.Dial(ctx, "ws://"+addr+"/ws", &websocket.DialOptions{HTTPHeader: header})
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
+	if err != nil {
+		status := 0
+		if resp != nil {
+			status = resp.StatusCode
+		}
+		t.Fatalf("dial /ws: status %d: %v", status, err)
+	}
+	t.Cleanup(func() { _ = c.CloseNow() })
+	return c
+}
+
+func wsSend(ctx context.Context, t *testing.T, c *websocket.Conn, raw string) {
+	t.Helper()
+	if err := c.Write(ctx, websocket.MessageText, []byte(raw)); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+}
+
+// wsExpect читает кадр, проверяет тип и разбирает нагрузку в out.
+func wsExpect(ctx context.Context, t *testing.T, c *websocket.Conn, want wsdto.Type, out any) {
+	t.Helper()
+	_, data, err := c.Read(ctx)
+	if err != nil {
+		t.Fatalf("read %s: %v", want, err)
+	}
+	var f struct {
+		Type    wsdto.Type      `json:"type"`
+		Payload json.RawMessage `json:"payload"`
+	}
+	if err := json.Unmarshal(data, &f); err != nil {
+		t.Fatalf("frame %q: %v", data, err)
+	}
+	if f.Type != want {
+		t.Fatalf("frame %s %s, want %s", f.Type, f.Payload, want)
+	}
+	if err := json.Unmarshal(f.Payload, out); err != nil {
+		t.Fatalf("payload %s: %v", f.Payload, err)
+	}
+}
+
+func itoa(n int64) string {
+	b, _ := json.Marshal(n)
+	return string(b)
 }
 
 // freeAddr возвращает свободный адрес на 127.0.0.1.
@@ -208,7 +377,7 @@ type logSink struct {
 // captureLogs перенаправляет os.Stdout в pipe на время теста: глобальный
 // логгер инфраструктуры без Init создаётся на каждую запись и пишет в текущий
 // os.Stdout. Вернуть os.Stdout можно только когда сервер уже не пишет в лог,
-// поэтому тест в конце ждёт последнюю запись (access-лог /ws).
+// поэтому тест в конце ждёт последние записи (access-лог /ws, отключение).
 func captureLogs(t *testing.T) *logSink {
 	t.Helper()
 
@@ -260,10 +429,16 @@ func (s *logSink) String() string {
 
 func (s *logSink) waitFor(ctx context.Context, t *testing.T, substr string) {
 	t.Helper()
+	s.waitForCount(ctx, t, substr, 1)
+}
+
+// waitForCount ждёт, пока строка встретится в логе n раз.
+func (s *logSink) waitForCount(ctx context.Context, t *testing.T, substr string, n int) {
+	t.Helper()
 
 	for {
 		s.mu.Lock()
-		found := strings.Contains(s.buf.String(), substr)
+		found := strings.Count(s.buf.String(), substr) >= n
 		updated := s.updated
 		s.mu.Unlock()
 		if found {

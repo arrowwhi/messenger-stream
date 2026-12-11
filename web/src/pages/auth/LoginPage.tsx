@@ -1,10 +1,11 @@
-import { AuthCard, EmptyState } from '@/shared/ui'
+import { LoginForm } from '@/features/auth'
+import { AuthCard } from '@/shared/ui'
 
-/** Заглушка входа (этап 1). */
+/** Вход (DESIGN A1). Гостя сюда приводит страж маршрутов, вошедшего уводит отсюда. */
 export function LoginPage() {
   return (
     <AuthCard title="Вход" footer="Регистрация — только по приглашению. Попросите ссылку у друзей">
-      <EmptyState size="panel" icon="logOut" title="Скоро" text="Вход появится на этапе 1" />
+      <LoginForm />
     </AuthCard>
   )
 }

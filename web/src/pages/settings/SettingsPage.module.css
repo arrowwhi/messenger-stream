@@ -1,57 +1,49 @@
-.page {
+.content {
   display: flex;
-  flex: 1;
   flex-direction: column;
-  min-height: 0;
-}
-
-.header {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: var(--space-2);
-  height: var(--layout-header-height);
-  padding: 0 var(--layout-page-padding);
-  border-bottom: 1px solid var(--border-default);
-  background: var(--bg-surface);
-}
-
-.title {
-  font: var(--text-title-s);
-}
-
-.back {
-  display: none;
-}
-
-.body {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  gap: var(--space-2);
-  width: 100%;
-  max-width: var(--layout-content-max);
-  margin: 0 auto;
-  padding: var(--space-6) var(--layout-page-padding);
-  overflow-y: auto;
+  gap: var(--space-6);
 }
 
 .section {
-  padding: 0 var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.section + .section {
+  padding-top: var(--space-6);
+  border-top: 1px solid var(--border-default);
+}
+
+.sectionTitle {
   color: var(--text-secondary);
   font: var(--text-small-accent);
 }
 
+/*
+ * Строки настроек со своими внутренними отступами: выносим их на ширину отступа,
+ * чтобы текст строк стоял по одной линии с заголовками и полями профиля.
+ */
+.rows {
+  display: flex;
+  flex-direction: column;
+  margin-inline: calc(-1 * var(--space-4));
+}
+
+.logout {
+  align-self: flex-start;
+}
+
 @media (max-width: 767px) {
-  .header:has(> .back) {
-    padding-left: var(--space-1);
+  .logout {
+    align-self: stretch;
   }
+}
 
-  .back {
-    display: inline-grid;
-  }
-
-  .body {
-    padding-top: var(--space-4);
+/* Узкий телефон (< 360 px): у строк отступ страницы — 12 px */
+@media (max-width: 359px) {
+  .rows {
+    margin-inline: calc(-1 * var(--layout-page-padding));
   }
 }
