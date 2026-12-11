@@ -106,7 +106,8 @@ export interface CallActions {
   leave(): void
   retry(): void // из phase 'failed'
   toggleMic(): void
-  retryMicPermission(): void // E8 «Проверить ещё раз»
+  // E8 «Проверить ещё раз»; в звонке — нажатие на микрофон при mic.status off/denied/missing
+  retryMicPermission(): void
   selectMic(deviceId: string): void
   selectSpeaker(deviceId: string): void
   startScreenShare(): void

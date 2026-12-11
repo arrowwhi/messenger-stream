@@ -25,9 +25,10 @@
   opacity: 0.55;
 }
 
+/* Подпись внизу с отступами плитки 12 (макет): значки — вверху справа, место под них не нужно */
 .caption {
   position: absolute;
-  right: var(--space-12);
+  right: var(--space-3);
   bottom: var(--space-3);
   left: var(--space-3);
   display: flex;

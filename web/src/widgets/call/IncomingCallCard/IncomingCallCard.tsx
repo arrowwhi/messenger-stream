@@ -53,6 +53,23 @@ function IncomingDialog({ call, accept, decline }: ViewProps) {
     }
   }, [])
 
+  const declineButton = (
+    <Button variant="danger" iconLeft="phoneOff" size="l" onClick={() => decline(call.callId)}>
+      Отклонить
+    </Button>
+  )
+  const acceptButton = (
+    <Button
+      variant="success"
+      iconLeft="phone"
+      size="l"
+      autoFocus
+      onClick={() => accept(call.callId)}
+    >
+      Принять
+    </Button>
+  )
+
   return (
     <dialog
       ref={ref}
@@ -77,23 +94,11 @@ function IncomingDialog({ call, accept, decline }: ViewProps) {
           </div>
         </div>
         <div className={styles.actions}>
-          <Button
-            variant="danger"
-            iconLeft="phoneOff"
-            size="l"
-            onClick={() => decline(call.callId)}
-          >
-            Отклонить
-          </Button>
-          <Button
-            variant="success"
-            iconLeft="phone"
-            size="l"
-            autoFocus
-            onClick={() => accept(call.callId)}
-          >
-            Принять
-          </Button>
+          {/* Низкий экран (две колонки): «Принять» над «Отклонить», как в макете;
+              порядок в разметке — тот же, что на экране, чтобы совпадал порядок Tab */}
+          {!lowHeight && declineButton}
+          {acceptButton}
+          {lowHeight && declineButton}
         </div>
       </div>
     </dialog>
