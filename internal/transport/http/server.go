@@ -6,6 +6,7 @@
 package http
 
 import (
+	"context"
 	"fmt"
 	"time"
 
@@ -15,26 +16,56 @@ import (
 	"github.com/arrowwhi/messenger-stream/internal/config"
 )
 
-// Таймауты соединения. WebSocket (этап 2) после апгрейда живёт вне этих
-// таймаутов: соединение забирает библиотека и сама следит за ним пингами.
-const (
-	readTimeout       = 15 * time.Second
-	readHeaderTimeout = 10 * time.Second
-	writeTimeout      = 30 * time.Second
-	idleTimeout       = 120 * time.Second
-)
+// Timeouts — таймауты HTTP-сервера.
+//
+// WebSocket после апгрейда живёт вне Read/Write/Idle: при захвате соединения
+// (Hijack) http.Server снимает дедлайны, дальше за соединением следит
+// библиотека WebSocket. Shutdown — общий бюджет остановки: сначала HTTP-сервер
+// дожидается текущих запросов, затем в пределах того же срока выполняются
+// хуки остановки (закрытие WebSocket-соединений).
+type Timeouts struct {
+	Read       time.Duration
+	ReadHeader time.Duration
+	Write      time.Duration
+	Idle       time.Duration
+	Shutdown   time.Duration
+}
+
+// DefaultTimeouts — таймауты для работы сервиса; shutdown берётся из конфигурации.
+func DefaultTimeouts(shutdown time.Duration) Timeouts {
+	return Timeouts{
+		Read:       15 * time.Second,
+		ReadHeader: 10 * time.Second,
+		Write:      30 * time.Second,
+		Idle:       120 * time.Second,
+		Shutdown:   shutdown,
+	}
+}
 
 // NewServer собирает HTTP-сервер инфраструктуры. checks — общий реестр
-// проверок зависимостей, его результат отдаёт /ready.
-func NewServer(cfg config.HTTP, shutdownTimeout time.Duration, checks *health.Registry) (*httpserver.Server, error) {
+// проверок зависимостей, его результат отдаёт /ready. shutdownHooks
+// вызываются по порядку после остановки HTTP-сервера; их ошибки сервер
+// только пишет в лог.
+func NewServer(
+	cfg config.HTTP,
+	timeouts Timeouts,
+	checks *health.Registry,
+	shutdownHooks ...func(context.Context) error,
+) (*httpserver.Server, error) {
+	opts := make([]httpserver.Option, 0, len(shutdownHooks)+1)
+	opts = append(opts, httpserver.WithHealthRegistry(checks))
+	for _, hook := range shutdownHooks {
+		opts = append(opts, httpserver.WithShutdownHook(hook))
+	}
+
 	srv, err := httpserver.New(httpserver.Config{
 		Host:              cfg.Host,
 		Port:              cfg.Port,
-		ReadTimeout:       readTimeout,
-		ReadHeaderTimeout: readHeaderTimeout,
-		WriteTimeout:      writeTimeout,
-		IdleTimeout:       idleTimeout,
-		ShutdownTimeout:   shutdownTimeout,
+		ReadTimeout:       timeouts.Read,
+		ReadHeaderTimeout: timeouts.ReadHeader,
+		WriteTimeout:      timeouts.Write,
+		IdleTimeout:       timeouts.Idle,
+		ShutdownTimeout:   timeouts.Shutdown,
 		// В телах запросов и ответов будут пароли и переписка — в лог их не пишем.
 		DisableBodyLogging: true,
 		// Метрики, pprof, Swagger, HTTP/3 и TLS не нужны: TLS снимает прокси Coolify.
@@ -42,7 +73,7 @@ func NewServer(cfg config.HTTP, shutdownTimeout time.Duration, checks *health.Re
 		PprofEnabled:     false,
 		IsSwaggerEnabled: false,
 		HTTP3Enabled:     false,
-	}, httpserver.WithHealthRegistry(checks))
+	}, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("create http server: %w", err)
 	}
