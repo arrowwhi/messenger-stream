@@ -151,6 +151,35 @@ func TestOriginAllowed(t *testing.T) {
 	}
 }
 
+func TestRequireOrigin(t *testing.T) {
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) })
+	h := RequireOrigin("https://Stream.example.org:443")(next)
+
+	tests := []struct {
+		method, origin string
+		want           int
+	}{
+		{http.MethodGet, "https://stream.example.org", http.StatusTeapot},
+		{http.MethodGet, "https://evil.example.org", http.StatusForbidden},
+		{http.MethodGet, "", http.StatusForbidden}, // GET тоже проверяется, в отличие от Origin
+		{http.MethodPost, "https://evil.example.org", http.StatusForbidden},
+	}
+	for _, tt := range tests {
+		r := httptest.NewRequestWithContext(context.Background(), tt.method, "http://app:8080/ws", nil)
+		if tt.origin != "" {
+			r.Header.Set("Origin", tt.origin)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		if rec.Code != tt.want {
+			t.Errorf("%s with Origin %q: status %d, want %d", tt.method, tt.origin, rec.Code, tt.want)
+		}
+		if tt.want == http.StatusForbidden && !strings.Contains(rec.Body.String(), "origin_invalid") {
+			t.Errorf("%s with Origin %q: body %q, want origin_invalid", tt.method, tt.origin, rec.Body.String())
+		}
+	}
+}
+
 func TestCookies(t *testing.T) {
 	set := Cookies{Secure: true}.Session("tok")
 	if set != "stream_session=tok; Path=/; Max-Age=2592000; HttpOnly; Secure; SameSite=Lax" {

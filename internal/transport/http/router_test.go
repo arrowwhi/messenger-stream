@@ -22,7 +22,8 @@ import (
 const (
 	testIndex = `<!doctype html><html lang="ru"><title>Stream</title></html>`
 	// testWSBody — ответ заглушки WS-обработчика в unit-тестах маршрутов.
-	testWSBody = "ws handler"
+	testWSBody      = "ws handler"
+	testWSGuestBody = "ws guest handler"
 )
 
 // newTestHandler собирает настоящий сервер инфраструктуры с маршрутами сервиса
@@ -45,6 +46,9 @@ func newTestHandler(t *testing.T, dbErr error) http.Handler {
 		}),
 		WS: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = w.Write([]byte(testWSBody))
+		}),
+		WSGuest: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(testWSGuestBody))
 		}),
 	})
 
@@ -141,17 +145,46 @@ func TestRouter_SPA(t *testing.T) {
 	}
 }
 
+// wsGet — GET на адрес WebSocket с заданным Origin (пустой — без заголовка).
+// Хост запроса httptest — example.com.
+func wsGet(h http.Handler, target, origin string) *httptest.ResponseRecorder {
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, target, nil)
+	if origin != "" {
+		req.Header.Set("Origin", origin)
+	}
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
 func TestRouter_WSIsNotSPA(t *testing.T) {
 	h := newTestHandler(t, nil)
 
-	if rec := get(h, "/ws"); rec.Code != http.StatusOK || rec.Body.String() != testWSBody {
-		t.Errorf("GET /ws: status %d, body %q; want WS handler", rec.Code, rec.Body.String())
-	}
+	for target, body := range map[string]string{"/ws": testWSBody, "/ws/guest": testWSGuestBody} {
+		if rec := wsGet(h, target, "http://example.com"); rec.Code != http.StatusOK || rec.Body.String() != body {
+			t.Errorf("GET %s: status %d, body %q; want WS handler", target, rec.Code, rec.Body.String())
+		}
 
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/ws", nil))
-	if rec.Code != http.StatusMethodNotAllowed {
-		t.Errorf("POST /ws: status %d, body %q; want 405", rec.Code, rec.Body.String())
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequestWithContext(context.Background(), http.MethodPost, target, nil))
+		if rec.Code != http.StatusMethodNotAllowed {
+			t.Errorf("POST %s: status %d, body %q; want 405", target, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+// Origin проверяется до апгрейда: чужой или отсутствующий — 403 origin_invalid.
+func TestRouter_WSRequiresOrigin(t *testing.T) {
+	h := newTestHandler(t, nil)
+
+	for _, target := range []string{"/ws", "/ws/guest"} {
+		for _, origin := range []string{"", "http://evil.example", "null"} {
+			rec := wsGet(h, target, origin)
+			if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "origin_invalid") {
+				t.Errorf("GET %s with Origin %q: status %d, body %q; want 403 origin_invalid",
+					target, origin, rec.Code, rec.Body.String())
+			}
+		}
 	}
 }
 

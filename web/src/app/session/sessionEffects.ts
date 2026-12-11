@@ -12,6 +12,7 @@ import type { S } from '@/api'
 import { useSessionStore, type SessionStatus } from '@/entities/session'
 import { AUTH_TEXT, isLogoutInProgress } from '@/features/auth'
 import { toast } from '@/shared/ui'
+import { ws } from '@/ws'
 
 /**
  * Сессия открыта (вход, регистрация или удачная проверка при старте).
@@ -20,6 +21,7 @@ import { toast } from '@/shared/ui'
  */
 function onSessionOpened(user: S['Me']): void {
   void user
+  ws.connectUser()
 }
 
 /**
@@ -29,7 +31,9 @@ function onSessionOpened(user: S['Me']): void {
  * авторизации на стороне WebSocket клиент сообщит подпиской в startSessionEffects:
  * `ws.onAuthLost(() => useSessionStore.getState().reset())` (с отпиской в cleanup).
  */
-function onSessionClosed(): void {}
+function onSessionClosed(): void {
+  ws.disconnect()
+}
 
 /** Почему сессия закончилась в последний раз; null — не заканчивалась после входа. */
 export type SessionEndReason = 'logout' | 'expired'
@@ -69,7 +73,10 @@ export function startSessionEffects(): () => void {
     status = state.status
     transition(prev, status)
   })
+  // Сервер закрыл WebSocket кодом 4401: сессии больше нет — как 401 по REST (тост «Сессия истекла»).
+  const offAuth = ws.onAuthLost(() => useSessionStore.getState().reset())
   return () => {
+    offAuth()
     unsubscribe()
     if (status === 'authenticated') onSessionClosed()
   }
