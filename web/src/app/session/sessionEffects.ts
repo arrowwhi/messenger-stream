@@ -1,9 +1,8 @@
 // Единственное место, где сессия связывается с побочными эффектами приложения.
 //
 // Подписка на переходы `status` хранилища сессии: вход в `authenticated` →
-// onSessionOpened(user) (открыть WebSocket), уход из него → onSessionClosed() (закрыть
-// WebSocket). Сюда же — тост «Сессия истекла», когда сессия потеряна (401 по REST или
-// закрытие WebSocket кодом 4401), а не закрыта кнопкой «Выйти».
+// onSessionOpened(user), уход из него → onSessionClosed(). Сюда же — тост «Сессия
+// истекла», когда сессия потеряна (401), а не закрыта кнопкой «Выйти».
 //
 // Подключается один раз из App (startSessionEffects в useEffect); отписка закрывает
 // открытую сессию эффектов, поэтому двойной эффект StrictMode и HMR не оставляют
@@ -15,16 +14,22 @@ import { AUTH_TEXT, isLogoutInProgress } from '@/features/auth'
 import { toast } from '@/shared/ui'
 import { ws } from '@/ws'
 
-/** Сессия открыта (вход, регистрация или удачная проверка при старте): открыть WebSocket. */
+/**
+ * Сессия открыта (вход, регистрация или удачная проверка при старте).
+ *
+ * Точка подключения WebSocket (Ф2): здесь клиент впишет `ws.connectUser()`.
+ */
 function onSessionOpened(user: S['Me']): void {
   void user
   ws.connectUser()
 }
 
 /**
- * Сессия закрыта (выход, 401 или отписка при размонтировании): закрыть WebSocket без
- * повторов. Потерю авторизации со стороны WebSocket (закрытие 4401) ловит подписка
- * `ws.onAuthLost` в startSessionEffects и сбрасывает сессию — дальше обычный путь сюда.
+ * Сессия закрыта (выход, 401 или отписка при размонтировании).
+ *
+ * Точка подключения WebSocket (Ф2): здесь клиент впишет `ws.disconnect()`. Потерю
+ * авторизации на стороне WebSocket клиент сообщит подпиской в startSessionEffects:
+ * `ws.onAuthLost(() => useSessionStore.getState().reset())` (с отпиской в cleanup).
  */
 function onSessionClosed(): void {
   ws.disconnect()
@@ -68,7 +73,7 @@ export function startSessionEffects(): () => void {
     status = state.status
     transition(prev, status)
   })
-  // Сервер закрыл WebSocket кодом 4401: сессии больше нет — как 401 по REST.
+  // Сервер закрыл WebSocket кодом 4401: сессии больше нет — как 401 по REST (тост «Сессия истекла»).
   const offAuth = ws.onAuthLost(() => useSessionStore.getState().reset())
   return () => {
     offAuth()
