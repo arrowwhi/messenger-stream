@@ -1,0 +1,21 @@
+package chat
+
+import "context"
+
+//go:generate go run go.uber.org/mock/mockgen@v0.6.0 -source=ports.go -destination=mocks/roster.go -package=mocks
+
+// CallRoster — состав звонков, нужный сценариям переписки: после того как
+// участника удалили из группы или он вышел, его выводят из звонка этой группы.
+//
+// До задачи звонков (Б7) подключена заглушка noCalls; Б7 подставит адаптер к
+// usecase/call.Service.RemoveUser, который ещё и опубликует его Result.Events
+// (call.peer.left, call.summary…). Вызывается после фиксации транзакции и
+// ошибок не возвращает: доставка событий звонка — «не более одного раза».
+type CallRoster interface {
+	RemoveUser(ctx context.Context, chatID, userID int64)
+}
+
+// noCalls — CallRoster без звонков.
+type noCalls struct{}
+
+func (noCalls) RemoveUser(context.Context, int64, int64) {}
