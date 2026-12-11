@@ -23,7 +23,6 @@ import {
 } from '../../shared/realtime'
 import { bus } from '../bus'
 import { db, withViewer } from '../db'
-import type { StreamDevTools } from '../rest/setup'
 
 /** Инструменты живых событий в консоли (`window.__stream.live`). */
 export interface LiveDevTools {
@@ -33,6 +32,7 @@ export interface LiveDevTools {
   setStatus(status: SourceStatus): void
 }
 
+// Расширение типа окна разработчика из rest/setup.ts.
 declare module '../rest/setup' {
   interface StreamDevTools {
     live?: LiveDevTools
@@ -111,17 +111,17 @@ const source: RealtimeSource = {
   },
 }
 
-/** Окно разработчика: `live` добавляется к `__stream`, кто бы и когда его ни присвоил. */
-function exposeDevTools(live: LiveDevTools): void {
-  let current = window.__stream
-  if (current) current.live = live
-  Object.defineProperty(window, '__stream', {
-    configurable: true,
-    get: () => current,
-    set(value: StreamDevTools | undefined) {
-      current = value ? { ...value, live } : value
-    },
-  })
+/**
+ * Окно разработчика: `__stream` создаёт rest/setup.ts, а части запускаются по алфавиту
+ * (`live` раньше `rest`), поэтому `live` добавляется, как только `__stream` появится.
+ */
+function exposeDevTools(live: LiveDevTools, attempt = 0): void {
+  const tools = window.__stream
+  if (tools) {
+    tools.live = live
+    return
+  }
+  if (attempt < 200) setTimeout(() => exposeDevTools(live, attempt + 1), 50)
 }
 
 export function setup(): void {
