@@ -134,6 +134,9 @@ type GuestSession struct {
 	PeerID    PeerID
 	Name      string
 	CallID    ID
+	CreatedAt time.Time
+	// ExpiresAt — абсолютный срок токена (не продлевается).
+	ExpiresAt time.Time
 }
 
 // NormalizeGuestName обрезает крайние пробелы в имени гостя.
