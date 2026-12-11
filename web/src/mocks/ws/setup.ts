@@ -6,7 +6,7 @@
 import { ws } from '../../ws'
 import { mountPanel } from './panel'
 import { scenarios, wsTransport } from './scenarios'
-import { listenBus, server } from './server'
+import { listenBus, server, startCalls } from './server'
 import { patchWebSocket } from './socket'
 
 /** Инструменты подставного WebSocket в консоли (только `npm run dev:mock`). */
@@ -28,6 +28,7 @@ declare global {
 export function setup(): void {
   patchWebSocket(server)
   listenBus()
+  startCalls()
   mountPanel()
   window.__ws = { client: ws, status: () => ws.status(), scenarios, transport: wsTransport }
   console.info(

@@ -3,8 +3,9 @@
 //
 // Пользователь соединения — `db.currentUserId()` на момент подключения (в подставном
 // мире «cookie» — это sessionStorage). Смена или выход пользователя закрывает его
-// соединения кодом 4401. Звонков подставной мир не ведёт: есть только входящий вызов
-// из сценария (`call.ring`), команды звонка получают правдоподобный ack или error.
+// соединения кодом 4401. Звонки пользователя ведёт общий для вкладок подставной сервер
+// звонков (calls.ts): кадры `call.*` уходят ему, его кадры приходят сюда адресно. Гостевой
+// канал звонков не ведёт: команды звонка гостя получают правдоподобный error.
 
 import type { components } from '../../api/generated/rest'
 import type {
@@ -19,18 +20,19 @@ import type {
 } from '../../api/generated/ws'
 import { bus } from '../bus'
 import { db, withViewer } from '../db'
+import { CallHub, type CallFrame } from './calls'
 import type { MockPath, MockServerSide, MockSocket } from './socket'
 
 /** Через сколько «сервер» принимает соединение, мс. */
 const OPEN_DELAY_MS = 120
 /** Гость обязан прислать guest.auth за столько, мс (иначе 4408). */
 const GUEST_AUTH_TIMEOUT_MS = 5_000
-/** Входящий вызов звонит столько, мс (потом `call.ended {no_answer}`). */
-const RING_MS = 45_000
 /** Токен гостя, который сервер считает неверным (4401) — для проверки. */
 export const BAD_GUEST_TOKEN = 'bad'
 
 interface Connection {
+  /** Id соединения для сервера звонков (общий для вкладок). */
+  id: string
   socket: MockSocket
   path: MockPath
   /** Пользователь соединения `/ws`; null — гость или ещё не принят. */
@@ -40,14 +42,6 @@ interface Connection {
   guestTimer: ReturnType<typeof setTimeout> | null
   /** Пришёл ли уже `ready`. */
   ready: boolean
-}
-
-interface Ring {
-  callId: string
-  chatId: number
-  fromId: number
-  toId: number
-  timer: ReturnType<typeof setTimeout>
 }
 
 type S = components['schemas']
@@ -61,8 +55,9 @@ const wireMessage = (message: S['Message']) => message as WireMessage
 const wireReactions = (reactions: S['Reaction'][]) => reactions as WireReaction[]
 
 const connections = new Map<MockSocket, Connection>()
-const rings = new Map<string, Ring>()
-let callSeq = 0
+let connSeq = 0
+/** Сервер звонков; создаётся в setup (нужны BroadcastChannel и Web Locks браузера). */
+let hub: CallHub | null = null
 
 function send(conn: Connection, frame: ServerMessage): void {
   conn.socket.serverSend(frame)
@@ -71,6 +66,7 @@ function send(conn: Connection, frame: ServerMessage): void {
 function close(conn: Connection, code: number, reason = ''): void {
   if (conn.guestTimer) clearTimeout(conn.guestTimer)
   connections.delete(conn.socket)
+  hub?.bye(conn.id)
   conn.socket.serverClose(code, reason)
 }
 
@@ -92,21 +88,15 @@ function userConnections(): Connection[] {
 }
 
 function readyForUser(userId: number): ReadyPayload {
-  const ringing = [...rings.values()]
-    .filter((r) => r.toId === userId)
-    .map((r) => ringPayload(r))
-    .filter((p) => p !== null)
-  return { user_id: userId, peer: null, server_time: new Date().toISOString(), calls: [], ringing }
-}
-
-function ringPayload(r: Ring) {
-  const from = db.user(r.fromId)
-  if (!from) return null
+  const world = hub?.readyFor(userId) ?? { calls: [], ringing: [] }
+  // Идущие звонки — только в чатах пользователя (по своему db вкладки).
+  const calls = world.calls.filter((c) => db.chat(userId, c.chat_id) !== undefined)
   return {
-    call_id: r.callId,
-    chat_id: r.chatId,
-    from,
-    expires_at: new Date(Date.now() + RING_MS).toISOString(),
+    user_id: userId,
+    peer: null,
+    server_time: new Date().toISOString(),
+    calls,
+    ringing: world.ringing,
   }
 }
 
@@ -159,7 +149,28 @@ function parseClient(data: string): ClientMessage | null {
   }
 }
 
-const NO_CALLS = 'В подставном режиме звонков нет'
+const NO_CALLS = 'В подставном режиме гость в звонок не входит'
+
+/** Кадр звонка: пользователя — серверу звонков, гостя — правдоподобная ошибка. */
+function handleCall(conn: Connection, frame: CallFrame): void {
+  const id = frame.id
+  if (conn.userId !== null && hub) {
+    const user = db.user(conn.userId)
+    hub.handle(conn.id, { userId: conn.userId, name: user?.name ?? 'Участник' }, frame)
+    return
+  }
+  if (frame.type === 'call.join' || frame.type === 'call.invite') {
+    error(conn, id, 'not_found', NO_CALLS)
+  } else if (
+    frame.type === 'call.accept' ||
+    frame.type === 'call.decline' ||
+    frame.type === 'call.cancel'
+  ) {
+    error(conn, id, 'call_ended', 'Вызов уже закончился')
+  } else {
+    error(conn, id, 'not_in_call', 'Вы не в звонке')
+  }
+}
 
 function handle(conn: Connection, frame: ClientMessage): void {
   const id = frame.id
@@ -183,57 +194,18 @@ function handle(conn: Connection, frame: ClientMessage): void {
     case 'guest.auth':
       error(conn, id, 'bad_request', 'Соединение уже аутентифицировано')
       return
-    case 'call.accept': {
-      const ring = rings.get(frame.payload.call_id)
-      if (!ring || ring.toId !== conn.userId) {
-        error(conn, id, 'call_ended', 'Вызов уже закончился')
-        return
-      }
-      endRing(ring)
-      ack(conn, id, ring.callId)
-      // Разговора подставной мир не ведёт: звонок сразу завершается.
-      console.info('[mock] ws: call accepted; calls are not simulated, ending it')
-      for (const c of userConnections().filter((c) => c.userId === ring.toId)) {
-        send(c, {
-          type: 'call.ended',
-          payload: { call_id: ring.callId, chat_id: ring.chatId, reason: 'ended' },
-        })
-      }
-      return
-    }
-    case 'call.decline': {
-      const ring = rings.get(frame.payload.call_id)
-      if (!ring || ring.toId !== conn.userId) {
-        error(conn, id, 'call_ended', 'Вызов уже закончился')
-        return
-      }
-      endRing(ring)
-      ack(conn, id)
-      // Другим вкладкам вызываемого — «отклонён в другой вкладке».
-      for (const c of userConnections()) {
-        if (c !== conn && c.userId === ring.toId) {
-          send(c, {
-            type: 'call.ended',
-            payload: { call_id: ring.callId, chat_id: ring.chatId, reason: 'declined_elsewhere' },
-          })
-        }
-      }
-      return
-    }
+    case 'call.accept':
+    case 'call.decline':
     case 'call.invite':
     case 'call.join':
-      error(conn, id, 'not_found', NO_CALLS)
-      return
     case 'call.cancel':
-      error(conn, id, 'call_ended', 'Вызов уже закончился')
-      return
     case 'call.leave':
     case 'call.signal':
     case 'call.media':
     case 'call.screen.start':
     case 'call.screen.stop':
     case 'call.chat.send':
-      error(conn, id, 'not_in_call', 'Вы не в звонке')
+      handleCall(conn, frame)
       return
     default: {
       const unknown: never = frame
@@ -259,14 +231,10 @@ function authGuest(conn: Connection, token: string): void {
   send(conn, { type: 'ready', payload: readyForGuest(token) })
 }
 
-function endRing(ring: Ring): void {
-  clearTimeout(ring.timer)
-  rings.delete(ring.callId)
-}
-
 export const server: MockServerSide = {
   accept(socket, path) {
     const conn: Connection = {
+      id: `ws${++connSeq}-${Math.random().toString(36).slice(2, 8)}`,
       socket,
       path,
       userId: null,
@@ -312,7 +280,37 @@ export const server: MockServerSide = {
     if (!conn) return
     if (conn.guestTimer) clearTimeout(conn.guestTimer)
     connections.delete(socket)
+    hub?.bye(conn.id)
   },
+}
+
+/** Запустить сервер звонков (общий для вкладок) и связать его с соединениями вкладки. */
+export function startCalls(): void {
+  if (hub) return
+  hub = new CallHub({
+    deliver(connId, frame) {
+      for (const c of connections.values()) if (c.id === connId && c.ready) send(c, frame)
+    },
+    toUser(userId, frame, exceptConn) {
+      for (const c of userConnections()) {
+        if (c.userId === userId && c.id !== exceptConn) send(c, frame)
+      }
+    },
+    summary(chatId, call) {
+      for (const c of userConnections()) {
+        if (db.chat(c.userId!, chatId))
+          send(c, { type: 'call.summary', payload: { chat_id: chatId, call } })
+      }
+    },
+    reset() {
+      // Сменился хозяин звонков — как рестарт сервера: обрыв, переподключение, новый ready.
+      closeAll(1006)
+    },
+  })
+  const calls = hub
+  db.setCallSource(
+    (chatId) => calls.callOf(chatId) as ReturnType<Parameters<typeof db.setCallSource>[0]>,
+  )
 }
 
 // ——— Управление из сценариев ———
@@ -331,21 +329,9 @@ export function sendToUser(userId: number, frame: ServerMessage): number {
   return targets.length
 }
 
-/** Входящий вызов от `fromId` в личном чате `chatId` всем вкладкам `toId`. */
-export function ring(chatId: number, fromId: number, toId: number): string {
-  const callId = `mock-call-${++callSeq}`
-  const timer = setTimeout(() => {
-    rings.delete(callId)
-    sendToUser(toId, {
-      type: 'call.ended',
-      payload: { call_id: callId, chat_id: chatId, reason: 'no_answer' },
-    })
-  }, RING_MS)
-  const entry: Ring = { callId, chatId, fromId, toId, timer }
-  rings.set(callId, entry)
-  const payload = ringPayload(entry)
-  if (payload) sendToUser(toId, { type: 'call.ring', payload })
-  return callId
+/** Входящий вызов от `fromId` в личном чате `chatId` всем вкладкам `toId` (звонящего нет). */
+export function ring(chatId: number, fromId: number, toId: number): void {
+  hub?.phantomRing(chatId, fromId, toId)
 }
 
 export function connectionCount(): number {
@@ -419,7 +405,6 @@ export function listenBus(): () => void {
     }),
     bus.on('db.reset', () => {
       // Данные заменены — как рестарт сервера: обрыв, клиент переподключится и получит новый ready.
-      for (const r of [...rings.values()]) endRing(r)
       closeAll(1006)
     }),
   ]

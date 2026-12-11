@@ -1,18 +1,26 @@
-// Подставная комната звонка: повторяет правила сервера из api/PROTOCOL.md (разделы 5–7)
-// для dev-страницы /__rtc и юнит-тестов. Только для разработки — в прод-сборку не попадает.
+// Подставная комната звонка: повторяет правила сервера из api/PROTOCOL.md (разделы 4–7, 9)
+// для dev-страницы /__rtc, подставного WS-сервера (`npm run dev:mock`, mocks/ws/calls.ts) и
+// юнит-тестов. Групповая комната — по умолчанию; личная (`kind: 'direct'`) начинается в
+// состоянии вызова (`ringing`), принимает только участников вызова (`admit`) и закрывается
+// выходом любого (`hangup`). Только для разработки — в прод-сборку не попадает.
 
 import type {
+  CallChatMessage,
+  CallEndReason,
+  CallKind,
   CallPeer,
   CallState,
   CallSummary,
+  ClientCallChatSend,
   ServerAck,
+  ServerCallChat,
   ServerError,
   WsErrorCode,
 } from '@/api/generated/ws'
 import type { CallClientFrame, CallServerFrame } from '../signaling'
 
-export type RoomServerFrame = CallServerFrame | ServerAck | ServerError
-export type RoomClientFrame = CallClientFrame & { id?: string }
+export type RoomServerFrame = CallServerFrame | ServerCallChat | ServerAck | ServerError
+export type RoomClientFrame = (CallClientFrame | ClientCallChatSend) & { id?: string }
 
 export interface RoomIdentity {
   /** Стабильный ключ человека: `u<userId>` или токен гостя. По нему работает «одно место на человека». */
@@ -45,6 +53,14 @@ export interface MockRoomOptions {
   callId?: () => string
   /** Наблюдатель за кадрами для счётчиков dev-страницы. */
   onFrame?(dir: 'in' | 'out', frame: RoomServerFrame | RoomClientFrame): void
+  /** Вид звонка: `group` (по умолчанию) или `direct` — личный, с вызовом. */
+  kind?: CallKind
+  /** Название в `call.state` (у личного — null). */
+  title?: string | null
+  /** Состав или состояние изменились (для `call.summary`); после закрытия `callId === null`. */
+  onChange?(room: MockRoom): void
+  /** Комната закрылась (с причиной из `call.ended`). */
+  onClose?(room: MockRoom, callId: string, reason: CallEndReason): void
 }
 
 let seq = 0
@@ -62,9 +78,17 @@ function randomUuid(): string {
 export class MockRoom {
   readonly chatId: number
   readonly capacity: number
+  readonly kind: CallKind
   callId: string | null = null
   startedAt: string | null = null
   sharer: string | null = null
+  /** Личный вызов ещё не принят. */
+  state: 'ringing' | 'active' = 'active'
+  /** Чат звонка: последние 200 сообщений. */
+  readonly chat: CallChatMessage[] = []
+  private chatSeq = 0
+  /** Уже принятые `client_id` по месту — повтор не создаёт дубль. */
+  private chatClientIds = new Map<string, Set<string>>()
   /** Порядок вставки = порядок входа. */
   readonly places = new Map<string, Place>()
   private readonly opts: MockRoomOptions
@@ -73,6 +97,7 @@ export class MockRoom {
     this.opts = opts
     this.chatId = opts.chatId ?? 10
     this.capacity = opts.capacity ?? 5
+    this.kind = opts.kind ?? 'group'
   }
 
   get holdMs(): number {
@@ -134,7 +159,61 @@ export class MockRoom {
           this.ack(conn, frame)
           if (this.sharer === peerId) this.setSharer(null)
         })
+      case 'call.chat.send':
+        return this.withPlace(conn, frame, (peerId, place) => {
+          if (this.kind === 'direct') return this.error(conn, frame, 'forbidden')
+          const text = frame.payload.text.trim()
+          if (text === '' || text.length > 1000) return this.error(conn, frame, 'bad_request')
+          let seen = this.chatClientIds.get(peerId)
+          if (!seen) this.chatClientIds.set(peerId, (seen = new Set()))
+          this.ack(conn, frame)
+          if (seen.has(frame.payload.client_id)) return
+          seen.add(frame.payload.client_id)
+          const message: CallChatMessage = {
+            id: ++this.chatSeq,
+            peer_id: peerId,
+            name: place.peer.name,
+            is_guest: place.peer.is_guest,
+            kind: 'text',
+            event: null,
+            text,
+            sent_at: this.now(),
+          }
+          this.chat.push(message)
+          if (this.chat.length > 200) this.chat.shift()
+          this.broadcast({ type: 'call.chat', payload: { call_id: this.callId!, message } })
+        })
     }
+  }
+
+  /**
+   * Личный звонок: войти участнику вызова (вызов звонящего, принятие вызываемого) — в
+   * обход проверки «только повторный вход». Ответ — как на `call.join`.
+   */
+  admit(conn: RoomConn, id?: string): void {
+    this.join(conn, { type: 'call.join', id, payload: { chat_id: this.chatId } }, true)
+  }
+
+  /** Личный вызов принят: разговор начинается сейчас, участникам — новый `call.state`. */
+  activate(): void {
+    if (!this.callId || this.state === 'active') return
+    this.state = 'active'
+    this.startedAt = this.now()
+    for (const [peerId, place] of this.places) {
+      if (place.conn) this.send(place.conn, { type: 'call.state', payload: this.stateFor(peerId) })
+    }
+    this.opts.onChange?.(this)
+  }
+
+  /** Закрыть комнату: всем на месте — `call.ended {reason}` (длительность — если был разговор). */
+  end(reason: CallEndReason): void {
+    this.close(reason)
+  }
+
+  /** Место пользователя (`identity.key`), если оно есть. */
+  placeOfKey(key: string): string | null {
+    for (const [peerId] of this.places) if (this.keys.get(peerId) === key) return peerId
+    return null
   }
 
   /** Соединение оборвалось: место удерживается `holdMs`. */
@@ -162,14 +241,20 @@ export class MockRoom {
   /** Сводки идущих звонков для `ready.calls`. */
   summaries(): CallSummary[] {
     if (!this.callId || !this.startedAt) return []
+    const participants = this.peers().map((p) => ({
+      peer_id: p.peer_id,
+      user_id: p.user_id,
+      name: p.name,
+      is_guest: p.is_guest,
+    }))
     return [
       {
         call_id: this.callId,
         chat_id: this.chatId,
-        kind: 'group',
+        kind: this.kind,
         count: this.places.size,
         capacity: 5,
-        participants: [],
+        participants: participants as CallSummary['participants'],
         started_at: this.startedAt,
       },
     ]
@@ -182,11 +267,19 @@ export class MockRoom {
 
   // ---------- внутреннее ----------
 
-  private join(conn: RoomConn, frame: Extract<RoomClientFrame, { type: 'call.join' }>): void {
+  private join(
+    conn: RoomConn,
+    frame: Extract<RoomClientFrame, { type: 'call.join' }>,
+    admitted = false,
+  ): void {
     const id = conn.identity
     if (!id.isGuest && frame.payload.chat_id !== this.chatId)
       return this.error(conn, frame, 'not_found')
     if (id.isGuest && !this.callId) return this.error(conn, frame, 'call_ended')
+    // Личный звонок: по call.join — только повторный вход того, у кого уже есть место.
+    if (this.kind === 'direct' && !admitted && !this.placeOfKey(id.key)) {
+      return this.error(conn, frame, this.callId ? 'forbidden' : 'call_ended')
+    }
     // Одно место на человека: прежнее (другая вкладка или удержанное после обрыва) заменяется.
     let replaced: string | null = null
     for (const [peerId, place] of this.places) {
@@ -196,6 +289,7 @@ export class MockRoom {
     if (!this.callId) {
       this.callId = (this.opts.callId ?? randomUuid)()
       this.startedAt = this.now()
+      if (this.kind === 'direct') this.state = 'ringing'
     }
     if (replaced) this.remove(replaced, 'replaced', true)
     const peer: CallPeer = {
@@ -216,6 +310,7 @@ export class MockRoom {
       { type: 'call.peer.joined', payload: { call_id: this.callId, peer } },
       peer.peer_id,
     )
+    this.opts.onChange?.(this)
   }
 
   private keys = new Map<string, string>()
@@ -242,20 +337,40 @@ export class MockRoom {
     })
     if (this.sharer === peerId) this.setSharer(null)
     if (reason === 'replaced') return
+    if (this.kind === 'direct') {
+      // Личный: выход любого — конец разговора (обоим, включая вышедшего); потеря — ended.
+      if (reason === 'left' && place.conn) {
+        this.send(place.conn, {
+          type: 'call.ended',
+          payload: { call_id: callId, chat_id: this.chatId, reason: 'hangup', ...this.duration() },
+        })
+      }
+      this.close(reason === 'left' ? 'hangup' : 'ended')
+      return
+    }
+    this.opts.onChange?.(this)
     // Выход последнего пользователя закрывает комнату; гости одни её не держат.
     const users = [...this.places.values()].filter((p) => !p.peer.is_guest)
     if (users.length === 0) this.close()
   }
 
-  private close(): void {
+  /** Длительность разговора для `call.ended` (только если он был). */
+  private duration(): { duration_sec?: number } {
+    if (this.state !== 'active' || !this.startedAt) return {}
+    const ms = Date.parse(this.now()) - Date.parse(this.startedAt)
+    return { duration_sec: Math.max(0, Math.round(ms / 1000)) }
+  }
+
+  private close(reason: CallEndReason = 'ended'): void {
     const callId = this.callId
     if (!callId) return
+    const duration = this.duration()
     for (const place of this.places.values()) {
       if (place.holdTimer) clearTimeout(place.holdTimer)
       if (place.conn)
         this.send(place.conn, {
           type: 'call.ended',
-          payload: { call_id: callId, chat_id: this.chatId, reason: 'ended' },
+          payload: { call_id: callId, chat_id: this.chatId, reason, ...duration },
         })
     }
     this.places.clear()
@@ -263,6 +378,11 @@ export class MockRoom {
     this.callId = null
     this.startedAt = null
     this.sharer = null
+    this.state = 'active'
+    this.chat.length = 0
+    this.chatClientIds.clear()
+    this.opts.onClose?.(this, callId, reason)
+    this.opts.onChange?.(this)
   }
 
   private setSharer(peerId: string | null): void {
@@ -274,16 +394,16 @@ export class MockRoom {
     return {
       call_id: this.callId!,
       chat_id: this.chatId,
-      kind: 'group',
-      state: 'active',
-      title: 'Dev-комната',
+      kind: this.kind,
+      state: this.state,
+      title: this.kind === 'direct' ? null : (this.opts.title ?? 'Dev-комната'),
       started_at: this.startedAt!,
       capacity: 5,
       self_peer_id: selfPeerId,
       peers: this.peers() as CallState['peers'],
       screen_peer_id: this.sharer,
       guest_link: null,
-      chat: [],
+      chat: [...this.chat],
     }
   }
 
