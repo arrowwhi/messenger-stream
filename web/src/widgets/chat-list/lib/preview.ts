@@ -3,6 +3,7 @@
 
 import type { S } from '@/api'
 import { chatTitle, isMissedCallFor, systemEventText, systemEventUserIds } from '@/entities/chat'
+import { CALLS_ENABLED } from '@/shared/config/features'
 import { formatChatTime } from '@/shared/lib/formatChatTime'
 
 type NameOf = (userId: number) => string | undefined
@@ -46,6 +47,8 @@ export function typingText(chatType: S['Chat']['type'], userIds: number[], nameO
 /**
  * Превью по приоритету: «печатает…» → «Идёт звонок» → «Пропущенный звонок» →
  * текст («Вы: …», в группе «Имя: …») → текст системного события.
+ * Строки звонков — только при включённых звонках (CALLS_ENABLED); без них — обычное
+ * превью последнего сообщения.
  */
 export function chatPreview(
   chat: S['Chat'],
@@ -55,11 +58,12 @@ export function chatPreview(
   if (typingUserIds.length > 0) {
     return { kind: 'typing', text: typingText(chat.type, typingUserIds, nameOf) }
   }
-  if (chat.call) return { kind: 'call', text: 'Идёт звонок' }
+  if (CALLS_ENABLED && chat.call) return { kind: 'call', text: 'Идёт звонок' }
 
   const message = chat.last_message
   if (!message) return { kind: 'empty', text: 'Сообщений пока нет' }
-  if (isMissedCallFor(message, meId)) return { kind: 'missed', text: 'Пропущенный звонок' }
+  if (CALLS_ENABLED && isMissedCallFor(message, meId))
+    return { kind: 'missed', text: 'Пропущенный звонок' }
   if (message.kind === 'system') {
     return {
       kind: 'system',
