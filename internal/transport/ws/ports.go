@@ -11,6 +11,11 @@ import (
 
 // Порты хаба объявлены здесь, на стороне потребителя. Пока сценарии звонков и
 // гостей не готовы, вместо них работают заглушки (nil в Deps).
+//
+// Моки для тестов пакета — в mock_ports_test.go (тот же пакет, поэтому без
+// цикла импортов).
+
+//go:generate go run go.uber.org/mock/mockgen@v0.6.0 -source=ports.go -destination=mock_ports_test.go -package=ws
 
 // Authenticator проверяет токен сессии из cookie (usecase auth.Service; та же
 // сигнатура, что у middleware.Authenticator). Нет или истекла сессия —

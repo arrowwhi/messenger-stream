@@ -1,11 +1,12 @@
 // Package app собирает зависимости вручную и запускает сервис.
 //
 // Порядок: конфиг → логгер → пул PostgreSQL → миграции → проверки здоровья →
-// репозитории и usecase (auth) с фоновой чисткой сессий → HTTP-сервер и маршруты.
+// репозитории и usecase (auth) с фоновой чисткой сессий → хаб WebSocket →
+// HTTP-сервер и маршруты.
 // Остановка: сервер инфраструктуры ловит SIGINT/SIGTERM, дожидается текущих
 // запросов, затем хуком закрывает WebSocket-соединения (всё в пределах
 // SHUTDOWN_TIMEOUT); после этого останавливается чистка сессий и закрывается пул.
-// Новые зависимости (репозитории, usecase, хаб WebSocket) добавляются сюда же
+// Новые зависимости (репозитории, usecase) добавляются сюда же
 // явным кодом — без DI-контейнеров.
 package app
 
@@ -24,6 +25,7 @@ import (
 	"github.com/arrowwhi/messenger-stream/internal/repository/postgres"
 	transporthttp "github.com/arrowwhi/messenger-stream/internal/transport/http"
 	"github.com/arrowwhi/messenger-stream/internal/transport/http/handler"
+	"github.com/arrowwhi/messenger-stream/internal/transport/http/middleware"
 	"github.com/arrowwhi/messenger-stream/internal/transport/ws"
 	"github.com/arrowwhi/messenger-stream/internal/usecase/auth"
 	"github.com/arrowwhi/messenger-stream/web"
@@ -98,14 +100,22 @@ func Run(ctx context.Context, envFile string) error {
 		background.Wait()
 	}()
 
-	// --- websocket: временный эхо-обработчик до хаба этапа 2 ---
+	// --- websocket: хаб ---
 	// Захваченные соединения http.Server при остановке не закрывает — это
-	// делает хук остановки.
-	wsEcho := ws.NewEcho(ws.EchoConfig{})
+	// делает хук остановки hub.Shutdown.
+	cookies := middleware.Cookies{Secure: cfg.HTTP.SecureCookies()}
+	hub, err := ws.NewHub(ws.Deps{
+		Auth:    authSvc,
+		Members: postgres.NewChatMemberRepo(pool),
+		Cookies: cookies,
+	}, ws.HubConfig{})
+	if err != nil {
+		return err
+	}
 
 	// --- http ---
 	srv, err := transporthttp.NewServer(cfg.HTTP, transporthttp.DefaultTimeouts(cfg.App.ShutdownTimeout), checks,
-		wsEcho.Shutdown)
+		hub.Shutdown)
 	if err != nil {
 		return err
 	}
@@ -116,12 +126,15 @@ func Run(ctx context.Context, envFile string) error {
 	}
 
 	transporthttp.RegisterRoutes(srv.Router(), transporthttp.RouterDeps{
-		SPA: spa,
-		WS:  wsEcho,
+		SPA:          spa,
+		WS:           hub,
+		WSGuest:      hub.GuestHandler(),
+		PublicOrigin: cfg.HTTP.PublicOrigin,
 		API: &transporthttp.APIDeps{
 			Auth:          authSvc,
 			PublicOrigin:  cfg.HTTP.PublicOrigin,
-			SecureCookies: cfg.HTTP.SecureCookies(),
+			SecureCookies: cookies.Secure,
+			WSSessions:    hub,
 		},
 	})
 

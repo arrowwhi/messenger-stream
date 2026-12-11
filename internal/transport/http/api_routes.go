@@ -28,6 +28,8 @@ type APIDeps struct {
 	PublicOrigin string
 	// SecureCookies — ставить флаг Secure у cookie сессии (PUBLIC_URL на https).
 	SecureCookies bool
+	// WSSessions закрывает соединения WebSocket сессии при выходе; nil — не нужно.
+	WSSessions handler.SessionCloser
 }
 
 // registerAPI подключает сгенерированный из контракта роутер (strict-сервер)
@@ -45,7 +47,7 @@ func registerAPI(r chi.Router, d *APIDeps) {
 	cookies := middleware.Cookies{Secure: d.SecureCookies}
 
 	api := &handler.API{
-		Auth:    handler.NewAuth(d.Auth, cookies),
+		Auth:    handler.NewAuth(d.Auth, cookies, d.WSSessions),
 		Invites: handler.NewInvites(d.Auth),
 		Users:   handler.NewUsers(d.Auth),
 	}

@@ -1,0 +1,552 @@
+package ws
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"github.com/arrowwhi/messenger-stream/internal/domain/call"
+	"github.com/arrowwhi/messenger-stream/internal/domain/realtime"
+	"github.com/arrowwhi/messenger-stream/internal/pkg/logger"
+	"github.com/arrowwhi/messenger-stream/internal/transport/http/middleware"
+	"github.com/arrowwhi/messenger-stream/internal/transport/ws/converter"
+	"github.com/arrowwhi/messenger-stream/internal/transport/ws/dto"
+)
+
+// Значения HubConfig по умолчанию.
+const (
+	DefaultMaxFrameBytes    = 64 << 10
+	DefaultRateLimit        = 20
+	DefaultRateBurst        = 60
+	DefaultStrikeLimit      = 20
+	DefaultStrikeWindow     = 10 * time.Second
+	DefaultTypingInterval   = time.Second
+	DefaultMaxConns         = 512
+	DefaultMaxConnsPerUser  = 8
+	DefaultMaxPendingGuests = 32
+	DefaultQueueFrames      = 64
+	DefaultQueueBytes       = 256 << 10
+	DefaultWriteTimeout     = 10 * time.Second
+	DefaultCommandTimeout   = 5 * time.Second
+	DefaultCloseGrace       = 2 * time.Second
+)
+
+// Причины закрытия (видны клиенту в кадре закрытия, техническое поле).
+const (
+	reasonShutdown     = "server is shutting down"
+	reasonIdle         = "idle timeout"
+	reasonOverflow     = "outgoing queue overflow"
+	reasonRateLimited  = "too many commands"
+	reasonUnauthorized = "unauthorized"
+	reasonAuthTimeout  = "guest.auth timeout"
+	reasonReplaced     = "replaced by another connection"
+	reasonSession      = "session closed"
+	reasonInternal     = "internal error"
+)
+
+// HubConfig — лимиты и таймауты хаба; нулевые поля — значения по умолчанию.
+// Переменных окружения для них нет: тесты задают короткие значения.
+type HubConfig struct {
+	// MaxFrameBytes — предельный размер входящего кадра; больше — закрытие 1009.
+	MaxFrameBytes int64
+	// RateLimit и RateBurst — token bucket кадров от клиента (в секунду и
+	// всплеск). Сверх него — error rate_limited, кадр отброшен.
+	RateLimit float64
+	RateBurst int
+	// StrikeLimit отказов по частоте за StrikeWindow — закрытие 4429.
+	StrikeLimit  int
+	StrikeWindow time.Duration
+	// TypingInterval — typing рассылается не чаще раза в этот срок на пару
+	// (соединение, чат); чаще — ack без рассылки.
+	TypingInterval time.Duration
+	// MaxConns — соединений всего вместе с гостями (сверх — 503 до апгрейда);
+	// MaxConnsPerUser — на пользователя (429); MaxPendingGuests — гостей,
+	// ещё не приславших guest.auth (503).
+	MaxConns         int
+	MaxConnsPerUser  int
+	MaxPendingGuests int
+	// QueueFrames и QueueBytes — очередь исходящих одного соединения; при
+	// переполнении закрывается только это соединение (1008).
+	QueueFrames int
+	QueueBytes  int
+	// IdleTimeout — тишина от клиента, после которой соединение закрывается
+	// (1008); AuthTimeout — срок guest.auth (4408).
+	IdleTimeout time.Duration
+	AuthTimeout time.Duration
+	// WriteTimeout — запись одного кадра в сокет; не успели — разрыв.
+	WriteTimeout time.Duration
+	// CommandTimeout — срок обработчика одной команды.
+	CommandTimeout time.Duration
+	// CloseGrace — сколько ждать рукопожатия закрытия, прежде чем разорвать
+	// соединение принудительно.
+	CloseGrace time.Duration
+}
+
+func (c HubConfig) withDefaults() HubConfig {
+	setDefault(&c.MaxFrameBytes, DefaultMaxFrameBytes)
+	setDefault(&c.RateLimit, DefaultRateLimit)
+	setDefault(&c.RateBurst, DefaultRateBurst)
+	setDefault(&c.StrikeLimit, DefaultStrikeLimit)
+	setDefault(&c.StrikeWindow, DefaultStrikeWindow)
+	setDefault(&c.TypingInterval, DefaultTypingInterval)
+	setDefault(&c.MaxConns, DefaultMaxConns)
+	setDefault(&c.MaxConnsPerUser, DefaultMaxConnsPerUser)
+	setDefault(&c.MaxPendingGuests, DefaultMaxPendingGuests)
+	setDefault(&c.QueueFrames, DefaultQueueFrames)
+	setDefault(&c.QueueBytes, DefaultQueueBytes)
+	setDefault(&c.IdleTimeout, dto.IdleTimeout)
+	setDefault(&c.AuthTimeout, dto.AuthTimeout)
+	setDefault(&c.WriteTimeout, DefaultWriteTimeout)
+	setDefault(&c.CommandTimeout, DefaultCommandTimeout)
+	setDefault(&c.CloseGrace, DefaultCloseGrace)
+	return c
+}
+
+func setDefault[T int | int64 | float64 | time.Duration](v *T, def T) {
+	if *v <= 0 {
+		*v = def
+	}
+}
+
+// Deps — зависимости хаба. Auth и Members обязательны; Guests и Ready до
+// этапов звонков и гостей можно не задавать — работают заглушки.
+type Deps struct {
+	Auth    Authenticator
+	Members MemberStore
+	Guests  GuestAuthenticator
+	Ready   ReadyProvider
+	// Cookies выставляет продлённую cookie сессии в ответе на апгрейд.
+	Cookies middleware.Cookies
+}
+
+// handlerEntry — зарегистрированный обработчик команды.
+type handlerEntry struct {
+	fn         HandlerFunc
+	allowGuest bool
+}
+
+// Hub — WebSocket-хаб: принимает соединения /ws и /ws/guest, держит реестр
+// «пользователь → соединения», разбирает команды и рассылает события
+// (реализует realtime.Publisher).
+//
+// Захваченные (hijacked) соединения http.Server не отслеживает, поэтому хаб
+// сам ведёт их учёт, а Shutdown регистрируется хуком остановки сервера.
+//
+// Origin хаб не проверяет (проверка библиотеки выключена): маршруты /ws и
+// /ws/guest обёрнуты middleware.RequireOrigin, который отвечает 403 до апгрейда.
+type Hub struct {
+	cfg     HubConfig
+	auth    Authenticator
+	members MemberStore
+	guests  GuestAuthenticator
+	ready   ReadyProvider
+	cookies middleware.Cookies
+
+	// handlers и disconnect заполняются до первого подключения и дальше
+	// только читаются.
+	handlers   map[dto.Type]handlerEntry
+	disconnect []func(ctx context.Context, c Client)
+	started    atomic.Bool
+
+	nextID atomic.Uint64
+	// wg — обработчики HTTP, принятые до апгрейда (Shutdown их ждёт).
+	wg sync.WaitGroup
+
+	mu       sync.RWMutex
+	closed   bool          // идёт остановка: новые подключения — 503
+	grace    time.Duration // срок рукопожатия закрытия при остановке
+	total    int           // занятые места (все принятые обработчики после проверки сессии)
+	perUser  map[int64]int
+	pendingG int // гости до guest.auth
+	conns    map[realtime.ConnID]*conn
+	byUser   map[int64][]*conn
+	byPeer   map[call.PeerID]*conn // гости: одно соединение на место
+	// pending — принятые, но ещё не зарегистрированные соединения (гость до
+	// guest.auth, отказ 4401): их тоже закрывает Shutdown.
+	pending map[*conn]struct{}
+
+	pongFrame []byte
+	// event переводит доменное событие в кадр (converter.Event; тесты
+	// подменяют, пока у конвертера нет веток).
+	event func(realtime.Event) (dto.Type, any, error)
+}
+
+var _ realtime.Publisher = (*Hub)(nil)
+
+// NewHub создаёт хаб и регистрирует встроенные команды ping и typing.
+func NewHub(deps Deps, cfg HubConfig) (*Hub, error) {
+	if deps.Auth == nil || deps.Members == nil {
+		return nil, errors.New("ws: hub needs Auth and Members")
+	}
+	if deps.Guests == nil {
+		deps.Guests = noGuests{}
+	}
+	if deps.Ready == nil {
+		deps.Ready = noReady{}
+	}
+	pong, err := dto.Encode(dto.TypePong, dto.EmptyPayload{})
+	if err != nil {
+		return nil, err
+	}
+	h := &Hub{
+		cfg:       cfg.withDefaults(),
+		auth:      deps.Auth,
+		members:   deps.Members,
+		guests:    deps.Guests,
+		ready:     deps.Ready,
+		cookies:   deps.Cookies,
+		handlers:  make(map[dto.Type]handlerEntry),
+		perUser:   make(map[int64]int),
+		conns:     make(map[realtime.ConnID]*conn),
+		byUser:    make(map[int64][]*conn),
+		byPeer:    make(map[call.PeerID]*conn),
+		pending:   make(map[*conn]struct{}),
+		pongFrame: pong,
+		event:     converter.Event,
+	}
+	h.Handle(dto.TypePing, h.handlePing, AllowGuest())
+	h.Handle(dto.TypeTyping, h.handleTyping)
+	return h, nil
+}
+
+// HandleOption — настройка регистрации команды.
+type HandleOption func(*handlerEntry)
+
+// AllowGuest разрешает команду гостю (по умолчанию гостю — forbidden).
+func AllowGuest() HandleOption {
+	return func(e *handlerEntry) { e.allowGuest = true }
+}
+
+// Handle регистрирует обработчик команды t. Вызывается до первого
+// подключения; повторная регистрация того же типа или регистрация после
+// старта — ошибка программы (panic).
+func (h *Hub) Handle(t dto.Type, fn HandlerFunc, opts ...HandleOption) {
+	if h.started.Load() {
+		panic("ws: Handle after the hub started serving")
+	}
+	if _, dup := h.handlers[t]; dup {
+		panic("ws: duplicate handler for " + string(t))
+	}
+	e := handlerEntry{fn: fn}
+	for _, o := range opts {
+		o(&e)
+	}
+	h.handlers[t] = e
+}
+
+// OnDisconnect добавляет функцию, которую хаб вызывает после удаления
+// соединения из реестра (в горутине соединения, до записи об отключении).
+// Регистрируется до первого подключения.
+func (h *Hub) OnDisconnect(fn func(ctx context.Context, c Client)) {
+	if h.started.Load() {
+		panic("ws: OnDisconnect after the hub started serving")
+	}
+	h.disconnect = append(h.disconnect, fn)
+}
+
+// CloseConn закрывает соединение с кодом и причиной; нет такого — ничего.
+func (h *Hub) CloseConn(id realtime.ConnID, code int, reason string) {
+	h.mu.RLock()
+	c := h.conns[id]
+	h.mu.RUnlock()
+	if c != nil {
+		c.closeWith(websocket.StatusCode(code), reason, h.closeGrace())
+	}
+}
+
+// CloseSession закрывает все соединения сессии кодом 4401 (выход из
+// аккаунта). Соединения других сессий пользователя остаются.
+func (h *Hub) CloseSession(sessionID int64) {
+	h.mu.RLock()
+	var list []*conn
+	for _, c := range h.conns {
+		if c.client.Guest == nil && c.client.SessionID == sessionID {
+			list = append(list, c)
+		}
+	}
+	h.mu.RUnlock()
+	for _, c := range list {
+		c.closeWith(dto.CloseUnauthorized, reasonSession, h.closeGrace())
+	}
+}
+
+// Shutdown — хук остановки сервера. Новые подключения после вызова получают
+// 503; всем соединениям уходит кадр закрытия 1001. На рукопожатие закрытия
+// даётся не больше половины оставшегося срока ctx и не больше CloseGrace,
+// затем контексты соединений отменяются (сокеты рвутся), и Shutdown ждёт
+// выхода обработчиков. Если и этого не случилось до конца ctx — ошибка.
+func (h *Hub) Shutdown(ctx context.Context) error {
+	grace := h.cfg.CloseGrace
+	if dl, ok := ctx.Deadline(); ok {
+		grace = min(grace, time.Until(dl)/2)
+	}
+
+	h.mu.Lock()
+	h.closed = true
+	h.grace = grace
+	all := make([]*conn, 0, len(h.conns)+len(h.pending))
+	for _, c := range h.conns {
+		all = append(all, c)
+	}
+	for c := range h.pending {
+		all = append(all, c)
+	}
+	h.mu.Unlock()
+
+	for _, c := range all {
+		c.closeWith(websocket.StatusGoingAway, reasonShutdown, grace)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		h.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		for _, c := range all {
+			c.cancel(errForced)
+		}
+		return fmt.Errorf("ws: connections did not close in time: %w", ctx.Err())
+	}
+}
+
+// closeGrace — срок рукопожатия закрытия: при остановке — тот, что выбрал
+// Shutdown.
+func (h *Hub) closeGrace() time.Duration {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	if h.closed {
+		return h.grace
+	}
+	return h.cfg.CloseGrace
+}
+
+// --- допуск до апгрейда ---
+
+// enter учитывает обработчик в wg, если хаб не останавливается. Проверка и
+// wg.Add — под одним мьютексом с Shutdown: он либо дождётся обработчика,
+// либо обработчик увидит closed.
+func (h *Hub) enter() bool {
+	h.started.Store(true)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
+		return false
+	}
+	h.wg.Add(1)
+	return true
+}
+
+// slotKind — какое место занимает соединение.
+type slotKind int
+
+const (
+	slotAnon  slotKind = iota // отказ после апгрейда (4401)
+	slotUser                  // пользователь
+	slotGuest                 // гость до guest.auth
+)
+
+// reserve занимает место до апгрейда. 0 — можно; иначе HTTP-статус отказа.
+func (h *Hub) reserve(kind slotKind, userID int64) int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	switch {
+	case h.closed:
+		return http.StatusServiceUnavailable
+	case h.total >= h.cfg.MaxConns:
+		return http.StatusServiceUnavailable
+	case kind == slotUser && h.perUser[userID] >= h.cfg.MaxConnsPerUser:
+		return http.StatusTooManyRequests
+	case kind == slotGuest && h.pendingG >= h.cfg.MaxPendingGuests:
+		return http.StatusServiceUnavailable
+	}
+	h.total++
+	switch kind {
+	case slotUser:
+		h.perUser[userID]++
+	case slotGuest:
+		h.pendingG++
+	}
+	return 0
+}
+
+// release освобождает место, занятое reserve.
+func (h *Hub) release(kind slotKind, userID int64) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.total--
+	switch kind {
+	case slotUser:
+		if h.perUser[userID]--; h.perUser[userID] <= 0 {
+			delete(h.perUser, userID)
+		}
+	case slotGuest:
+		h.pendingG--
+	}
+}
+
+// --- реестр ---
+
+func (h *Hub) newConnID() realtime.ConnID {
+	return realtime.ConnID("c" + strconv.FormatUint(h.nextID.Add(1), 36))
+}
+
+// track кладёт принятое соединение в pending; false — идёт остановка.
+func (h *Hub) track(c *conn) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
+		return false
+	}
+	h.pending[c] = struct{}{}
+	return true
+}
+
+// untrack убирает соединение из pending.
+func (h *Hub) untrack(c *conn) {
+	h.mu.Lock()
+	delete(h.pending, c)
+	h.mu.Unlock()
+}
+
+// register переводит соединение из pending в реестр. Гость вытесняет
+// прежнее соединение того же места (4409). false — идёт остановка.
+// client соединения к этому моменту заполнен и дальше не меняется.
+func (h *Hub) register(c *conn) bool {
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return false
+	}
+	delete(h.pending, c)
+	h.conns[c.id] = c
+	var evicted *conn
+	if g := c.client.Guest; g != nil {
+		evicted = h.byPeer[g.Peer.ID]
+		h.byPeer[g.Peer.ID] = c
+	} else {
+		h.byUser[c.client.UserID] = append(h.byUser[c.client.UserID], c)
+	}
+	grace := h.cfg.CloseGrace
+	h.mu.Unlock()
+
+	if evicted != nil {
+		evicted.closeWith(dto.CloseReplaced, reasonReplaced, grace)
+	}
+	return true
+}
+
+// unregister убирает соединение из реестра.
+func (h *Hub) unregister(c *conn) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.conns, c.id)
+	if g := c.client.Guest; g != nil {
+		if h.byPeer[g.Peer.ID] == c {
+			delete(h.byPeer, g.Peer.ID)
+		}
+		return
+	}
+	list := h.byUser[c.client.UserID]
+	for i, x := range list {
+		if x == c {
+			list = append(list[:i], list[i+1:]...)
+			break
+		}
+	}
+	if len(list) == 0 {
+		delete(h.byUser, c.client.UserID)
+	} else {
+		h.byUser[c.client.UserID] = list
+	}
+}
+
+// lookup — зарегистрированное соединение по id.
+func (h *Hub) lookup(id realtime.ConnID) *conn {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.conns[id]
+}
+
+// --- рассылка (realtime.Publisher) ---
+
+// ToUser ставит событие в очереди всех соединений пользователя.
+func (h *Hub) ToUser(ctx context.Context, userID int64, e realtime.Event) {
+	if frame, ok := h.encodeEvent(ctx, e); ok {
+		h.sendUsers([]int64{userID}, frame)
+	}
+}
+
+// ToUsers — всем соединениям каждого пользователя; кадр кодируется один раз.
+func (h *Hub) ToUsers(ctx context.Context, userIDs []int64, e realtime.Event) {
+	if len(userIDs) == 0 {
+		return
+	}
+	if frame, ok := h.encodeEvent(ctx, e); ok {
+		h.sendUsers(userIDs, frame)
+	}
+}
+
+// ToConn — одному соединению.
+func (h *Hub) ToConn(ctx context.Context, id realtime.ConnID, e realtime.Event) {
+	if frame, ok := h.encodeEvent(ctx, e); ok {
+		h.sendConns([]realtime.ConnID{id}, frame)
+	}
+}
+
+// ToConns — перечисленным соединениям; кадр кодируется один раз.
+func (h *Hub) ToConns(ctx context.Context, ids []realtime.ConnID, e realtime.Event) {
+	if len(ids) == 0 {
+		return
+	}
+	if frame, ok := h.encodeEvent(ctx, e); ok {
+		h.sendConns(ids, frame)
+	}
+}
+
+// encodeEvent переводит событие в кадр. Событие без кадра в протоколе —
+// ошибка программы: пишется в лог, кадр не отправляется.
+func (h *Hub) encodeEvent(ctx context.Context, e realtime.Event) ([]byte, bool) {
+	t, payload, err := h.event(e)
+	if err == nil {
+		var frame []byte
+		if frame, err = dto.Encode(t, payload); err == nil {
+			return frame, true
+		}
+	}
+	logger.Error(ctx).Err(err).Str("event", fmt.Sprintf("%T", e)).Msg("ws event not sent")
+	return nil, false
+}
+
+// sendUsers ставит готовый кадр в очереди соединений пользователей.
+// Постановка неблокирующая, мьютекс реестра держится только на время обхода.
+func (h *Hub) sendUsers(userIDs []int64, frame []byte) {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	for _, id := range userIDs {
+		for _, c := range h.byUser[id] {
+			c.enqueue(frame)
+		}
+	}
+}
+
+// sendConns ставит готовый кадр в очереди перечисленных соединений.
+func (h *Hub) sendConns(ids []realtime.ConnID, frame []byte) {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	for _, id := range ids {
+		if c := h.conns[id]; c != nil {
+			c.enqueue(frame)
+		}
+	}
+}
