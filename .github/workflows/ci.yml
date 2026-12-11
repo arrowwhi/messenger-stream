@@ -120,7 +120,7 @@ jobs:
             echo "::error::Секрет COOLIFY_TOKEN не задан в настройках репозитория"
             exit 1
           fi
-          code=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' -X GET \
+          code=$(curl --silent --show-error --connect-timeout 10 --max-time 60 --output /dev/null --write-out '%{http_code}' -X GET \
             -H "Authorization: Bearer $COOLIFY_TOKEN" \
             "http://45.129.142.96:8000/api/v1/deploy?uuid=yz2jw0dpf1jmzftfrrwftc1h&force=false")
           echo "Coolify API: HTTP $code"
