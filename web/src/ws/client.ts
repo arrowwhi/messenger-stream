@@ -418,9 +418,15 @@ export class WsClient {
       case 'error': {
         if (frame.type !== 'error') return
         const { id, code, message } = frame.payload
-        const settled =
-          id !== undefined && this.settle(id, (p) => p.reject(new WsRequestError(code, message)))
-        if (!settled) this.emit(frame, NOT_RECOVERED)
+        if (id === undefined) {
+          this.emit(frame, NOT_RECOVERED)
+          return
+        }
+        // Ответ на команду с id: только ожидающему request. Опоздавший (после тайм-аута)
+        // или на кадр с id, отправленный через send, подписчикам не рассылается.
+        if (!this.settle(id, (p) => p.reject(new WsRequestError(code, message)))) {
+          this.deps.warn('[ws] error frame for unknown request id', code)
+        }
         return
       }
       case 'pong':

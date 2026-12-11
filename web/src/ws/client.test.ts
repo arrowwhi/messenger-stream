@@ -478,6 +478,23 @@ describe('WsClient: кадры и request', () => {
     expect(onError).not.toHaveBeenCalled()
   })
 
+  it('error с id без ожидающей команды — не подписчикам, а в warn', async () => {
+    const t = connected()
+    const onError = vi.fn()
+    const onFrame = vi.fn()
+    t.client.on('error', onError)
+    t.client.onFrame(onFrame)
+    const p = t.client.request('call.leave', { call_id: 'c' }, { timeoutMs: 1000 })
+    const { id } = t.last().sent.at(-1)!
+    vi.advanceTimersByTime(1000)
+    await expect(p).rejects.toMatchObject({ code: 'timeout' })
+    t.last().recv({ type: 'error', payload: { id, code: 'internal', message: 'поздно' } })
+    t.last().recv({ type: 'error', payload: { id: 'manual', code: 'bad_request', message: 'x' } })
+    expect(onError).not.toHaveBeenCalled()
+    expect(onFrame).not.toHaveBeenCalled()
+    expect(t.warn).toHaveBeenCalledTimes(2)
+  })
+
   it('error без id — подписчикам on("error")', () => {
     const t = connected()
     const onError = vi.fn()
