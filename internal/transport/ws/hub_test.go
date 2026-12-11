@@ -528,3 +528,36 @@ func (m *fakeMembers) callCount() int {
 	defer m.mu.Unlock()
 	return m.calls
 }
+
+// Гонка выхода и подключения: соединение, прошедшее Authenticate до выхода,
+// но зарегистрированное после CloseSession, закрывается кодом 4401.
+func TestHub_CloseSessionBeforeRegistration(t *testing.T) {
+	ctx := testCtx(t)
+	env := startHub(t, HubConfig{}, Deps{})
+	// Сессия ещё «действительна» для Authenticate (как между проверкой
+	// сессии и регистрацией), но хаб уже закрыл её.
+	env.auth.add("late", 1, 55)
+	env.hub.CloseSession(55)
+
+	c := dial(ctx, t, env.url+"/ws", "late")
+	expectClose(ctx, t, c, dto.CloseUnauthorized)
+	if n := env.hub.connCount(); n != 0 {
+		t.Errorf("%d connections registered, want 0", n)
+	}
+
+	// Другие сессии того же пользователя подключаются как обычно.
+	env.connectUser(ctx, t, "other", 1, 56)
+}
+
+func TestHub_ClosedSessionsBounded(t *testing.T) {
+	env := startHub(t, HubConfig{}, Deps{})
+	for i := range int64(3 * maxClosedSessions) {
+		env.hub.CloseSession(i)
+	}
+	env.hub.mu.RLock()
+	n := len(env.hub.closedSessions)
+	env.hub.mu.RUnlock()
+	if n > maxClosedSessions {
+		t.Errorf("%d closed sessions remembered, want at most %d", n, maxClosedSessions)
+	}
+}

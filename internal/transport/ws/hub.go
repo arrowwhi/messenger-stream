@@ -159,10 +159,17 @@ type Hub struct {
 	// wg — обработчики HTTP, принятые до апгрейда (Shutdown их ждёт).
 	wg sync.WaitGroup
 
+	// shutdownGrace — срок рукопожатия закрытия после начала остановки (0 —
+	// остановки нет). Атомарный, чтобы путь закрытия соединения (enqueue →
+	// closeWith) никогда не брал мьютекс реестра.
+	shutdownGrace atomic.Int64
+
+	// mu защищает реестр. Правило: под mu не вызывается ничего, что берёт mu
+	// снова, мьютекс соединения или пишет в сокет, — только чтение и правка
+	// карт; списки соединений собираются под mu, действия над ними — после.
 	mu       sync.RWMutex
-	closed   bool          // идёт остановка: новые подключения — 503
-	grace    time.Duration // срок рукопожатия закрытия при остановке
-	total    int           // занятые места (все принятые обработчики после проверки сессии)
+	closed   bool // идёт остановка: новые подключения — 503
+	total    int  // занятые места (все принятые обработчики после проверки сессии)
 	perUser  map[int64]int
 	pendingG int // гости до guest.auth
 	conns    map[realtime.ConnID]*conn
@@ -171,6 +178,11 @@ type Hub struct {
 	// pending — принятые, но ещё не зарегистрированные соединения (гость до
 	// guest.auth, отказ 4401): их тоже закрывает Shutdown.
 	pending map[*conn]struct{}
+
+	// closedSessions — недавно закрытые CloseSession сессии: соединение,
+	// прошедшее Authenticate до выхода, но не успевшее зарегистрироваться,
+	// получает 4401 при регистрации.
+	closedSessions map[int64]time.Time
 
 	pongFrame []byte
 	// event переводит доменное событие в кадр (converter.Event; тесты
@@ -196,20 +208,22 @@ func NewHub(deps Deps, cfg HubConfig) (*Hub, error) {
 		return nil, err
 	}
 	h := &Hub{
-		cfg:       cfg.withDefaults(),
-		auth:      deps.Auth,
-		members:   deps.Members,
-		guests:    deps.Guests,
-		ready:     deps.Ready,
-		cookies:   deps.Cookies,
-		handlers:  make(map[dto.Type]handlerEntry),
-		perUser:   make(map[int64]int),
-		conns:     make(map[realtime.ConnID]*conn),
-		byUser:    make(map[int64][]*conn),
-		byPeer:    make(map[call.PeerID]*conn),
-		pending:   make(map[*conn]struct{}),
-		pongFrame: pong,
-		event:     converter.Event,
+		cfg:      cfg.withDefaults(),
+		auth:     deps.Auth,
+		members:  deps.Members,
+		guests:   deps.Guests,
+		ready:    deps.Ready,
+		cookies:  deps.Cookies,
+		handlers: make(map[dto.Type]handlerEntry),
+		perUser:  make(map[int64]int),
+		conns:    make(map[realtime.ConnID]*conn),
+		byUser:   make(map[int64][]*conn),
+		byPeer:   make(map[call.PeerID]*conn),
+		pending:  make(map[*conn]struct{}),
+
+		closedSessions: make(map[int64]time.Time),
+		pongFrame:      pong,
+		event:          converter.Event,
 	}
 	h.Handle(dto.TypePing, h.handlePing, AllowGuest())
 	h.Handle(dto.TypeTyping, h.handleTyping)
@@ -253,25 +267,32 @@ func (h *Hub) OnDisconnect(fn func(ctx context.Context, c Client)) {
 
 // CloseConn закрывает соединение с кодом и причиной; нет такого — ничего.
 func (h *Hub) CloseConn(id realtime.ConnID, code int, reason string) {
-	h.mu.RLock()
-	c := h.conns[id]
-	h.mu.RUnlock()
-	if c != nil {
+	if c := h.lookup(id); c != nil {
 		c.closeWith(websocket.StatusCode(code), reason, h.closeGrace())
 	}
 }
 
+// Недавно закрытые сессии помнятся closedSessionTTL (окно между
+// Authenticate и регистрацией — миллисекунды), не больше maxClosedSessions.
+const (
+	closedSessionTTL  = 30 * time.Second
+	maxClosedSessions = 1024
+)
+
 // CloseSession закрывает все соединения сессии кодом 4401 (выход из
-// аккаунта). Соединения других сессий пользователя остаются.
+// аккаунта). Соединения других сессий пользователя остаются. Соединение этой
+// сессии, которое ещё не зарегистрировалось, получит 4401 при регистрации.
 func (h *Hub) CloseSession(sessionID int64) {
-	h.mu.RLock()
+	now := time.Now()
+	h.mu.Lock()
+	h.rememberClosedSession(sessionID, now)
 	var list []*conn
 	for _, c := range h.conns {
 		if c.client.Guest == nil && c.client.SessionID == sessionID {
 			list = append(list, c)
 		}
 	}
-	h.mu.RUnlock()
+	h.mu.Unlock()
 	for _, c := range list {
 		c.closeWith(dto.CloseUnauthorized, reasonSession, h.closeGrace())
 	}
@@ -288,9 +309,9 @@ func (h *Hub) Shutdown(ctx context.Context) error {
 		grace = min(grace, time.Until(dl)/2)
 	}
 
+	h.shutdownGrace.Store(int64(max(grace, time.Nanosecond)))
 	h.mu.Lock()
 	h.closed = true
-	h.grace = grace
 	all := make([]*conn, 0, len(h.conns)+len(h.pending))
 	for _, c := range h.conns {
 		all = append(all, c)
@@ -321,14 +342,37 @@ func (h *Hub) Shutdown(ctx context.Context) error {
 }
 
 // closeGrace — срок рукопожатия закрытия: при остановке — тот, что выбрал
-// Shutdown.
+// Shutdown. Мьютекс реестра не берёт: вызывается в том числе из enqueue.
 func (h *Hub) closeGrace() time.Duration {
-	h.mu.RLock()
-	defer h.mu.RUnlock()
-	if h.closed {
-		return h.grace
+	if g := h.shutdownGrace.Load(); g > 0 {
+		return time.Duration(g)
 	}
 	return h.cfg.CloseGrace
+}
+
+// rememberClosedSession запоминает закрытую сессию (под h.mu), выбрасывая
+// устаревшие записи и, если их всё равно слишком много, произвольные.
+func (h *Hub) rememberClosedSession(id int64, now time.Time) {
+	if len(h.closedSessions) >= maxClosedSessions {
+		for sid, at := range h.closedSessions {
+			if now.Sub(at) >= closedSessionTTL {
+				delete(h.closedSessions, sid)
+			}
+		}
+		for sid := range h.closedSessions {
+			if len(h.closedSessions) < maxClosedSessions {
+				break
+			}
+			delete(h.closedSessions, sid)
+		}
+	}
+	h.closedSessions[id] = now
+}
+
+// sessionClosed — сессию недавно закрыли (под h.mu).
+func (h *Hub) sessionClosed(id int64, now time.Time) bool {
+	at, ok := h.closedSessions[id]
+	return ok && now.Sub(at) < closedSessionTTL
 }
 
 // --- допуск до апгрейда ---
@@ -420,13 +464,19 @@ func (h *Hub) untrack(c *conn) {
 }
 
 // register переводит соединение из pending в реестр. Гость вытесняет
-// прежнее соединение того же места (4409). false — идёт остановка.
+// прежнее соединение того же места (4409). Отказ — код закрытия: 1001 —
+// идёт остановка, 4401 — сессию только что закрыли (выход из аккаунта).
 // client соединения к этому моменту заполнен и дальше не меняется.
-func (h *Hub) register(c *conn) bool {
+func (h *Hub) register(c *conn) websocket.StatusCode {
+	now := time.Now()
 	h.mu.Lock()
 	if h.closed {
 		h.mu.Unlock()
-		return false
+		return websocket.StatusGoingAway
+	}
+	if c.client.Guest == nil && h.sessionClosed(c.client.SessionID, now) {
+		h.mu.Unlock()
+		return dto.CloseUnauthorized
 	}
 	delete(h.pending, c)
 	h.conns[c.id] = c
@@ -437,13 +487,12 @@ func (h *Hub) register(c *conn) bool {
 	} else {
 		h.byUser[c.client.UserID] = append(h.byUser[c.client.UserID], c)
 	}
-	grace := h.cfg.CloseGrace
 	h.mu.Unlock()
 
 	if evicted != nil {
-		evicted.closeWith(dto.CloseReplaced, reasonReplaced, grace)
+		evicted.closeWith(dto.CloseReplaced, reasonReplaced, h.closeGrace())
 	}
-	return true
+	return 0
 }
 
 // unregister убирает соединение из реестра.
@@ -529,24 +578,31 @@ func (h *Hub) encodeEvent(ctx context.Context, e realtime.Event) ([]byte, bool) 
 }
 
 // sendUsers ставит готовый кадр в очереди соединений пользователей.
-// Постановка неблокирующая, мьютекс реестра держится только на время обхода.
+// Список собирается под мьютексом реестра, постановка (неблокирующая, может
+// закрыть переполненное соединение) — уже без него.
 func (h *Hub) sendUsers(userIDs []int64, frame []byte) {
 	h.mu.RLock()
-	defer h.mu.RUnlock()
+	var list []*conn
 	for _, id := range userIDs {
-		for _, c := range h.byUser[id] {
-			c.enqueue(frame)
-		}
+		list = append(list, h.byUser[id]...)
+	}
+	h.mu.RUnlock()
+	for _, c := range list {
+		c.enqueue(frame)
 	}
 }
 
 // sendConns ставит готовый кадр в очереди перечисленных соединений.
 func (h *Hub) sendConns(ids []realtime.ConnID, frame []byte) {
 	h.mu.RLock()
-	defer h.mu.RUnlock()
+	list := make([]*conn, 0, len(ids))
 	for _, id := range ids {
 		if c := h.conns[id]; c != nil {
-			c.enqueue(frame)
+			list = append(list, c)
 		}
+	}
+	h.mu.RUnlock()
+	for _, c := range list {
+		c.enqueue(frame)
 	}
 }

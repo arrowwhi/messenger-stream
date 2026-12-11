@@ -225,8 +225,12 @@ func (h *Hub) closeAndDrain(c *conn, code websocket.StatusCode, reason string) {
 func (h *Hub) serveConn(c *conn, ready func(ctx context.Context) ([]byte, error)) {
 	c.ws.SetReadLimit(h.cfg.MaxFrameBytes)
 	c.ctx = logger.With(c.ctx, "conn_id", string(c.id))
-	if !h.register(c) {
-		h.closeAndDrain(c, websocket.StatusGoingAway, reasonShutdown)
+	if code := h.register(c); code != 0 {
+		reason := reasonShutdown
+		if code == dto.CloseUnauthorized {
+			reason = reasonSession
+		}
+		h.closeAndDrain(c, code, reason)
 		h.untrack(c)
 		return
 	}
