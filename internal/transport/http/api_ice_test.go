@@ -18,13 +18,16 @@ import (
 
 const guestToken = "guest-token"
 
-// fakeGuests — порт гостей: guestToken — гость guest-1, "db-down" — сбой.
+// fakeGuests — порт гостей: guestToken — гость guest-1, "bad-id" — гость с
+// недопустимым id (двоеточие), "db-down" — сбой.
 type fakeGuests struct{}
 
 func (fakeGuests) AuthenticateGuest(_ context.Context, token string) (middleware.Guest, error) {
 	switch token {
 	case guestToken:
 		return middleware.Guest{ID: "guest-1"}, nil
+	case "bad-id":
+		return middleware.Guest{ID: "a:b"}, nil
 	case "db-down":
 		return middleware.Guest{}, errors.New("guest store is down")
 	}
@@ -108,6 +111,10 @@ func TestAPI_IceServers(t *testing.T) {
 	}
 	expectError(t, do(h, call{method: http.MethodGet, target: target, bearer: "unknown"}), http.StatusUnauthorized, "unauthorized")
 	expectError(t, do(h, call{method: http.MethodGet, target: target, bearer: "db-down"}), http.StatusInternalServerError, "internal")
+	// id гостя с двоеточием выдаёт сам сервер (реализация порта), а не клиент:
+	// это ошибка сервера (ice.ErrInvalidPrincipal → 500 с записью в лог), а не
+	// недействительный токен — 401 скрыл бы её и отправил гостя входить заново.
+	expectError(t, do(h, call{method: http.MethodGet, target: target, bearer: "bad-id"}), http.StatusInternalServerError, "internal")
 	// Сессия важнее Bearer: пользователь, а не гость.
 	rec = do(h, call{method: http.MethodGet, target: target, token: goodToken, bearer: guestToken})
 	if cfg := iceOK(t, rec); !strings.HasSuffix(*cfg.IceServers[1].Username, ":1") {

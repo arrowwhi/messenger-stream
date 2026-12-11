@@ -36,7 +36,8 @@ func SessionFrom(ctx context.Context) (user.Session, bool) {
 // Guest — гость звонка, вошедший по токену guestBearer.
 type Guest struct {
 	// ID — стабильный идентификатор гостя на время звонка, без двоеточия
-	// (он попадает в имя TURN «<срок>:g-<ID>»).
+	// (он попадает в имя TURN «<срок>:g-<ID>»; с двоеточием GET /api/calls/ice
+	// ответит 500 — это ошибка реализации порта, а не клиента).
 	ID string
 }
 
