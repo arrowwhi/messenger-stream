@@ -1,0 +1,797 @@
+asyncapi: 3.0.0
+info:
+  title: Stream WebSocket API
+  version: 0.1.0
+  description: |
+    Протокол WebSocket мессенджера Stream. Документ описывает **сервер**:
+    `send` — кадры, которые сервер шлёт клиенту, `receive` — команды клиента.
+
+    - Кадр — JSON-конверт `{type, payload, id?}`; схемы кадров —
+      `api/ws/protocol.yaml` (JSON Schema draft-07), общие модели —
+      `api/schemas/*.yaml` (те же, что в REST).
+    - Команда клиента с `id` получает `ack {id, …}` или `error {id, code, message}`.
+    - Клиент шлёт `ping` раз в 25 с, сервер отвечает `pong`; после 60 с без
+      входящих кадров сервер закрывает соединение.
+    - Коды закрытия: 4401 — не аутентифицирован; 4408 — гость не прислал
+      `guest.auth` за 5 с; 4409 — вытеснен другим соединением (гость с тем же
+      токеном); 4429 — слишком много команд.
+    - Всё долговечное меняется через REST; по WebSocket — события и эфемерные
+      команды (печатает, звонки, чат звонка).
+
+    Гарантии доставки, автоматы вызова и комнаты, mesh и показ экрана — в
+    `api/PROTOCOL.md`.
+  license:
+    name: Proprietary
+defaultContentType: application/json
+
+servers:
+  app:
+    host: '{host}'
+    protocol: wss
+    description: Тот же origin, что и фронтенд (`PUBLIC_URL`); в разработке — `ws://localhost:5173` через прокси Vite.
+    variables:
+      host:
+        default: stream.local
+        description: Хост из `PUBLIC_URL`.
+
+channels:
+  user:
+    address: /ws
+    title: Соединение пользователя
+    description: |
+      `GET /ws` с cookie сессии; сервер проверяет сессию и заголовок `Origin`
+      (иначе закрытие 4401 / отказ 403 до апгрейда). Одна вкладка — одно
+      соединение; у пользователя их может быть несколько.
+    messages:
+      ready: {$ref: '#/components/messages/Ready'}
+      messageNew: {$ref: '#/components/messages/MessageNew'}
+      messageReaction: {$ref: '#/components/messages/MessageReaction'}
+      chatRead: {$ref: '#/components/messages/ChatRead'}
+      chatTyping: {$ref: '#/components/messages/ChatTyping'}
+      chatCreated: {$ref: '#/components/messages/ChatCreated'}
+      chatUpdated: {$ref: '#/components/messages/ChatUpdated'}
+      chatRemoved: {$ref: '#/components/messages/ChatRemoved'}
+      callSummary: {$ref: '#/components/messages/CallSummary'}
+      callRing: {$ref: '#/components/messages/CallRing'}
+      callState: {$ref: '#/components/messages/CallState'}
+      callPeerJoined: {$ref: '#/components/messages/CallPeerJoined'}
+      callPeerUpdated: {$ref: '#/components/messages/CallPeerUpdated'}
+      callPeerLeft: {$ref: '#/components/messages/CallPeerLeft'}
+      callScreen: {$ref: '#/components/messages/CallScreen'}
+      callSignal: {$ref: '#/components/messages/CallSignal'}
+      callChat: {$ref: '#/components/messages/CallChat'}
+      callGuestLink: {$ref: '#/components/messages/CallGuestLink'}
+      callEnded: {$ref: '#/components/messages/CallEnded'}
+      ack: {$ref: '#/components/messages/Ack'}
+      error: {$ref: '#/components/messages/Error'}
+      pong: {$ref: '#/components/messages/Pong'}
+      ping: {$ref: '#/components/messages/Ping'}
+      typing: {$ref: '#/components/messages/Typing'}
+      callInvite: {$ref: '#/components/messages/CallInvite'}
+      callAccept: {$ref: '#/components/messages/CallAccept'}
+      callDecline: {$ref: '#/components/messages/CallDecline'}
+      callCancel: {$ref: '#/components/messages/CallCancel'}
+      callJoin: {$ref: '#/components/messages/CallJoin'}
+      callLeave: {$ref: '#/components/messages/CallLeave'}
+      callSignalCommand: {$ref: '#/components/messages/CallSignalCommand'}
+      callMedia: {$ref: '#/components/messages/CallMedia'}
+      callScreenStart: {$ref: '#/components/messages/CallScreenStart'}
+      callScreenStop: {$ref: '#/components/messages/CallScreenStop'}
+      callChatSend: {$ref: '#/components/messages/CallChatSend'}
+  guest:
+    address: /ws/guest
+    title: Соединение гостя
+    description: |
+      `GET /ws/guest` без cookie. Первым кадром гость шлёт `guest.auth` с
+      токеном из `POST /api/guest/{token}/session` — не позже чем через 5 с
+      (иначе закрытие 4408; неверный токен — 4401). Гость получает только
+      события своей комнаты; второе соединение с тем же токеном вытесняет
+      первое (закрытие 4409).
+    messages:
+      ready: {$ref: '#/components/messages/Ready'}
+      callState: {$ref: '#/components/messages/CallState'}
+      callPeerJoined: {$ref: '#/components/messages/CallPeerJoined'}
+      callPeerUpdated: {$ref: '#/components/messages/CallPeerUpdated'}
+      callPeerLeft: {$ref: '#/components/messages/CallPeerLeft'}
+      callScreen: {$ref: '#/components/messages/CallScreen'}
+      callSignal: {$ref: '#/components/messages/CallSignal'}
+      callChat: {$ref: '#/components/messages/CallChat'}
+      callEnded: {$ref: '#/components/messages/CallEnded'}
+      ack: {$ref: '#/components/messages/Ack'}
+      error: {$ref: '#/components/messages/Error'}
+      pong: {$ref: '#/components/messages/Pong'}
+      guestAuth: {$ref: '#/components/messages/GuestAuth'}
+      ping: {$ref: '#/components/messages/Ping'}
+      callJoin: {$ref: '#/components/messages/CallJoin'}
+      callLeave: {$ref: '#/components/messages/CallLeave'}
+      callSignalCommand: {$ref: '#/components/messages/CallSignalCommand'}
+      callMedia: {$ref: '#/components/messages/CallMedia'}
+      callChatSend: {$ref: '#/components/messages/CallChatSend'}
+
+operations:
+  sendUserEvents:
+    action: send
+    channel: {$ref: '#/channels/user'}
+    summary: События сервера для пользователя
+    messages:
+      - $ref: '#/channels/user/messages/ready'
+      - $ref: '#/channels/user/messages/messageNew'
+      - $ref: '#/channels/user/messages/messageReaction'
+      - $ref: '#/channels/user/messages/chatRead'
+      - $ref: '#/channels/user/messages/chatTyping'
+      - $ref: '#/channels/user/messages/chatCreated'
+      - $ref: '#/channels/user/messages/chatUpdated'
+      - $ref: '#/channels/user/messages/chatRemoved'
+      - $ref: '#/channels/user/messages/callSummary'
+      - $ref: '#/channels/user/messages/callRing'
+      - $ref: '#/channels/user/messages/callState'
+      - $ref: '#/channels/user/messages/callPeerJoined'
+      - $ref: '#/channels/user/messages/callPeerUpdated'
+      - $ref: '#/channels/user/messages/callPeerLeft'
+      - $ref: '#/channels/user/messages/callScreen'
+      - $ref: '#/channels/user/messages/callSignal'
+      - $ref: '#/channels/user/messages/callChat'
+      - $ref: '#/channels/user/messages/callGuestLink'
+      - $ref: '#/channels/user/messages/callEnded'
+      - $ref: '#/channels/user/messages/ack'
+      - $ref: '#/channels/user/messages/error'
+      - $ref: '#/channels/user/messages/pong'
+  receiveUserCommands:
+    action: receive
+    channel: {$ref: '#/channels/user'}
+    summary: Команды пользователя
+    messages:
+      - $ref: '#/channels/user/messages/ping'
+      - $ref: '#/channels/user/messages/typing'
+      - $ref: '#/channels/user/messages/callInvite'
+      - $ref: '#/channels/user/messages/callAccept'
+      - $ref: '#/channels/user/messages/callDecline'
+      - $ref: '#/channels/user/messages/callCancel'
+      - $ref: '#/channels/user/messages/callJoin'
+      - $ref: '#/channels/user/messages/callLeave'
+      - $ref: '#/channels/user/messages/callSignalCommand'
+      - $ref: '#/channels/user/messages/callMedia'
+      - $ref: '#/channels/user/messages/callScreenStart'
+      - $ref: '#/channels/user/messages/callScreenStop'
+      - $ref: '#/channels/user/messages/callChatSend'
+  sendGuestEvents:
+    action: send
+    channel: {$ref: '#/channels/guest'}
+    summary: События сервера для гостя (только его комната)
+    messages:
+      - $ref: '#/channels/guest/messages/ready'
+      - $ref: '#/channels/guest/messages/callState'
+      - $ref: '#/channels/guest/messages/callPeerJoined'
+      - $ref: '#/channels/guest/messages/callPeerUpdated'
+      - $ref: '#/channels/guest/messages/callPeerLeft'
+      - $ref: '#/channels/guest/messages/callScreen'
+      - $ref: '#/channels/guest/messages/callSignal'
+      - $ref: '#/channels/guest/messages/callChat'
+      - $ref: '#/channels/guest/messages/callEnded'
+      - $ref: '#/channels/guest/messages/ack'
+      - $ref: '#/channels/guest/messages/error'
+      - $ref: '#/channels/guest/messages/pong'
+  receiveGuestCommands:
+    action: receive
+    channel: {$ref: '#/channels/guest'}
+    summary: Команды гостя
+    messages:
+      - $ref: '#/channels/guest/messages/guestAuth'
+      - $ref: '#/channels/guest/messages/ping'
+      - $ref: '#/channels/guest/messages/callJoin'
+      - $ref: '#/channels/guest/messages/callLeave'
+      - $ref: '#/channels/guest/messages/callSignalCommand'
+      - $ref: '#/channels/guest/messages/callMedia'
+      - $ref: '#/channels/guest/messages/callChatSend'
+
+components:
+  messages:
+    # ---------- сервер → клиент ----------
+    Ready:
+      name: ready
+      title: ready
+      summary: Первое событие после подключения (и после guest.auth).
+      description: Пользователю — `user_id`, идущие звонки в его чатах и звонящие ему вызовы; гостю — `peer` и его звонок.
+      payload:
+        schemaFormat: application/schema+json;version=draft-07
+        schema: {$ref: './ws/protocol.yaml#/definitions/ServerReady'}
+      examples:
+        - name: user
+          payload:
+            type: ready
+            payload:
+              user_id: 1
+              peer: null
+              server_time: '2026-12-11T15:00:00Z'
+              calls: []
+              ringing: []
+    MessageNew:
+      name: message.new
+      title: message.new
+      summary: Новое сообщение (участникам чата, включая другие вкладки автора).
+      payload:
+        schemaFormat: application/schema+json;version=draft-07
+        schema: {$ref: './ws/protocol.yaml#/definitions/ServerMessageNew'}
+      examples:
+        - name: text
+          payload:
+            type: message.new
+            payload:
+              message:
+                id: 501
+                chat_id: 10
+                author_id: 1
+                kind: text
+                text: Берите фонарики!
+                reply_to: null
+                system: null
+                reactions: []
+                client_id: 3f0c1a52-6a1e-4c47-9a3e-5b1d1f0b9a11
+                created_at: '2026-12-11T14:32:05Z'
+    MessageReaction:
+      name: message.reaction
+      title: message.reaction
+      summary: Реакции сообщения изменились (участникам чата; `mine` — для получателя).
+      payload:
+        schemaFormat: application/schema+json;version=draft-07
+        schema: {$ref: './ws/protocol.yaml#/definitions/ServerMessageReaction'}
+      examples:
+        - name: fire
+          payload:
+            type: message.reaction
+            payload:
+              chat_id: 10
+              message_id: 501
+              reactions:
+                - emoji: '🔥'
+                  count: 1
+                  mine: false
+                  user_ids: [2]
+    ChatRead:
+      name: chat.read
+      title: chat.read
+      summary: Участник сдвинул указатель прочтения (участникам чата, включая его другие вкладки).
+      payload:
+        schemaFormat: application/schema+json;version=draft-07
+        schema: {$ref: './ws/protocol.yaml#/definitions/ServerChatRead'}
+      examples:
+        - name: read
+          payload:
+            type: chat.read
+            payload:
+              chat_id: 10
+              user_id: 2
+              last_read_message_id: 501
+    ChatTyping:
+      name: chat.typing
+      title: chat.typing
+      summary: Участник печатает (участникам, кроме автора). Гаснет на клиенте через 5 с без повтора.
+      payload:
+        schemaFormat: application/schema+json;version=draft-07
+        schema: {$ref: './ws/protocol.yaml#/definitions/ServerChatTyping'}
+      examples:
+        - name: typing
+          payload:
+            type: chat.typing
+            payload:
+              chat_id: 10
+              user_id: 2
+    ChatCreated:
+      name: chat.created
+      title: chat.created
+      summary: Чат появился у получателя (создали группу с ним, добавили, первое сообщение в личном чате).
+      payload:
+        schemaFormat: application/schema+json;version=draft-07
+        schema: {$ref: './ws/protocol.yaml#/definitions/ServerChatCreated'}
+      examples:
+        - name: direct
+          payload:
+            type: chat.created
+            payload:
+              chat:
+                id: 11
+                type: direct
+                title: null
+                peer:
+                  id: 1
+                  login: anna
+                  name: Анна Смирнова
+                owner_id: 1
+                member_count: 2
+                last_message: null
+                unread_count: 0
+                my_last_read_message_id: 0
+                others_last_read_message_id: 0
+                call: null
+                created_at: '2026-12-11T10:00:00Z'
+    ChatUpdated:
+      name: chat.updated
+      title: chat.updated
+      summary: Изменились название, владелец или состав группы (участникам).
+      payload:
+        schemaFormat: application/schema+json;version=draft-07
+        schema: {$ref: './ws/protocol.yaml#/definitions/ServerChatUpdated'}
+      examples:
+        - name: renamed
+          payload:
+            type: chat.updated
+            payload:
+              chat:
+                id: 10
+                type: group
+                title: Настолки по пятницам
+                peer: null
+                owner_id: 1
+                member_count: 4
+                last_message: null
+                unread_count: 0
+                my_last_read_message_id: 501
+                others_last_read_message_id: 501
+                call: null
+                created_at: '2026-12-01T09:00:00Z'
+    ChatRemoved:
+      name: chat.removed
+      title: chat.removed
+      summary: Получателя удалили из группы или он вышел — чат пропадает из списка.
+      payload:
+        schemaFormat: application/schema+json;version=draft-07
+        schema: {$ref: './ws/protocol.yaml#/definitions/ServerChatRemoved'}
+      examples:
+        - name: removed
+          payload:
+            type: chat.removed
+            payload:
+              chat_id: 10
+    CallSummary:
+      name: call.summary
+      title: call.summary
+      summary: Звонок в чате начался, изменился состав или закончился (`call` = null). Всем участникам чата.
+      payload:
+        schemaFormat: application/schema+json;version=draft-07
+        schema: {$ref: './ws/protocol.yaml#/definitions/ServerCallSummary'}
+      examples:
+        - name: ended
+          payload:
+            type: call.summary
+            payload:
+              chat_id: 10
+              call: null
+    CallRing:
+      name: call.ring
+      title: call.ring
+      summary: Входящий личный вызов — всем соединениям вызываемого.
+      payload:
+        schemaFormat: application/schema+json;version=draft-07
+        schema: {$ref: './ws/protocol.yaml#/definitions/ServerCallRing'}
+      examples:
+        - name: ring
+          payload:
+            type: call.ring
+            payload:
+              call_id: 0d8b8c1e-3f7a-4c2b-9e61-5a0f6c7d8e90
+              chat_id: 11
+              from:
+                id: 1
+                login: anna
+                name: Анна Смирнова
+              expires_at: '2026-12-11T15:00:45Z'
+    CallState:
+      name: call.state
+      title: call.state
+      summary: Полное состояние комнаты — вошедшему (после call.join, call.accept, call.invite) и звонящему, когда вызов приняли.
+      payload:
+        schemaFormat: application/schema+json;version=draft-07
+        schema: {$ref: './ws/protocol.yaml#/definitions/ServerCallState'}
+      examples:
+        - name: alone
+          payload:
+            type: call.state
+            payload:
+              call_id: 7b6f1e2a-1c55-4d0e-8a7a-0f2b8f6b2c10
+              chat_id: 10
+              kind: group
+              state: active
+              title: Поход на выходных
+              started_at: '2026-12-11T15:00:00Z'
+              capacity: 5
+              self_peer_id: QW5uYVNtaXJub3ZhMDE
+              peers:
+                - peer_id: QW5uYVNtaXJub3ZhMDE
+                  user_id: 1
+                  is_guest: false
+                  name: Анна Смирнова
+                  muted: false
+                  mic_available: true
+                  reconnecting: false
+                  joined_at: '2026-12-11T15:00:00Z'
+              screen_peer_id: null
+              guest_link: null
+              chat: []
+    CallPeerJoined:
+      name: call.peer.joined
+      title: call.peer.joined
+      summary: В комнату вошёл участник (остальным участникам звонка). Старые участники ждут от него offer.
+      payload:
+        schemaFormat: application/schema+json;version=draft-07
+        schema: {$ref: './ws/protocol.yaml#/definitions/ServerCallPeerJoined'}
+      examples:
+        - name: guest
+          payload:
+            type: call.peer.joined
+            payload:
+              call_id: 7b6f1e2a-1c55-4d0e-8a7a-0f2b8f6b2c10
+              peer:
+                peer_id: S2F0eWFHdWVzdDAwMDE
+                user_id: null
+                is_guest: true
+                name: Катя
+                muted: false
+                mic_available: true
+                reconnecting: false
+                joined_at: '2026-12-11T15:05:00Z'
+    CallPeerUpdated:
+      name: call.peer.updated
+      title: call.peer.updated
+      summary: У участника изменились микрофон или состояние связи (`reconnecting`).
+      payload:
+        schemaFormat: application/schema+json;version=draft-07
+        schema: {$ref: './ws/protocol.yaml#/definitions/ServerCallPeerUpdated'}
+      examples:
+        - name: muted
+          payload:
+            type: call.peer.updated
+            payload:
+              call_id: 7b6f1e2a-1c55-4d0e-8a7a-0f2b8f6b2c10
+              peer:
+                peer_id: QW5uYVNtaXJub3ZhMDE
+                user_id: 1
+                is_guest: false
+                name: Анна Смирнова
+                muted: true
+                mic_available: true
+                reconnecting: false
+                joined_at: '2026-12-11T15:00:00Z'
+    CallPeerLeft:
+      name: call.peer.left
+      title: call.peer.left
+      summary: Участник покинул комнату (вышел, не вернулся за 30 с, вошёл с другого соединения).
+      description: Если `peer_id` — свой (`replaced`), это соединение больше не в звонке; звонок продолжается в другой вкладке.
+      payload:
+        schemaFormat: application/schema+json;version=draft-07
+        schema: {$ref: './ws/protocol.yaml#/definitions/ServerCallPeerLeft'}
+      examples:
+        - name: lost
+          payload:
+            type: call.peer.left
+            payload:
+              call_id: 7b6f1e2a-1c55-4d0e-8a7a-0f2b8f6b2c10
+              peer_id: SWdvclNva29sb3YwMDAx
+              reason: lost
+    CallScreen:
+      name: call.screen
+      title: call.screen
+      summary: Начался (peer_id) или закончился (null) показ экрана.
+      payload:
+        schemaFormat: application/schema+json;version=draft-07
+        schema: {$ref: './ws/protocol.yaml#/definitions/ServerCallScreen'}
+      examples:
+        - name: started
+          payload:
+            type: call.screen
+            payload:
+              call_id: 7b6f1e2a-1c55-4d0e-8a7a-0f2b8f6b2c10
+              peer_id: Qm9sZWdLaW0xMjM0
+    CallSignal:
+      name: call.signal
+      title: call.signal
+      summary: SDP или ICE-кандидат от другого участника — только адресату.
+      payload:
+        schemaFormat: application/schema+json;version=draft-07
+        schema: {$ref: './ws/protocol.yaml#/definitions/ServerCallSignal'}
+      examples:
+        - name: offer
+          payload:
+            type: call.signal
+            payload:
+              call_id: 7b6f1e2a-1c55-4d0e-8a7a-0f2b8f6b2c10
+              from_peer_id: S2F0eWFHdWVzdDAwMDE
+              kind: description
+              data:
+                type: offer
+                sdp: "v=0\r\n..."
+    CallChat:
+      name: call.chat
+      title: call.chat
+      summary: Сообщение временного чата звонка — всем участникам звонка, включая автора.
+      payload:
+        schemaFormat: application/schema+json;version=draft-07
+        schema: {$ref: './ws/protocol.yaml#/definitions/ServerCallChat'}
+      examples:
+        - name: text
+          payload:
+            type: call.chat
+            payload:
+              call_id: 7b6f1e2a-1c55-4d0e-8a7a-0f2b8f6b2c10
+              message:
+                id: 3
+                peer_id: S2F0eWFHdWVzdDAwMDE
+                name: Катя
+                is_guest: true
+                kind: text
+                event: null
+                text: Меня слышно?
+                sent_at: '2026-12-11T15:06:00Z'
+    CallGuestLink:
+      name: call.guest_link
+      title: call.guest_link
+      summary: Гостевую ссылку создали или отозвали — пользователям в звонке (не гостям).
+      payload:
+        schemaFormat: application/schema+json;version=draft-07
+        schema: {$ref: './ws/protocol.yaml#/definitions/ServerCallGuestLink'}
+      examples:
+        - name: revoked
+          payload:
+            type: call.guest_link
+            payload:
+              call_id: 7b6f1e2a-1c55-4d0e-8a7a-0f2b8f6b2c10
+              link: null
+    CallEnded:
+      name: call.ended
+      title: call.ended
+      summary: Звонок или вызов закончился для получателя (участникам и вызываемому).
+      payload:
+        schemaFormat: application/schema+json;version=draft-07
+        schema: {$ref: './ws/protocol.yaml#/definitions/ServerCallEnded'}
+      examples:
+        - name: hangup
+          payload:
+            type: call.ended
+            payload:
+              call_id: 0d8b8c1e-3f7a-4c2b-9e61-5a0f6c7d8e90
+              chat_id: 11
+              reason: hangup
+              duration_sec: 720
+    Ack:
+      name: ack
+      title: ack
+      summary: Команда с `id` выполнена.
+      payload:
+        schemaFormat: application/schema+json;version=draft-07
+        schema: {$ref: './ws/protocol.yaml#/definitions/ServerAck'}
+      examples:
+        - name: invite
+          payload:
+            type: ack
+            payload:
+              id: c-17
+              call_id: 0d8b8c1e-3f7a-4c2b-9e61-5a0f6c7d8e90
+    Error:
+      name: error
+      title: error
+      summary: Команда не выполнена.
+      payload:
+        schemaFormat: application/schema+json;version=draft-07
+        schema: {$ref: './ws/protocol.yaml#/definitions/ServerError'}
+      examples:
+        - name: roomFull
+          payload:
+            type: error
+            payload:
+              id: c-18
+              code: room_full
+              message: В звонке уже 5 человек — это максимум.
+    Pong:
+      name: pong
+      title: pong
+      summary: Ответ на ping.
+      payload:
+        schemaFormat: application/schema+json;version=draft-07
+        schema: {$ref: './ws/protocol.yaml#/definitions/ServerPong'}
+      examples:
+        - name: pong
+          payload:
+            type: pong
+            payload: {}
+
+    # ---------- клиент → сервер ----------
+    Ping:
+      name: ping
+      title: ping
+      summary: Пульс раз в 25 с.
+      payload:
+        schemaFormat: application/schema+json;version=draft-07
+        schema: {$ref: './ws/protocol.yaml#/definitions/ClientPing'}
+      examples:
+        - name: ping
+          payload:
+            type: ping
+            payload: {}
+    Typing:
+      name: typing
+      title: typing
+      summary: Печатаю в чате; не чаще раза в 3 с.
+      payload:
+        schemaFormat: application/schema+json;version=draft-07
+        schema: {$ref: './ws/protocol.yaml#/definitions/ClientTyping'}
+      examples:
+        - name: typing
+          payload:
+            type: typing
+            payload:
+              chat_id: 10
+    CallInvite:
+      name: call.invite
+      title: call.invite
+      summary: Позвонить в личном чате; ack содержит `call_id`.
+      payload:
+        schemaFormat: application/schema+json;version=draft-07
+        schema: {$ref: './ws/protocol.yaml#/definitions/ClientCallInvite'}
+      examples:
+        - name: invite
+          payload:
+            type: call.invite
+            id: c-17
+            payload:
+              chat_id: 11
+    CallAccept:
+      name: call.accept
+      title: call.accept
+      summary: Принять входящий вызов (если идёт другой звонок — он завершится).
+      payload:
+        schemaFormat: application/schema+json;version=draft-07
+        schema: {$ref: './ws/protocol.yaml#/definitions/ClientCallAccept'}
+      examples:
+        - name: accept
+          payload:
+            type: call.accept
+            id: c-20
+            payload:
+              call_id: 0d8b8c1e-3f7a-4c2b-9e61-5a0f6c7d8e90
+    CallDecline:
+      name: call.decline
+      title: call.decline
+      summary: Отклонить входящий вызов.
+      payload:
+        schemaFormat: application/schema+json;version=draft-07
+        schema: {$ref: './ws/protocol.yaml#/definitions/ClientCallDecline'}
+      examples:
+        - name: decline
+          payload:
+            type: call.decline
+            payload:
+              call_id: 0d8b8c1e-3f7a-4c2b-9e61-5a0f6c7d8e90
+    CallCancel:
+      name: call.cancel
+      title: call.cancel
+      summary: Отменить свой исходящий вызов.
+      payload:
+        schemaFormat: application/schema+json;version=draft-07
+        schema: {$ref: './ws/protocol.yaml#/definitions/ClientCallCancel'}
+      examples:
+        - name: cancel
+          payload:
+            type: call.cancel
+            payload:
+              call_id: 0d8b8c1e-3f7a-4c2b-9e61-5a0f6c7d8e90
+    CallJoin:
+      name: call.join
+      title: call.join
+      summary: Войти в групповую комнату (первый вход создаёт её); гость — без chat_id. Ответ — ack и call.state.
+      payload:
+        schemaFormat: application/schema+json;version=draft-07
+        schema: {$ref: './ws/protocol.yaml#/definitions/ClientCallJoin'}
+      examples:
+        - name: user
+          payload:
+            type: call.join
+            id: c-18
+            payload:
+              chat_id: 10
+        - name: guest
+          payload:
+            type: call.join
+            id: g-1
+            payload: {}
+    CallLeave:
+      name: call.leave
+      title: call.leave
+      summary: Выйти из звонка (в личном — завершить его).
+      payload:
+        schemaFormat: application/schema+json;version=draft-07
+        schema: {$ref: './ws/protocol.yaml#/definitions/ClientCallLeave'}
+      examples:
+        - name: leave
+          payload:
+            type: call.leave
+            payload:
+              call_id: 7b6f1e2a-1c55-4d0e-8a7a-0f2b8f6b2c10
+    CallSignalCommand:
+      name: call.signal
+      title: call.signal (команда)
+      summary: SDP или ICE-кандидат для конкретного участника; сервер пересылает как есть.
+      payload:
+        schemaFormat: application/schema+json;version=draft-07
+        schema: {$ref: './ws/protocol.yaml#/definitions/ClientCallSignal'}
+      examples:
+        - name: candidate
+          payload:
+            type: call.signal
+            payload:
+              call_id: 7b6f1e2a-1c55-4d0e-8a7a-0f2b8f6b2c10
+              to_peer_id: QW5uYVNtaXJub3ZhMDE
+              kind: candidate
+              data:
+                candidate: candidate:1 1 udp 2122260223 192.0.2.10 54321 typ host
+                sdpMid: '0'
+                sdpMLineIndex: 0
+    CallMedia:
+      name: call.media
+      title: call.media
+      summary: Состояние своего микрофона.
+      payload:
+        schemaFormat: application/schema+json;version=draft-07
+        schema: {$ref: './ws/protocol.yaml#/definitions/ClientCallMedia'}
+      examples:
+        - name: mute
+          payload:
+            type: call.media
+            payload:
+              call_id: 7b6f1e2a-1c55-4d0e-8a7a-0f2b8f6b2c10
+              muted: true
+              mic_available: true
+    CallScreenStart:
+      name: call.screen.start
+      title: call.screen.start
+      summary: Начать показ экрана; ack либо error screen_busy / forbidden (гость).
+      payload:
+        schemaFormat: application/schema+json;version=draft-07
+        schema: {$ref: './ws/protocol.yaml#/definitions/ClientCallScreenStart'}
+      examples:
+        - name: start
+          payload:
+            type: call.screen.start
+            id: c-30
+            payload:
+              call_id: 7b6f1e2a-1c55-4d0e-8a7a-0f2b8f6b2c10
+    CallScreenStop:
+      name: call.screen.stop
+      title: call.screen.stop
+      summary: Остановить свой показ экрана.
+      payload:
+        schemaFormat: application/schema+json;version=draft-07
+        schema: {$ref: './ws/protocol.yaml#/definitions/ClientCallScreenStop'}
+      examples:
+        - name: stop
+          payload:
+            type: call.screen.stop
+            payload:
+              call_id: 7b6f1e2a-1c55-4d0e-8a7a-0f2b8f6b2c10
+    CallChatSend:
+      name: call.chat.send
+      title: call.chat.send
+      summary: Написать во временный чат звонка (в личном звонке — forbidden).
+      payload:
+        schemaFormat: application/schema+json;version=draft-07
+        schema: {$ref: './ws/protocol.yaml#/definitions/ClientCallChatSend'}
+      examples:
+        - name: send
+          payload:
+            type: call.chat.send
+            id: g-2
+            payload:
+              call_id: 7b6f1e2a-1c55-4d0e-8a7a-0f2b8f6b2c10
+              client_id: 9a1d2c3b-4e5f-4a6b-8c7d-0e1f2a3b4c5d
+              text: Меня слышно?
+    GuestAuth:
+      name: guest.auth
+      title: guest.auth
+      summary: Первый кадр гостя — токен гостевой сессии; ответ — ready.
+      payload:
+        schemaFormat: application/schema+json;version=draft-07
+        schema: {$ref: './ws/protocol.yaml#/definitions/ClientGuestAuth'}
+      examples:
+        - name: auth
+          payload:
+            type: guest.auth
+            payload:
+              guest_token: Z3Vlc3RTZXNzaW9uVG9rZW4wMDAwMDAwMQ
