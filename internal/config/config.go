@@ -111,7 +111,8 @@ type RateLimit struct {
 	Enabled bool
 	// TrustedProxyHops — сколько доверенных прокси перед сервисом
 	// (TRUSTED_PROXY_HOPS): адрес клиента — элемент X-Forwarded-For с этим
-	// номером справа. В Coolify — 1 (Traefik), за Cloudflare — 2; 0 — без
+	// номером справа; по нему же RealIP библиотеки выставляет RemoteAddr и
+	// адрес в access-логе. В Coolify — 1 (Traefik), за Cloudflare — 2; 0 — без
 	// прокси, адрес соединения (только для разработки).
 	TrustedProxyHops int
 	// MaxKeys — предел ключей в каждом хранилище по адресу и логину
