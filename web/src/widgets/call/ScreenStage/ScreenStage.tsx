@@ -95,12 +95,19 @@ function RemoteScreen({
     }
   }, [setFullscreen])
 
+  // Браузер может отказать (нет жеста, запрет политикой) — тогда просто остаёмся как есть
   const toggleFullscreen = () => {
-    if (document.fullscreenElement) void document.exitFullscreen()
-    else void panelRef.current?.requestFullscreen?.()
+    const request = document.fullscreenElement
+      ? document.exitFullscreen()
+      : panelRef.current?.requestFullscreen()
+    request?.catch(() => setFullscreen(document.fullscreenElement === panelRef.current))
   }
 
-  const canFullscreen = typeof document !== 'undefined' && document.fullscreenEnabled !== false
+  // Fullscreen API для элементов есть не везде (iOS Safari на iPhone) — тогда без кнопки
+  const canFullscreen =
+    typeof document !== 'undefined' &&
+    document.fullscreenEnabled === true &&
+    typeof HTMLElement.prototype.requestFullscreen === 'function'
 
   return (
     <section ref={panelRef} className={styles.screen} aria-label={`Экран: ${sharer.name}`}>
