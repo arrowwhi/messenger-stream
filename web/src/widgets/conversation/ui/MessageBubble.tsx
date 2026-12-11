@@ -105,6 +105,9 @@ function Reactions({ message, meId, touch, onOpenReactors }: ReactionsProps) {
   const [open, setOpen] = useState<Emoji | null>(null)
   const anchor = useRef<HTMLButtonElement | null>(null)
   const reaction = message.reactions.find((r) => r.emoji === open)
+  // Реакцию сняли, пока поповер открыт, — сбросить состояние, а не только скрыть поповер:
+  // иначе он откроется сам, когда кто-то снова поставит эту эмодзи.
+  if (open !== null && reaction === undefined) setOpen(null)
 
   const onChip = (event: MouseEvent<HTMLButtonElement>, emoji: Emoji) => {
     if (touch) {

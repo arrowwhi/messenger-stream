@@ -220,6 +220,9 @@ export function MessageFeed({ chat, meId, ref }: MessageFeedProps) {
   const [highlightId, setHighlightId] = useState<number | null>(null)
   const highlightTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const [sheet, setSheet] = useState<Sheet | null>(null)
+  // Сообщение или реакция листа пропали (окно сменилось, реакцию сняли) — сбросить само
+  // состояние, а не только скрыть лист: иначе он откроется снова, когда данные вернутся.
+  if (sheet && !sheetTargetExists(sheet, items)) setSheet(null)
 
   useReadTracking(scrollerRef, chatId, meId, rows)
 
@@ -583,6 +586,13 @@ export function MessageFeed({ chat, meId, ref }: MessageFeedProps) {
       )}
     </div>
   )
+}
+
+/** Есть ли в окне то, что показывает лист: текстовое сообщение и (для списка) реакция. */
+function sheetTargetExists(sheet: Sheet, items: readonly S['Message'][]): boolean {
+  const message = items.find((m) => m.id === sheet.messageId)
+  if (!message || message.kind !== 'text') return false
+  return sheet.type !== 'reactors' || message.reactions.some((r) => r.emoji === sheet.emoji)
 }
 
 interface FeedSheetProps {
