@@ -9,6 +9,11 @@ export interface CopyFieldProps {
   label?: string
   /** Вызывается после успешного копирования (например, чтобы показать тост). */
   onCopied?: () => void
+  /**
+   * Копирование не удалось (нет доступа к буферу): текст в поле уже выделен — можно
+   * подсказать скопировать вручную.
+   */
+  onCopyFailed?: () => void
   className?: string
 }
 
@@ -26,7 +31,7 @@ async function copyText(text: string, input: HTMLInputElement | null): Promise<b
 }
 
 /** Поле со ссылкой только для чтения и кнопкой «Копировать» → «Скопировано». */
-export function CopyField({ value, label, onCopied, className }: CopyFieldProps) {
+export function CopyField({ value, label, onCopied, onCopyFailed, className }: CopyFieldProps) {
   const [copied, setCopied] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
 
@@ -40,6 +45,8 @@ export function CopyField({ value, label, onCopied, className }: CopyFieldProps)
     if (await copyText(value, inputRef.current)) {
       setCopied(true)
       onCopied?.()
+    } else {
+      onCopyFailed?.()
     }
   }
 

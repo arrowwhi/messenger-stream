@@ -16,6 +16,8 @@ export interface ModalProps {
   mobile?: 'sheet' | 'page'
   /** Ряд кнопок; закреплён внизу, содержимое прокручивается. */
   footer?: ReactNode
+  /** Действие в шапке справа (например, «Создать» на мобильной странице). */
+  headerAction?: ReactNode
   children?: ReactNode
   className?: string
 }
@@ -28,6 +30,7 @@ export function Modal({
   width = 480,
   mobile = 'sheet',
   footer,
+  headerAction,
   children,
   className,
 }: ModalProps) {
@@ -50,6 +53,7 @@ export function Modal({
             <h2 id={titleId} className={styles.title}>
               {title}
             </h2>
+            {headerAction}
             <IconButton icon="close" label="Закрыть" className={styles.close} onClick={onClose} />
           </header>
           <div className={styles.body}>{children}</div>
