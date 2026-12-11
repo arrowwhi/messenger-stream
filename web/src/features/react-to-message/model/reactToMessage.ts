@@ -2,33 +2,78 @@
 //
 // У пользователя одна реакция на сообщение: та же эмодзи снимает (`api.reactions.remove`),
 // другая — заменяет (`api.reactions.set`). Показ оптимистичный: стор окна меняется сразу.
-// Источник истины — ответ сервера (`MessageReactions`) и событие `message.reaction`:
-// побеждает последнее пришедшее серверное значение.
 //
-// Быстрые нажатия подряд: в стор попадает ответ только на последнее из них, ответы на
-// прежние лишь обновляют «последнее серверное значение». Если последний запрос упал —
-// откат к последнему серверному значению (ответ, событие или состояние до нажатий) и тост.
-// Сетевые и серверные сбои перед этим повторяются (withRetry).
+// По каждому сообщению запросы идут цепочкой — одновременно не больше одного. Нажатия
+// меняют только «желаемую» реакцию; когда текущий запрос завершился, уходит последнее
+// желаемое, если оно отличается от подтверждённого сервером. Так поздний ответ на
+// прежнее нажатие (например, PUT после повторов) не перебивает последнее нажатие.
+// Пока цепочка идёт, показывается желаемое поверх серверного; в стор серверное значение
+// попадает, только когда оно совпало с желаемым. Если запрос за последнее желаемое
+// упал (после повторов withRetry) — откат к подтверждённому серверному значению и тост.
 
 import { api, withRetry, type S } from '@/api'
-import { getConversation, toggleReaction, type Emoji } from '@/entities/message'
+import {
+  getConversation,
+  myReaction,
+  toggleReaction,
+  withMyReaction,
+  type Emoji,
+} from '@/entities/message'
 import { toast } from '@/shared/ui'
 
 type Reactions = S['Reaction'][]
 
-interface InFlight {
-  /** Номер последнего нажатия по этому сообщению. */
-  seq: number
-  /** Последнее известное серверное значение — для отката. */
+interface Chain {
+  chatId: number
+  meId: number
+  /** Какой должна стать моя реакция: эмодзи или null — снять. */
+  desired: Emoji | null
+  /** Последнее известное серверное значение (ответ, событие, состояние до нажатий). */
   confirmed: Reactions
 }
 
-let nextSeq = 0
-const inFlight = new Map<number, InFlight>()
+const chains = new Map<number, Chain>()
 
 function currentReactions(messageId: number): Reactions | null {
   const { items } = getConversation()
   return items.find((m) => m.id === messageId)?.reactions ?? null
+}
+
+/** Отправлять последнее желаемое, пока оно расходится с подтверждённым сервером. */
+async function pump(messageId: number, chain: Chain): Promise<void> {
+  for (;;) {
+    const want = chain.desired
+    if (myReaction(chain.confirmed, chain.meId) === want) break
+    // Оба запроса идемпотентны: при 5xx, 429 и обрыве их можно повторить (withRetry).
+    try {
+      const result = await withRetry(() =>
+        want === null
+          ? api.reactions.remove(messageId)
+          : api.reactions.set(messageId, { emoji: want }),
+      )
+      chain.confirmed = result.reactions
+    } catch {
+      // Пока шёл запрос, нажали ещё раз — попробуем отправить новое желаемое.
+      if (chain.desired !== want) continue
+      if (!finish(messageId, chain)) return
+      getConversation().setReactions(chain.chatId, messageId, chain.confirmed)
+      toast.show({
+        tone: 'error',
+        text: want === null ? 'Не удалось убрать реакцию' : 'Не удалось поставить реакцию',
+      })
+      return
+    }
+  }
+  if (finish(messageId, chain)) {
+    getConversation().setReactions(chain.chatId, messageId, chain.confirmed)
+  }
+}
+
+/** Снять цепочку; false — её уже сбросили (`resetReactions`), показ не трогать. */
+function finish(messageId: number, chain: Chain): boolean {
+  if (chains.get(messageId) !== chain) return false
+  chains.delete(messageId)
+  return true
 }
 
 /**
@@ -43,44 +88,40 @@ export function reactToMessage(
 ): void {
   const current = currentReactions(messageId)
   if (current === null) return
-  const { next, action } = toggleReaction(current, emoji, meId)
-  const seq = ++nextSeq
-  const state = inFlight.get(messageId)
-  inFlight.set(messageId, { seq, confirmed: state ? state.confirmed : current })
+  const { next } = toggleReaction(current, emoji, meId)
+  const desired = myReaction(next, meId)
   getConversation().setReactions(chatId, messageId, next)
 
-  // Оба запроса идемпотентны: при 5xx, 429 и обрыве их можно повторить (withRetry).
-  const request = withRetry(() =>
-    action === 'remove' ? api.reactions.remove(messageId) : api.reactions.set(messageId, { emoji }),
-  )
+  const chain = chains.get(messageId)
+  if (chain) {
+    chain.desired = desired
+    return
+  }
+  const started: Chain = { chatId, meId, desired, confirmed: current }
+  chains.set(messageId, started)
+  void pump(messageId, started)
+}
 
-  request.then(
-    (result) => {
-      const entry = inFlight.get(messageId)
-      if (entry && entry.seq !== seq) {
-        // Пока шёл запрос, нажали ещё раз: его ответ решит, что показывать.
-        entry.confirmed = result.reactions
-        return
-      }
-      inFlight.delete(messageId)
-      getConversation().setReactions(result.chat_id, result.message_id, result.reactions)
-    },
-    () => {
-      const entry = inFlight.get(messageId)
-      if (!entry || entry.seq !== seq) return
-      inFlight.delete(messageId)
-      getConversation().setReactions(chatId, messageId, entry.confirmed)
-      toast.show({
-        tone: 'error',
-        text: action === 'remove' ? 'Не удалось убрать реакцию' : 'Не удалось поставить реакцию',
-      })
-    },
+/**
+ * Реакции сообщения от сервера (`message.reaction`): заменяют показанные. Пока по
+ * сообщению идёт цепочка — становятся подтверждённым значением, а показ остаётся
+ * желаемым поверх них.
+ */
+export function receiveReactions(chatId: number, messageId: number, reactions: Reactions): void {
+  const chain = chains.get(messageId)
+  if (!chain) {
+    getConversation().setReactions(chatId, messageId, reactions)
+    return
+  }
+  chain.confirmed = reactions
+  getConversation().setReactions(
+    chatId,
+    messageId,
+    withMyReaction(reactions, chain.desired, chain.meId),
   )
 }
 
-/** Реакции сообщения от сервера (`message.reaction`): заменяют показанные. */
-export function receiveReactions(chatId: number, messageId: number, reactions: Reactions): void {
-  const entry = inFlight.get(messageId)
-  if (entry) entry.confirmed = reactions
-  getConversation().setReactions(chatId, messageId, reactions)
+/** Сбросить цепочки (тесты). */
+export function resetReactions(): void {
+  chains.clear()
 }

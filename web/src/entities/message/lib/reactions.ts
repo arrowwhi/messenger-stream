@@ -76,6 +76,20 @@ export function toggleReaction(
   return { next, action: 'set' }
 }
 
+/**
+ * Реакции, в которых моя — `emoji` (null — моей нет), остальные как в `reactions`.
+ * Так показывается желаемое состояние поверх серверного, пока запрос идёт.
+ */
+export function withMyReaction(
+  reactions: readonly Reaction[],
+  emoji: Emoji | null,
+  meId: number,
+): Reaction[] {
+  if (myReaction(reactions, meId) === emoji) return reactions.slice()
+  if (emoji === null) return withoutMe(reactions, meId)
+  return toggleReaction(reactions, emoji, meId).next
+}
+
 /** Подпись чипа для экранного диктора: «👍 2, в том числе вы». */
 export function reactionChipLabel(reaction: Reaction, meId: number): string {
   const base = `${reaction.emoji} ${reaction.count}`

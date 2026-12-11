@@ -22,5 +22,6 @@ export {
   REACTION_EMOJIS,
   reactionChipLabel,
   toggleReaction,
+  withMyReaction,
 } from './lib/reactions'
 export type { Emoji, Reaction, ReactionToggle } from './lib/reactions'
