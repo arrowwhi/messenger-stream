@@ -33,10 +33,11 @@ const (
 )
 
 type Config struct {
-	App      App
-	HTTP     HTTP
-	Postgres Postgres
-	ICE      ICE
+	App       App
+	HTTP      HTTP
+	Postgres  Postgres
+	ICE       ICE
+	RateLimit RateLimit
 }
 
 type App struct {
@@ -103,6 +104,32 @@ const (
 	minProdTURNSecretLen = 32
 )
 
+// RateLimit — лимиты частоты запросов (числа политик — константы в
+// transport/http/middleware, здесь только переключатель, прокси и память).
+type RateLimit struct {
+	// Enabled — включены ли лимиты (RATE_LIMIT_ENABLED, по умолчанию true).
+	Enabled bool
+	// TrustedProxyHops — сколько доверенных прокси перед сервисом
+	// (TRUSTED_PROXY_HOPS): адрес клиента — элемент X-Forwarded-For с этим
+	// номером справа. В Coolify — 1 (Traefik), за Cloudflare — 2; 0 — без
+	// прокси, адрес соединения (только для разработки).
+	TrustedProxyHops int
+	// MaxKeys — предел ключей в каждом хранилище по адресу и логину
+	// (RATE_LIMIT_MAX_KEYS); хранилища по пользователю — MaxUserKeys.
+	MaxKeys int
+}
+
+// MaxUserKeys — предел ключей в хранилищах лимитов по пользователю:
+// пользователей мало, поэтому меньше и не настраивается.
+const MaxUserKeys = 2000
+
+// Пределы лимитов частоты.
+const (
+	maxTrustedProxyHops = 10
+	minRateLimitKeys    = 100
+	maxRateLimitKeys    = 1_000_000
+)
+
 // Load читает .env (если путь задан и файл есть) и собирает конфиг из окружения.
 // Отсутствие .env — не ошибка: в контейнере переменные приходят снаружи.
 // Все ошибки разбора и проверки возвращаются одним сообщением, чтобы их можно
@@ -138,6 +165,11 @@ func Load(envFile string) (*Config, error) {
 			TURNURLs:   p.list("TURN_URLS"),
 			TURNSecret: p.str("TURN_SECRET", ""),
 			TURNTTL:    p.duration("TURN_TTL", 6*time.Hour),
+		},
+		RateLimit: RateLimit{
+			Enabled:          p.bool("RATE_LIMIT_ENABLED", true),
+			TrustedProxyHops: p.int("TRUSTED_PROXY_HOPS", 1),
+			MaxKeys:          p.int("RATE_LIMIT_MAX_KEYS", 10000),
 		},
 	}
 
@@ -213,6 +245,13 @@ func (c *Config) validate(p *parser) {
 	}
 
 	c.validateICE(p)
+
+	if h := c.RateLimit.TrustedProxyHops; h < 0 || h > maxTrustedProxyHops {
+		p.add(fmt.Sprintf("TRUSTED_PROXY_HOPS: %d must be between 0 and %d", h, maxTrustedProxyHops))
+	}
+	if k := c.RateLimit.MaxKeys; k < minRateLimitKeys || k > maxRateLimitKeys {
+		p.add(fmt.Sprintf("RATE_LIMIT_MAX_KEYS: %d must be between %d and %d", k, minRateLimitKeys, maxRateLimitKeys))
+	}
 }
 
 // validateICE проверяет адреса STUN/TURN, согласованность TURN_URLS и
@@ -343,6 +382,33 @@ func (p *parser) int32(key string, def int32) int32 {
 		return def
 	}
 	return int32(v)
+}
+
+func (p *parser) int(key string, def int) int {
+	raw := p.str(key, "")
+	if raw == "" {
+		return def
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil {
+		p.add(fmt.Sprintf("%s: %q is not an integer", key, raw))
+		return def
+	}
+	return v
+}
+
+// bool читает true/false (и 1/0, как strconv.ParseBool).
+func (p *parser) bool(key string, def bool) bool {
+	raw := p.str(key, "")
+	if raw == "" {
+		return def
+	}
+	v, err := strconv.ParseBool(raw)
+	if err != nil {
+		p.add(fmt.Sprintf("%s: %q is not a boolean (true or false)", key, raw))
+		return def
+	}
+	return v
 }
 
 func (p *parser) duration(key string, def time.Duration) time.Duration {
