@@ -14,6 +14,7 @@ import { useSessionStore, type SessionStatus } from '@/entities/session'
 import { putUsers, resetUsers } from '@/entities/user'
 import { AUTH_TEXT, isLogoutInProgress } from '@/features/auth'
 import { resetSendState } from '@/features/send-message'
+import { resetMembers } from '@/features/chat-members'
 import { connectRealtimeSource, resetTyping } from '@/shared/realtime'
 import { toast } from '@/shared/ui'
 import { ws, wsRealtimeSource } from '@/ws'
@@ -40,6 +41,7 @@ function onSessionClosed(): void {
   resetUsers()
   resetTyping()
   resetSendState()
+  resetMembers()
 }
 
 /** Почему сессия закончилась в последний раз; null — не заканчивалась после входа. */

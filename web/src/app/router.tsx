@@ -10,7 +10,7 @@ import { RouteFallback } from './RouteFallback'
 import { SessionGate } from './session/SessionGate'
 import { LoginPage } from '@/pages/auth/LoginPage'
 import { RegisterPage } from '@/pages/auth/RegisterPage'
-import { ChatInfoStub } from '@/pages/chats/ChatInfoStub'
+import { ChatInfoPage } from '@/pages/chats/ChatInfoPage'
 import { ChatListStub } from '@/pages/chats/ChatListStub'
 import { ChatPage } from '@/pages/chats/ChatPage'
 import { ChatsIndexPage } from '@/pages/chats/ChatsIndexPage'
@@ -45,7 +45,7 @@ const devRoutes: RouteObject[] = import.meta.env.DEV
     ]
   : []
 
-const infoHandle: ShellRouteHandle = { aside: <ChatInfoStub /> }
+const infoHandle: ShellRouteHandle = { aside: <ChatInfoPage /> }
 
 // Маршруты приложения. Сервер отдаёт index.html на любой неизвестный путь,
 // поэтому прямые ссылки (/chats/42, /g/<токен>) открываются и после перезагрузки.

@@ -9,6 +9,7 @@ import {
 import { Link, useMatch } from 'react-router'
 import { loadFirst, loadMore, useChatIds, useChatsStore } from '@/entities/chat'
 import { useSessionStore } from '@/entities/session'
+import { CreateGroupDialog, NewChatDialog } from '@/features/new-chat'
 import { userColorKey } from '@/entities/user'
 import { useBreakpoint } from '@/shared/hooks/useBreakpoint'
 import { useRealtimeStatus } from '@/shared/realtime'
@@ -29,11 +30,8 @@ import styles from './ChatList.module.css'
 /** Сколько скелетонов показывать при первой загрузке (B4). */
 const SKELETON_ROWS = 8
 
-/**
- * Диалоги «Новый чат» и «Создать группу» появятся в Ф6. Пока кнопки неактивны;
- * Ф6 включит их здесь и отрисует диалоги в ChatList по состоянию `dialog`.
- */
-const DIALOGS_READY = false
+/** Диалоги «Новый чат» и «Создать группу» (Ф6, features/new-chat) подключены. */
+const DIALOGS_READY = true
 
 type ChatListDialog = 'newChat' | 'createGroup' | null
 
@@ -73,10 +71,8 @@ export function ChatList() {
   const match = useMatch('/chats/:chatId/*')
   const selectedId = match ? Number(match.params.chatId) : null
 
-  // Ф6: подключить диалоги — `const [dialog, setDialog]` и
-  // <NewChatDialog open={dialog === 'newChat'} onClose={closeDialog} />,
-  // <CreateGroupDialog open={dialog === 'createGroup'} onClose={closeDialog} />.
-  const [, setDialog] = useState<ChatListDialog>(null)
+  const [dialog, setDialog] = useState<ChatListDialog>(null)
+  const closeDialog = () => setDialog(null)
   const openNewChat = () => setDialog('newChat')
   const openCreateGroup = () => setDialog('createGroup')
 
@@ -265,6 +261,9 @@ export function ChatList() {
       <div ref={scrollRef} className={styles.scroller} onScroll={onScroll}>
         {body}
       </div>
+
+      <NewChatDialog open={dialog === 'newChat'} onClose={closeDialog} />
+      <CreateGroupDialog open={dialog === 'createGroup'} onClose={closeDialog} />
     </div>
   )
 }
