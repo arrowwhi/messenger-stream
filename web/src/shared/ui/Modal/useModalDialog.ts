@@ -7,9 +7,14 @@ import { pushModal, removeModal } from './modalStack'
  * onClose; при закрытии фокус возвращается туда, где был до открытия.
  *
  * Открыто окно или нет, решает только проп open. Если браузер закрыл <dialog> сам
- * (в Chrome повторный Esc закрывает окно в обход отмены события cancel), а родитель
- * оставил open === true (например, ConfirmDialog во время загрузки), окно
- * открывается снова.
+ * (в Chrome повторный Esc без действия пользователя между нажатиями присылает
+ * неотменяемый cancel и закрывает окно), а родитель оставил open === true
+ * (например, ConfirmDialog во время загрузки), окно открывается снова.
+ *
+ * onClose вызывается один раз на одно действие: при неотменяемом cancel о закрытии
+ * сообщает только обработчик close. Событие close приходит асинхронно, поэтому
+ * устаревшее (окно уже открыто снова — так бывает в StrictMode, где эффект
+ * запускается дважды и очистка успевает вызвать close()) пропускается.
  */
 export function useModalDialog(open: boolean, onClose: () => void) {
   const ref = useRef<HTMLDialogElement>(null)
@@ -36,13 +41,16 @@ export function useModalDialog(open: boolean, onClose: () => void) {
   return {
     ref,
     // Esc: закрытием управляет состояние, а не браузер
-    onCancel: (event: SyntheticEvent<HTMLDialogElement>) => {
+    onCancel: (event: SyntheticEvent<HTMLDialogElement, Event>) => {
+      // Неотменяемый cancel: браузер всё равно закроет окно, о закрытии сообщит onClose ниже
+      if (!event.nativeEvent.cancelable) return
       event.preventDefault()
       onClose()
     },
     // Браузер закрыл окно сам: сообщаем родителю, а если он окно не закрыл — открываем снова
-    onClose: () => {
-      if (!openRef.current) return
+    onClose: (event: SyntheticEvent<HTMLDialogElement, Event>) => {
+      // Окно закрыто по пропу open или событие устарело: окно уже открыто снова
+      if (!openRef.current || event.currentTarget.open) return
       onClose()
       window.setTimeout(() => {
         const dialog = ref.current

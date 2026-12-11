@@ -85,7 +85,11 @@
   }
 }
 
-/* Мобильный: нижний лист или полноэкранная страница */
+/*
+ * Мобильный: нижний лист или полноэкранная страница. Части окна выбираются только
+ * среди прямых потомков: вложенное окно (ConfirmDialog внутри страницы) не должно
+ * получать стили родителя.
+ */
 @media (max-width: 767px) {
   .modal[data-mobile='sheet'] {
     width: 100%;
@@ -100,7 +104,7 @@
     animation: sheet-in var(--duration-slow) var(--easing-out);
   }
 
-  .modal[data-mobile='sheet'] .handle {
+  .modal[data-mobile='sheet'] > .handle {
     display: block;
     flex: none;
     width: 36px;
@@ -110,7 +114,7 @@
     background: var(--border-strong);
   }
 
-  .modal[data-mobile='sheet'] .header {
+  .modal[data-mobile='sheet'] > .header {
     min-height: 56px;
     padding-left: var(--layout-page-padding);
   }
@@ -127,21 +131,21 @@
       env(safe-area-inset-left);
   }
 
-  .modal[data-mobile='page'] .header {
+  .modal[data-mobile='page'] > .header {
     min-height: var(--layout-header-height);
     padding: 0 var(--space-2) 0 var(--space-1);
     border-bottom: 1px solid var(--border-default);
   }
 
-  .modal[data-mobile='page'] .title {
+  .modal[data-mobile='page'] > .header > .title {
     font: var(--text-title-s);
   }
 
-  .modal[data-mobile='page'] .back {
+  .modal[data-mobile='page'] > .header > .back {
     display: inline-grid;
   }
 
-  .modal[data-mobile='page'] .close {
+  .modal[data-mobile='page'] > .header > .close {
     display: none;
   }
 
@@ -149,7 +153,7 @@
     padding: 0 var(--layout-page-padding) var(--space-6);
   }
 
-  .modal[data-mobile='page'] .body {
+  .modal[data-mobile='page'] > .body {
     padding-top: var(--space-4);
   }
 
