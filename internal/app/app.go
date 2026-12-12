@@ -3,12 +3,13 @@
 // Порядок: конфиг → логгер → пул PostgreSQL → миграции → проверки здоровья →
 // репозитории и usecase (auth) с фоновой чисткой сессий → комнаты звонков и
 // гостевые токены в памяти (с фоновой уборкой токенов) → хаб WebSocket →
-// присутствие (хуки хаба) → usecase chat и guest (события публикует хаб) →
-// лимиты частоты → HTTP-сервер и маршруты.
+// присутствие (хуки хаба) → usecase chat, call и guest (события публикует хаб;
+// команды звонков и общий таймер уборки) → лимиты частоты → HTTP-сервер и маршруты.
 // Остановка: сервер инфраструктуры ловит SIGINT/SIGTERM, дожидается текущих
-// запросов, затем хуками закрывает WebSocket-соединения, останавливает
-// присутствие (пишет last_seen_at) и уборку лимитов (всё в пределах
-// SHUTDOWN_TIMEOUT); после этого останавливается чистка сессий и закрывается пул.
+// запросов, затем хуками закрывает комнаты звонков (call.ended, call_ended в
+// чаты, не дольше 3 с), WebSocket-соединения, останавливает присутствие (пишет
+// last_seen_at) и уборку лимитов (всё в пределах SHUTDOWN_TIMEOUT); после этого
+// останавливаются фоновые задачи и закрывается пул.
 // Новые зависимости (репозитории, usecase) добавляются сюда же
 // явным кодом — без DI-контейнеров.
 package app
@@ -23,6 +24,7 @@ import (
 	"github.com/arrowwhi/infrastructure/observability/health"
 
 	"github.com/arrowwhi/messenger-stream/internal/config"
+	"github.com/arrowwhi/messenger-stream/internal/domain/call"
 	"github.com/arrowwhi/messenger-stream/internal/domain/realtime"
 	"github.com/arrowwhi/messenger-stream/internal/pkg/logger"
 	"github.com/arrowwhi/messenger-stream/internal/pkg/password"
@@ -33,6 +35,7 @@ import (
 	"github.com/arrowwhi/messenger-stream/internal/transport/http/middleware"
 	"github.com/arrowwhi/messenger-stream/internal/transport/ws"
 	"github.com/arrowwhi/messenger-stream/internal/usecase/auth"
+	calluc "github.com/arrowwhi/messenger-stream/internal/usecase/call"
 	chatuc "github.com/arrowwhi/messenger-stream/internal/usecase/chat"
 	"github.com/arrowwhi/messenger-stream/internal/usecase/guest"
 	"github.com/arrowwhi/messenger-stream/internal/usecase/ice"
@@ -123,11 +126,12 @@ func Run(ctx context.Context, envFile string) error {
 	// делает хук остановки hub.Shutdown.
 	cookies := middleware.Cookies{Secure: cfg.HTTP.SecureCookies()}
 	hub, err := ws.NewHub(ws.Deps{
-		Auth:     authSvc,
-		Members:  postgres.NewChatMemberRepo(pool),
-		Guests:   ws.GuestAuth(guestSessions),
-		Sessions: authSvc,
-		Cookies:  cookies,
+		Auth:      authSvc,
+		Members:   postgres.NewChatMemberRepo(pool),
+		Guests:    ws.GuestAuth(guestSessions),
+		Sessions:  authSvc,
+		Cookies:   cookies,
+		PublicURL: cfg.HTTP.BaseURL(),
 	}, ws.HubConfig{})
 	if err != nil {
 		return err
@@ -142,11 +146,24 @@ func Run(ctx context.Context, envFile string) error {
 		return err
 	}
 
-	// --- переписка: события публикует хаб ---
-	chatSvc, err := newChatService(pool, hub, presenceSvc)
+	// --- переписка и звонки: события публикует хаб ---
+	// Чат выводит удалённого участника из звонка (CallRoster), а звонок пишет
+	// call_ended в чат (CallRecorder): сигнализация подставляется в roster
+	// после сборки, до приёма запросов.
+	roster := &callRoster{}
+	chatSvc, err := newChatService(pool, hub, roster, presenceSvc)
 	if err != nil {
 		return err
 	}
+	callSvc, signaling, err := newCallService(pool, callStore, hub, chatSvc)
+	if err != nil {
+		return err
+	}
+	roster.signaling = signaling
+	ws.RegisterCalls(hub, signaling)
+	// Общий таймер звонков (освобождение мест после обрыва) — одна горутина;
+	// останавливается хуком signaling.Shutdown или вместе с фоновыми задачами.
+	background.Go(func() { signaling.Run(bgCtx) })
 
 	// --- гости: ссылки и сессии; call.guest_link публикует хаб ---
 	guestSvc, err := guest.NewService(guest.Deps{
@@ -175,7 +192,7 @@ func Run(ctx context.Context, envFile string) error {
 		cfg.RateLimit.TrustedProxyHops, checks,
 		// Присутствие — после хаба: все соединения уже закрыты, Stop пишет
 		// last_seen_at и событий «вышел» не шлёт.
-		hub.Shutdown, presenceSvc.Stop, limits.Close)
+		signaling.Shutdown, hub.Shutdown, presenceSvc.Stop, limits.Close)
 	if err != nil {
 		return err
 	}
@@ -199,6 +216,7 @@ func Run(ctx context.Context, envFile string) error {
 			Auth:          authSvc,
 			ICE:           iceSvc,
 			Chats:         chatSvc,
+			Calls:         callSvc,
 			Guests:        middleware.GuestAuth(guestSessions),
 			GuestLinks:    guestSvc,
 			GuestAccess:   guestSvc,
@@ -392,9 +410,9 @@ func newPresenceService(pool *postgres.Pool, hub *ws.Hub) (*presenceuc.Service, 
 }
 
 // newChatService собирает сценарии переписки поверх пула; события публикует
-// хаб WebSocket, смену круга видимости получает присутствие. Звонков пока нет
-// (CallRoster — заглушка до этапа звонков).
-func newChatService(pool *postgres.Pool, events realtime.Publisher, presence chatuc.PresenceNotifier) (*chatuc.Service, error) {
+// хаб WebSocket, удалённых участников выводит из звонка calls, смену круга
+// видимости получает присутствие.
+func newChatService(pool *postgres.Pool, events realtime.Publisher, calls chatuc.CallRoster, presence chatuc.PresenceNotifier) (*chatuc.Service, error) {
 	svc, err := chatuc.NewService(chatuc.Deps{
 		Chats:     postgres.NewChatRepo(pool),
 		Members:   postgres.NewChatMemberRepo(pool),
@@ -402,10 +420,53 @@ func newChatService(pool *postgres.Pool, events realtime.Publisher, presence cha
 		Reactions: postgres.NewChatReactionRepo(pool),
 		Tx:        postgres.NewTransactor(pool),
 		Events:    events,
+		Calls:     calls,
 		Presence:  presence,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("build chat service: %w", err)
 	}
 	return svc, nil
+}
+
+// newCallService собирает звонки: общее на процесс хранилище комнат rooms
+// (его же делят гостевые сценарии), сценарии поверх него и сигнализацию, которая рассылает события через хаб и
+// пишет call_ended в чат через records.
+func newCallService(
+	pool *postgres.Pool, rooms call.Store, events realtime.Publisher, records call.CallRecorder,
+) (*calluc.Service, *calluc.Signaling, error) {
+	members := postgres.NewChatMemberRepo(pool)
+	svc, err := calluc.NewService(calluc.Deps{
+		Rooms:   rooms,
+		Chats:   postgres.NewChatRepo(pool),
+		Members: members,
+		Users:   postgres.NewUserRepo(pool),
+	})
+	if err != nil {
+		return nil, nil, fmt.Errorf("build call service: %w", err)
+	}
+	signaling, err := calluc.NewSignaling(calluc.SignalingDeps{
+		Calls:     svc,
+		Events:    events,
+		Members:   members,
+		UserChats: members,
+		Records:   records,
+	})
+	if err != nil {
+		return nil, nil, fmt.Errorf("build call signaling: %w", err)
+	}
+	return svc, signaling, nil
+}
+
+// callRoster — CallRoster переписки поверх сигнализации звонков; signaling
+// подставляется после сборки (чат и звонки зависят друг от друга) и до
+// приёма запросов.
+type callRoster struct {
+	signaling *calluc.Signaling
+}
+
+func (r *callRoster) RemoveUser(ctx context.Context, chatID, userID int64) {
+	if r.signaling != nil {
+		r.signaling.RemoveUser(ctx, chatID, userID)
+	}
 }

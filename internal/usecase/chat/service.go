@@ -12,8 +12,8 @@ import (
 //go:generate go run go.uber.org/mock/mockgen@v0.6.0 -destination=mocks/ports.go -package=mocks github.com/arrowwhi/messenger-stream/internal/domain/chat ChatStore,MemberStore,MessageStore,ReactionStore,Transactor
 //go:generate go run go.uber.org/mock/mockgen@v0.6.0 -destination=mocks/realtime.go -package=mocks github.com/arrowwhi/messenger-stream/internal/domain/realtime Publisher
 
-// Deps — зависимости сервиса. Calls можно не задавать: по умолчанию звонков
-// нет (заглушка до этапа звонков). Presence тоже необязателен (без него
+// Deps — зависимости сервиса. Calls можно не задавать: тогда выводить из
+// звонка некого (тесты, сборка без звонков). Presence тоже необязателен (без него
 // снимки присутствия при изменении круга видимости не рассылаются).
 type Deps struct {
 	Chats     chat.ChatStore

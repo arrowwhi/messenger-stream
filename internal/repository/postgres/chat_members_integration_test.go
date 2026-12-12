@@ -45,6 +45,17 @@ func TestChatMemberRepo(t *testing.T) {
 			t.Errorf("direct members = %+v, want two without owner", list)
 		}
 
+		chats, err := db.members.ChatIDs(ctx, u[1])
+		chatMust(t, "ChatIDs", err)
+		if want := []int64{g.ID, d.ID}; !reflect.DeepEqual(chats, want) {
+			t.Errorf("ChatIDs = %v, want %v", chats, want)
+		}
+		chats, err = db.members.ChatIDs(ctx, 9999)
+		chatMust(t, "ChatIDs of nobody", err)
+		if len(chats) != 0 {
+			t.Errorf("ChatIDs of nobody = %v", chats)
+		}
+
 		_, err = db.members.List(ctx, 9999)
 		chatWantErr(t, "List missing", err, chat.ErrChatNotFound)
 		_, err = db.members.IDs(ctx, 9999)

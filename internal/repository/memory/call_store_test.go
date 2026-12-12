@@ -850,3 +850,43 @@ func TestJoinRingingRoomRefused(t *testing.T) {
 	}
 	checkIndexes(t, s)
 }
+
+// --- остановка ---
+
+func TestCloseAll(t *testing.T) {
+	s := NewCallStore()
+	mustJoin(t, s, groupA, 1, "a1")
+	mustJoin(t, s, groupA, 2, "a2")
+	if _, err := joinGuest(s, callID(1), "guest-1", "g1", t0); err != nil {
+		t.Fatal(err)
+	}
+	mustJoin(t, s, groupB, 3, "b1")
+
+	results := s.CloseAll(call.EndEnded, t0.Add(90*time.Second))
+	if len(results) != 2 {
+		t.Fatalf("results = %d, want 2", len(results))
+	}
+	byChat := map[int64]call.CallEnded{}
+	for _, r := range results {
+		if r.Room != nil {
+			t.Errorf("closed room snapshot = %+v", r.Room)
+		}
+		wantKinds(t, r.Events, "CallEnded")
+		ev := r.Events[0].(call.CallEnded)
+		byChat[ev.ChatID] = ev
+	}
+	a := byChat[groupA]
+	if a.Reason != call.EndEnded || a.LastUserID != 1 || len(a.Remaining) != 3 || a.Duration != 90*time.Second {
+		t.Errorf("group A ended = %+v", a)
+	}
+	if b := byChat[groupB]; b.LastUserID != 3 || len(b.Remaining) != 1 {
+		t.Errorf("group B ended = %+v", b)
+	}
+	checkIndexes(t, s)
+	if len(s.rooms) != 0 {
+		t.Errorf("rooms left: %d", len(s.rooms))
+	}
+	if again := s.CloseAll(call.EndEnded, t0); len(again) != 0 {
+		t.Errorf("second CloseAll = %+v", again)
+	}
+}

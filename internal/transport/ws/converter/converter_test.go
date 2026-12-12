@@ -128,13 +128,19 @@ func TestReadyAndSmallPayloads(t *testing.T) {
 
 func TestErrorCode(t *testing.T) {
 	cases := map[error]dto.ErrorCode{
-		call.ErrRoomFull:     dto.ErrRoomFull,
-		call.ErrScreenBusy:   dto.ErrScreenBusy,
-		call.ErrGuestScreen:  dto.ErrForbidden,
-		call.ErrNotInCall:    dto.ErrNotInCall,
-		chat.ErrNotMember:    dto.ErrForbidden,
-		chat.ErrChatNotFound: dto.ErrNotFound,
-		user.ErrUnauthorized: dto.ErrUnauthorized,
+		call.ErrRoomFull:       dto.ErrRoomFull,
+		call.ErrScreenBusy:     dto.ErrScreenBusy,
+		call.ErrGuestScreen:    dto.ErrForbidden,
+		call.ErrNotInCall:      dto.ErrNotInCall,
+		chat.ErrNotMember:      dto.ErrForbidden,
+		chat.ErrChatNotFound:   dto.ErrNotFound,
+		user.ErrUnauthorized:   dto.ErrUnauthorized,
+		call.ErrCallNotFound:   dto.ErrNotFound,
+		call.ErrPeerNotFound:   dto.ErrNotFound,
+		call.ErrChatForbidden:  dto.ErrForbidden,
+		call.ErrCallNotActive:  dto.ErrBusy,
+		call.ErrUnavailable:    dto.ErrCallEnded,
+		call.ErrPeerOverloaded: dto.ErrRateLimited,
 		fmt.Errorf("decode: %w", converter.ErrBadRequest): dto.ErrBadRequest,
 		errors.New("db is down"):                          dto.ErrInternal,
 	}

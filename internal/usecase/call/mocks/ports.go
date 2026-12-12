@@ -73,6 +73,20 @@ func (mr *MockStoreMockRecorder) ChatHistory(callID any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ChatHistory", reflect.TypeOf((*MockStore)(nil).ChatHistory), callID)
 }
 
+// CloseAll mocks base method.
+func (m *MockStore) CloseAll(reason call.EndReason, now time.Time) []call.Result {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "CloseAll", reason, now)
+	ret0, _ := ret[0].([]call.Result)
+	return ret0
+}
+
+// CloseAll indicates an expected call of CloseAll.
+func (mr *MockStoreMockRecorder) CloseAll(reason, now any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CloseAll", reflect.TypeOf((*MockStore)(nil).CloseAll), reason, now)
+}
+
 // ConnectionLost mocks base method.
 func (m *MockStore) ConnectionLost(conn call.ConnID, now time.Time) call.Result {
 	m.ctrl.T.Helper()
