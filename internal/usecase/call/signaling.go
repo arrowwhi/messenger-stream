@@ -455,7 +455,9 @@ type roomGroup struct {
 	known   bool
 	changed bool // изменился состав (нужен call.summary)
 	ended   bool
-	missed  bool // закрылся неотвеченный вызов: в сводке его не было
+	// missed — комната неотвеченного вызова (идёт или закрылась): в сводке
+	// её нет и не было.
+	missed bool
 }
 
 // publishFrames ставит в очереди кадры событий res по порядку (вызывается
@@ -472,6 +474,8 @@ func (s *Signaling) publishFrames(ctx context.Context, res call.Result, joiner c
 		if g == nil || g.callID != callID {
 			g.flush(p)
 			g = &roomGroup{callID: callID, chatID: chatID}
+			// Звонящий вернулся в свой неотвеченный вызов — сводка не нужна.
+			g.missed = res.Room != nil && res.Room.ID == callID && res.Room.State == call.StateRinging
 		}
 		if g.chatID == 0 {
 			g.chatID = chatID
@@ -501,7 +505,7 @@ func (s *Signaling) publishFrames(ctx context.Context, res call.Result, joiner c
 			s.toConns(ctx, without(s.roomConns(ctx, res, g), skip), ev)
 		case call.CallEnded:
 			g.ended = true
-			g.missed = ev.Missed
+			g.missed = ev.Ringing
 			conns := call.PeerConns(ev.Remaining)
 			if ev.Kind == call.KindDirect {
 				// В личном звонке конец видят оба: и тот, кто положил трубку.
@@ -512,7 +516,7 @@ func (s *Signaling) publishFrames(ctx context.Context, res call.Result, joiner c
 				}
 			}
 			s.toConns(ctx, conns, ev)
-			if ev.Missed {
+			if ev.Ringing {
 				s.endRing(ctx, ev)
 			}
 			p.ended = append(p.ended, ev)
@@ -594,7 +598,7 @@ func (s *Signaling) accepted(ctx context.Context, res call.Result, ev call.CallA
 
 // elsewhere — call.ended другим вкладкам вызываемого с причиной reason.
 func elsewhere(ev call.CallEnded, reason call.EndReason) call.CallEnded {
-	return call.CallEnded{CallID: ev.CallID, ChatID: ev.ChatID, Kind: ev.Kind, Reason: reason, Missed: true}
+	return call.CallEnded{CallID: ev.CallID, ChatID: ev.ChatID, Kind: ev.Kind, Reason: reason, Missed: true, Ringing: true}
 }
 
 // missedReasons — причины call.ended неотвеченного вызова → reason записи
@@ -630,7 +634,11 @@ func (s *Signaling) record(ctx context.Context, ev call.CallEnded) {
 
 // recordMissed пишет несостоявшийся вызов в чат (call_missed {reason}).
 func (s *Signaling) recordMissed(ctx context.Context, ev call.CallEnded) {
-	reason, ok := missedReasons[ev.Reason]
+	r := ev.Reason
+	if ev.MissedReason != "" {
+		r = ev.MissedReason
+	}
+	reason, ok := missedReasons[r]
 	if !ok || ev.CallerID == 0 {
 		return
 	}

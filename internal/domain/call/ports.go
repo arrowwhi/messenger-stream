@@ -30,8 +30,10 @@ import (
 type Store interface {
 	// Join занимает место пользователя в комнате чата. Комнаты нет: группа
 	// создаёт её (CallStarted, затем PeerJoined), личный чат — ErrCallNotFound.
-	// Мест нет — ErrRoomFull. Комната не в active (неотвеченный личный вызов;
-	// в неё входят только операции вызова) — ErrCallNotActive. Прежнее место пользователя (или соединения) в
+	// Мест нет — ErrRoomFull. Комната не в active (неотвеченный личный вызов)
+	// — ErrCallNotActive, кроме звонящего: он возвращается в свой вызов (после
+	// обрыва или с другой вкладки), его место заменяется, комната остаётся в
+	// ringing. Прежнее место пользователя (или соединения) в
 	// этой комнате заменяется (PeerLeft{replaced}), в другой — освобождается
 	// (PeerLeft{left}, при необходимости CallEnded той комнаты; эти события
 	// идут первыми).
@@ -55,7 +57,9 @@ type Store interface {
 	ConnectionLost(conn ConnID, now time.Time) Result
 	// ExpireLost освобождает места, удерживаемые дольше ReconnectGrace
 	// (PeerLeft{lost}); закрывшиеся так комнаты — с причиной
-	// Room.LostEndReason (ended, у неотвеченного вызова — cancelled). Один
+	// Room.LostEndReason (ended, у неотвеченного вызова — cancelled). Если
+	// место потеряло связь до принятия вызова (LostAt < ActiveSince) и закрыло
+	// уже active-комнату, CallEnded — Missed с MissedReason cancelled. Один
 	// Result на затронутую комнату.
 	ExpireLost(now time.Time) []Result
 	// SetMedia меняет состояние микрофона (PeerUpdated; без изменений — без

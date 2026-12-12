@@ -62,7 +62,10 @@ func (s *CallStore) Join(in call.JoinInput) (call.JoinResult, error) {
 	if target == nil && in.Kind != call.KindGroup {
 		return call.JoinResult{}, call.ErrCallNotFound
 	}
-	if target != nil && target.State != call.StateActive {
+	callerBack := target != nil && target.Ringing() && in.Peer.UserID == target.CallerID
+	if target != nil && target.State != call.StateActive && !callerBack {
+		// В неотвеченный вызов возвращается только звонящий (после обрыва или
+		// с другой вкладки): его место заменяется.
 		return call.JoinResult{}, call.ErrCallNotActive
 	}
 
@@ -234,6 +237,13 @@ func (s *CallStore) ExpireLost(now time.Time) []call.Result {
 				break // комната закрылась: остальные удерживаемые — в Remaining
 			}
 			events = s.removeAndClose(events, r, p, call.LeftLost, r.LostEndReason(), now)
+			if s.rooms[r.ID] == nil && lostBeforeAnswer(r, p) {
+				// Вызов приняли, пока место было без связи, и оно не вернулось:
+				// разговора не было.
+				ev := events[len(events)-1].(call.CallEnded)
+				ev.Missed, ev.MissedReason = true, call.EndCancelled
+				events[len(events)-1] = ev
+			}
 		}
 		out = append(out, s.result(r, events))
 	}
@@ -410,6 +420,12 @@ func (s *CallStore) Seat(conn call.ConnID) (call.Seat, bool) {
 
 // --- внутреннее; вызывается под s.mu ---
 
+// lostBeforeAnswer — место p личного звонка r потеряло связь ещё до принятия
+// вызова (и с тех пор не вернулось).
+func lostBeforeAnswer(r *call.Room, p call.Peer) bool {
+	return r.Kind == call.KindDirect && r.State == call.StateActive && !p.LostAt.IsZero() && p.LostAt.Before(r.ActiveSince)
+}
+
 // oldSeats — места, которые освобождает новый вход: место пользователя
 // (withUser) и место соединения, без повторов.
 func (s *CallStore) oldSeats(userID int64, withUser bool, conn call.ConnID) []seatKey {
@@ -559,6 +575,7 @@ func (s *CallStore) dropRoom(r *call.Room, lastUserID int64, reason call.EndReas
 		CallerID:   r.CallerID,
 		CalleeID:   r.CalleeID,
 		Missed:     r.Ringing(),
+		Ringing:    r.Ringing(),
 	}
 }
 

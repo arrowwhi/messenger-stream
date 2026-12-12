@@ -332,3 +332,77 @@ func TestCloseAllRinging(t *testing.T) {
 	}
 	checkIndexes(t, s)
 }
+
+// Звонящий вернулся в свой вызов после обрыва: место заменяется, вызов
+// продолжает звонить; другим вход в ringing закрыт.
+func TestCallerRejoinsRinging(t *testing.T) {
+	s := NewCallStore()
+	mustInvite(t, s, directC, 1, 2, "c1")
+	s.ConnectionLost("c1", t0)
+
+	in := call.JoinInput{ChatID: directC, Kind: call.KindDirect, Peer: directPeer(1, "c1b"), Now: t0.Add(time.Second), NewCallID: callID(9)}
+	res, err := s.Join(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantKinds(t, res.Events, "PeerLeft,PeerJoined")
+	if left := res.Events[0].(call.PeerLeft); left.Reason != call.LeftReplaced || left.Peer.ID != "c1-p" {
+		t.Errorf("left = %+v", left)
+	}
+	if res.Room == nil || res.Room.State != call.StateRinging || res.Room.ID != callID(3) || len(res.Room.Peers) != 1 {
+		t.Fatalf("room after rejoin = %+v", res.Room)
+	}
+	if got := s.Ringing(2); len(got) != 1 {
+		t.Errorf("call must still ring: %+v", got)
+	}
+	if got := s.Summaries([]int64{directC}); len(got) != 0 {
+		t.Errorf("summaries = %+v", got)
+	}
+	in.Peer = directPeer(2, "c2")
+	if _, err := s.Join(in); !errors.Is(err, call.ErrCallNotActive) {
+		t.Errorf("callee join ringing = %v, want ErrCallNotActive", err)
+	}
+	checkIndexes(t, s)
+
+	acc, err := accept(s, callID(3), 2, "c2", t0.Add(2*time.Second))
+	if err != nil || acc.Room.State != call.StateActive {
+		t.Fatalf("Accept after rejoin = %+v, %v", acc.Room, err)
+	}
+	if out := s.ExpireLost(t0.Add(time.Hour)); len(out) != 0 {
+		t.Errorf("nothing to expire: %+v", out)
+	}
+	checkIndexes(t, s)
+}
+
+// Вызов приняли, пока звонящий был без связи, и он не вернулся: разговора не
+// было — CallEnded{ended, Missed, MissedReason: cancelled}.
+func TestAcceptWhileCallerLost(t *testing.T) {
+	s := NewCallStore()
+	mustInvite(t, s, directC, 1, 2, "c1")
+	s.ConnectionLost("c1", t0)
+	if _, err := accept(s, callID(3), 2, "c2", t0.Add(5*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	out := s.ExpireLost(t0.Add(call.ReconnectGrace))
+	if len(out) != 1 {
+		t.Fatalf("ExpireLost = %+v", out)
+	}
+	wantKinds(t, out[0].Events, "PeerLeft,CallEnded")
+	ev := endedOf(t, out[0].Events)
+	if ev.Reason != call.EndEnded || !ev.Missed || ev.Ringing || ev.MissedReason != call.EndCancelled ||
+		ev.HasConversation() || len(ev.Remaining) != 1 || ev.Remaining[0].UserID != 2 {
+		t.Errorf("lost before answer = %+v", ev)
+	}
+	checkIndexes(t, s)
+
+	// Обрыв после принятия — обычный конец с ended.
+	mustInvite(t, s, directC, 1, 2, "c1")
+	if _, err := accept(s, callID(3), 2, "c2", t0); err != nil {
+		t.Fatal(err)
+	}
+	s.ConnectionLost("c1", t0.Add(time.Second))
+	out = s.ExpireLost(t0.Add(time.Second + call.ReconnectGrace))
+	if ev := endedOf(t, out[0].Events); ev.Missed || !ev.HasConversation() {
+		t.Errorf("lost after answer = %+v", ev)
+	}
+}

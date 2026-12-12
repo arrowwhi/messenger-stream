@@ -41,6 +41,7 @@ func (s *CallStore) Invite(in call.InviteInput) (call.JoinResult, error) {
 			CallerID:   callerID,
 			CalleeID:   in.CalleeID,
 			Missed:     true,
+			Ringing:    true,
 		}}}}, nil
 	}
 

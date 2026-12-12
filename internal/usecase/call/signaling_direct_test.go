@@ -343,3 +343,55 @@ func TestSignalingShutdownRinging(t *testing.T) {
 		t.Errorf("Invite after shutdown = %v, want ErrUnavailable", err)
 	}
 }
+
+// Звонящий оборвался во время вызова и вернулся (call.join): call.state
+// ringing, вызов продолжает звонить, затем принятие — как обычно.
+func TestSignalingCallerRejoinsRinging(t *testing.T) {
+	e := newSigEnv(t, nil)
+	id := e.invite(t, 20, 1, "c1")
+	e.sig.ConnectionLost(ctxTest, "c1")
+	e.pub.take()
+
+	rejoined, _ := e.join(t, 20, 1, "c1b")
+	if rejoined != id {
+		t.Fatalf("rejoined %v, want %v", rejoined, id)
+	}
+	wantSent(t, e.pub.take(), "c1b: StateView{ringing}")
+	if _, ringing, _ := e.sig.UserReady(ctxTest, 2); len(ringing) != 1 {
+		t.Errorf("call must still ring: %+v", ringing)
+	}
+	if _, err := e.sig.Join(ctxTest, calluc.JoinRequest{ChatID: 20, UserID: 2, Conn: "c2"}); !errors.Is(err, call.ErrCallNotActive) {
+		t.Errorf("callee join = %v, want ErrCallNotActive", err)
+	}
+
+	if err := e.accept(id, 2, "c2"); err != nil {
+		t.Fatal(err)
+	}
+	wantSent(t, e.pub.take(),
+		"c1b: PeerJoined", "c1b: StateView", "u2-c2: CallEnded{answered_elsewhere}", "c2: StateView",
+		members+": SummaryChanged{2}")
+}
+
+// Вызов приняли, пока звонящий был без связи, а он не вернулся: call.ended
+// {ended} без длительности, в чат — call_missed {cancelled}.
+func TestSignalingAcceptWhileCallerLost(t *testing.T) {
+	e := newSigEnv(t, nil)
+	id := e.invite(t, 20, 1, "c1")
+	e.sig.ConnectionLost(ctxTest, "c1")
+	e.pub.take()
+
+	e.clock.advance(5 * time.Second)
+	if err := e.accept(id, 2, "c2"); err != nil {
+		t.Fatal(err)
+	}
+	wantSent(t, e.pub.take(), "u2-c2: CallEnded{answered_elsewhere}", "c2: StateView", members+": SummaryChanged{2}")
+
+	e.clock.advance(call.ReconnectGrace)
+	e.sig.Sweep(ctxTest)
+	log := e.pub.take()
+	wantSent(t, log, "c2: PeerLeft{lost}", "c2: CallEnded{ended}", members+": SummaryChanged{null}")
+	if ev := log[1].event.(call.CallEnded); ev.HasConversation() {
+		t.Errorf("call.ended must have no duration: %+v", ev)
+	}
+	e.wantRecords(t, missed(20, 1, chat.MissedCancelled))
+}

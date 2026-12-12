@@ -131,12 +131,16 @@ type ChatMessageAdded struct {
 // закрыл комнату (автор системного call_ended в чате); Remaining — места,
 // которые ещё были в комнате (им нужен call.ended).
 //
-// Личный вызов: CallerID и CalleeID — звонящий и вызываемый; Missed — вызов
-// не состоялся (комната закрылась в ringing): в чат пишется call_missed с
-// автором-звонящим, а не call_ended, сводки call.summary нет (её и не было).
-// У вызываемого места в комнате нет — кадр ему шлют по CalleeID;
-// CalleeConn — соединение вызываемого, которое закрыло вызов (call.decline):
-// ему кадр не нужен, остальным его вкладкам — declined_elsewhere.
+// Личный вызов: CallerID и CalleeID — звонящий и вызываемый; Missed —
+// разговор не состоялся: в чат пишется call_missed {MissedReason или Reason}
+// с автором-звонящим, а не call_ended, в call.ended нет duration_sec.
+// Ringing — комната закрылась неотвеченной: сводки call.summary нет (её и
+// не было), у вызываемого места в комнате нет — кадр ему шлют по CalleeID.
+// Missed без Ringing — вызов приняли, пока звонящий был без связи, и он не
+// вернулся (ExpireLost): кадры — как у обычного закрытия, запись —
+// call_missed {cancelled}. CalleeConn — соединение вызываемого, которое
+// закрыло вызов (call.decline): ему кадр не нужен, остальным его вкладкам —
+// declined_elsewhere.
 type CallEnded struct {
 	CallID     ID
 	ChatID     int64
@@ -148,7 +152,10 @@ type CallEnded struct {
 	CallerID   int64
 	CalleeID   int64
 	Missed     bool
-	CalleeConn ConnID
+	Ringing    bool
+	// MissedReason — причина записи call_missed, если она не Reason.
+	MissedReason EndReason
+	CalleeConn   ConnID
 }
 
 // RingStarted — начался личный вызов (call.invite): всем соединениям
