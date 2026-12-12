@@ -211,6 +211,25 @@ export async function forceChatLoadRace(
     })
   })
 
+  // Не висеть до общего таймаута теста, если гонка не разыгралась: сказать, чего не было.
+  const within = (p: Promise<void>, ms: number, message: string) =>
+    new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(message)), ms)
+      p.then(() => {
+        clearTimeout(timer)
+        resolve()
+      })
+    })
+  const played = within(
+    ensureStarted,
+    PLAY_TIMEOUT,
+    `гонка не разыграна: запроса GET /api/chats/${chatId} не было`,
+  ).then(() =>
+    within(readyDelivered, PLAY_TIMEOUT, 'гонка не разыграна: кадр ready по /ws не пришёл'),
+  )
   // Объект, а не промис: await асинхронной функции развернул бы вложенный промис.
-  return { played: Promise.all([ensureStarted, readyDelivered]).then(() => undefined) }
+  return { played }
 }
+
+/** Сколько ждать каждого шага гонки forceChatLoadRace. */
+const PLAY_TIMEOUT = 15_000

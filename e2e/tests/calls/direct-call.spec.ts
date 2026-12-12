@@ -113,18 +113,15 @@ test.describe('личный звонок', () => {
       await expect(button).toBeEnabled({ timeout: 20_000 })
       await button.click()
       // Сервер отработал «занято»: в чате звонящего — call_missed {busy} (по API: переписку
-      // у Веры закрывает карточка вызова). Эта часть должна проходить.
+      // у Веры закрывает карточка вызова).
       await expect
         .poll(async () => {
           const res = await vera.page.request.get(`/api/chats/${veraChatId}/messages?limit=5`)
           return JSON.stringify(await res.json())
         })
         .toMatch(/"call_missed".*"busy"|"busy".*"call_missed"/)
-
-      // Дефект D2 (e2e/README.md, «Известные дефекты»): call.ended {busy} приходит раньше
-      // ack {call_id}, адаптер звонка сопоставляет call.ended только по call_id — у звонящего
-      // навсегда «Вызов…». Ожидаемо падает только эта проверка.
-      test.fail()
+      // Бывший дефект D2 (исправлен в #49): call.ended {busy} приходит раньше ack {call_id},
+      // адаптер звонка теперь сопоставляет его с вызовом по chat_id.
       await expect(outgoingStatus(vera.page, boris.user.name)).toHaveText('Абонент занят')
     } finally {
       // Не оставлять неотвеченный вызов следующим тестам.

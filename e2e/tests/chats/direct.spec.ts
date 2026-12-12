@@ -5,6 +5,8 @@ import {
   feed,
   forceChatLoadRace,
   conversationSubtitle,
+  conversationTitle,
+  createGroup,
   expect,
   message,
   openDirectChat,
@@ -124,14 +126,18 @@ test.describe('личный чат', () => {
     await expect(feed(vera.page).getByText('Сообщений пока нет')).toBeVisible()
 
     // Гонка из дефекта D1 делается предсказуемой (forceChatLoadRace, fixtures/test.ts).
-    // Контроль: при том же порядке ответов у создателя чат открывается — чат есть в первой
-    // странице списка, значит, придерживание запросов само по себе ничего не ломает.
-    const control = await vera.context.newPage()
-    const controlRaced = await forceChatLoadRace(control, chatId)
-    await control.goto(`/chats/${chatId}`)
+    // Контроль: та же Анна при том же порядке ответов открывает чат, который есть в первой
+    // странице её списка (группа от Веры), — придерживание запросов само ничего не ломает.
+    const groupTitle = app.unique('Контроль')
+    const groupId = await createGroup(vera.page, groupTitle, [anna.user])
+    await expect(chatRow(anna.page, groupTitle)).toBeVisible()
+    const control = await anna.context.newPage()
+    const controlRaced = await forceChatLoadRace(control, groupId)
+    await control.goto(`/chats/${groupId}`)
     await controlRaced.played
-    await expect(feed(control).getByText('Сообщений пока нет')).toBeVisible()
+    await expect(conversationTitle(control)).toHaveText(groupTitle)
     await expect(composer(control)).toBeVisible()
+    await control.close()
 
     const { page } = anna
     const raced = await forceChatLoadRace(page, chatId)
