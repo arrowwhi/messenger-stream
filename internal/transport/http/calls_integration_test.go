@@ -220,7 +220,8 @@ func TestCalls_EndToEnd(t *testing.T) {
 			t.Fatalf("%s: call.summary %+v, want count %d", c.name, p, count)
 		}
 	}
-	// join — вход: участникам чата сводка, вошедшему call.state и ack.
+	// join — вход: остальным в комнате peer.joined, вошедшему call.state,
+	// затем участникам чата сводка и вошедшему ack.
 	join := func(c *callClient, id string, count int, others ...*callClient) wsdto.CallState {
 		t.Helper()
 		c.cmd(wsdto.TypeCallJoin, id, map[string]any{"chat_id": group.Id})
@@ -231,14 +232,13 @@ func TestCalls_EndToEnd(t *testing.T) {
 				t.Fatalf("%s: peer.joined %+v", o.name, pj.Peer)
 			}
 		}
+		var st wsdto.CallState
+		c.expect(wsdto.TypeCallState, &st)
 		for _, u := range all {
-			if u != c && u.conn != nil {
+			if u.conn != nil {
 				summary(u, count)
 			}
 		}
-		summary(c, count)
-		var st wsdto.CallState
-		c.expect(wsdto.TypeCallState, &st)
 		a := c.ack(id)
 		if a.CallID == nil || *a.CallID != st.CallID || len(st.Peers) != count || st.ChatID != group.Id {
 			t.Fatalf("%s: ack %+v, state %+v", c.name, a, st)
@@ -343,11 +343,11 @@ func TestCalls_EndToEnd(t *testing.T) {
 		}
 		c.expect(wsdto.TypeCallPeerJoined, nil)
 	}
+	var stV2 wsdto.CallState
+	vera.expect(wsdto.TypeCallState, &stV2)
 	for _, c := range all {
 		summary(c, 3)
 	}
-	var stV2 wsdto.CallState
-	vera.expect(wsdto.TypeCallState, &stV2)
 	vera.ack("j4")
 	if stV2.SelfPeerID == stV.SelfPeerID || len(stV2.Peers) != 3 {
 		t.Fatalf("vera state after rejoin %+v", stV2)
@@ -364,6 +364,9 @@ func TestCalls_EndToEnd(t *testing.T) {
 				t.Fatalf("%s: peer.left %+v", o.name, left)
 			}
 		}
+		for _, u := range all {
+			summary(u, count)
+		}
 		if count == 0 {
 			var msg wsdto.MessageNewPayload
 			for _, u := range all {
@@ -374,9 +377,6 @@ func TestCalls_EndToEnd(t *testing.T) {
 				}
 				schematest.ValidateJSON(t, schemaMessage, mustJSON(t, msg.Message))
 			}
-		}
-		for _, u := range all {
-			summary(u, count)
 		}
 		c.ack(id)
 	}
