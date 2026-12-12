@@ -50,11 +50,12 @@ type conn struct {
 	force     *time.Timer // принудительный разрыв после рукопожатия
 	// Закрытие гостя после отправки очереди (guest_close.go): inCommand —
 	// идёт команда; expelPending — закрыть после её ответа; expelling —
-	// новые кадры не ставятся, писатель закроет соединение 4401, отправив
-	// очередь.
+	// новые кадры не ставятся, писатель закроет соединение кодом expelCode
+	// (4401 или 4409), отправив очередь.
 	inCommand    bool
 	expelPending bool
 	expelling    bool
+	expelCode    websocket.StatusCode
 
 	// Только для горутины чтения.
 	bucket  tokenBucket
@@ -189,8 +190,12 @@ func (c *conn) writeLoop() {
 				return
 			}
 		}
-		if c.expelDue() {
-			c.closeWith(dto.CloseUnauthorized, reasonGuestGone, c.hub.closeGrace())
+		if code, due := c.expelDue(); due {
+			reason := reasonGuestGone
+			if code == dto.CloseReplaced {
+				reason = reasonReplaced
+			}
+			c.closeWith(code, reason, c.hub.closeGrace())
 			return
 		}
 	}

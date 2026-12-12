@@ -273,8 +273,9 @@ type SessionsDeps struct {
 }
 
 // Sessions — проверка и жизнь токенов гостей. Отделена от Service, потому
-// что нужна хабу WebSocket при его создании, а Service рассылает события
-// через уже созданный хаб.
+// что нужна хабу WebSocket при его создании, а Service рассылает
+// call.guest_link через сигнализацию звонков (Deps.Links), которая сама
+// собирается поверх уже созданного хаба.
 type Sessions struct {
 	rooms  call.GuestRooms
 	tokens call.GuestTokenStore

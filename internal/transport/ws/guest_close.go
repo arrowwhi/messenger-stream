@@ -3,7 +3,10 @@ package ws
 import (
 	"context"
 
+	"github.com/coder/websocket"
+
 	"github.com/arrowwhi/messenger-stream/internal/domain/call"
+	"github.com/arrowwhi/messenger-stream/internal/transport/ws/dto"
 )
 
 // Закрытие соединений гостей, чья сессия погасла (порт call.GuestConns
@@ -26,7 +29,7 @@ func (h *Hub) CloseGuestPeer(_ context.Context, peer call.PeerID) {
 	c := h.byPeer[peer]
 	h.mu.RUnlock()
 	if c != nil {
-		c.expel()
+		c.expel(dto.CloseUnauthorized)
 	}
 }
 
@@ -42,19 +45,21 @@ func (h *Hub) CloseGuestCall(_ context.Context, callID call.ID) {
 	}
 	h.mu.RUnlock()
 	for _, c := range list {
-		c.expel()
+		c.expel(dto.CloseUnauthorized)
 	}
 }
 
-// expel решает закрыть соединение после отправки очереди. Идёт команда —
-// после её ответа (endCommand). Повторный вызов и вызов на закрывающемся
-// соединении ничего не делают.
-func (c *conn) expel() {
+// expel решает закрыть соединение гостя кодом code (4401 — сессия погасла,
+// 4409 — вытеснено) после отправки очереди. Идёт команда — после её ответа
+// (endCommand). Побеждает первое решение: повторный вызов и вызов на
+// закрывающемся соединении ничего не делают.
+func (c *conn) expel(code websocket.StatusCode) {
 	c.mu.Lock()
-	if c.closing || c.expelling {
+	if c.closing || c.expelling || c.expelPending {
 		c.mu.Unlock()
 		return
 	}
+	c.expelCode = code
 	if c.inCommand {
 		c.expelPending = true
 		c.mu.Unlock()
@@ -101,12 +106,13 @@ func (c *conn) endCommand() {
 	}
 }
 
-// expelDue — пора закрыть: решено закрыть, очередь отправлена (новые кадры
-// не принимаются, поэтому пустая очередь пустой и останется).
-func (c *conn) expelDue() bool {
+// expelDue — пора закрыть (и каким кодом): решено закрыть, очередь
+// отправлена (новые кадры не принимаются, поэтому пустая очередь пустой и
+// останется).
+func (c *conn) expelDue() (websocket.StatusCode, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.expelling && !c.closing && len(c.queue) == 0
+	return c.expelCode, c.expelling && !c.closing && len(c.queue) == 0
 }
 
 // wakeWriter будит писателя очереди.

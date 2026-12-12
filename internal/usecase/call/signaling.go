@@ -3,6 +3,7 @@ package call
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"sync"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/arrowwhi/messenger-stream/internal/domain/call"
 	"github.com/arrowwhi/messenger-stream/internal/domain/chat"
 	"github.com/arrowwhi/messenger-stream/internal/domain/realtime"
+	"github.com/arrowwhi/messenger-stream/internal/domain/user"
 	"github.com/arrowwhi/messenger-stream/internal/pkg/logger"
 )
 
@@ -155,13 +157,21 @@ func (s *Signaling) Join(ctx context.Context, req JoinRequest) (call.ID, error) 
 // JoinGuest — call.join гостя по данным гостевой сессии. Как и Join, но
 // call.state без гостевой ссылки. Хранилище может вернуть ErrCallNotFound
 // вместе с событиями закрытия прежней комнаты соединения — они рассылаются,
-// ошибка возвращается. Звонка гостя уже нет — его токен гаснет, а
-// соединение закрывается после ответа на команду (guestGone).
+// ошибка возвращается.
+//
+// Сессия гостя проверяется под mu, вместе со входом (токены гаснут тоже под
+// mu, в dropGuests): соединение, прошедшее guest.auth до гашения токена
+// (вторая вкладка, пока первая выходила), получает user.ErrUnauthorized.
+// Сессия погасла или звонка уже нет — токен гаснет, а соединение
+// закрывается после ответа на команду (guestGone, после joined, вне mu).
 func (s *Signaling) JoinGuest(ctx context.Context, req GuestJoinRequest) (call.ID, error) {
 	id, err := s.joined(ctx, req.Conn, true, func() (call.JoinResult, error) {
+		if s.guestTok != nil && !s.guestTok.HasPeer(req.PeerID) {
+			return call.JoinResult{}, fmt.Errorf("%w: guest session revoked", user.ErrUnauthorized)
+		}
 		return s.calls.JoinGuest(ctx, req)
 	})
-	if errors.Is(err, call.ErrCallNotFound) {
+	if errors.Is(err, call.ErrCallNotFound) || errors.Is(err, user.ErrUnauthorized) {
 		s.guestGone(ctx, req.PeerID)
 	}
 	return id, err

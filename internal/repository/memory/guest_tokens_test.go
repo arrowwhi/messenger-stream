@@ -156,3 +156,21 @@ func TestRaceGuestTokens(t *testing.T) {
 	wg.Wait()
 	checkTokenIndexes(t, s)
 }
+
+func TestGuestTokenStore_HasPeer(t *testing.T) {
+	s := NewGuestTokenStore()
+	gs := call.GuestSession{TokenHash: [32]byte{7}, PeerID: "peer-has-0000000001", CallID: call.ID{1}}
+	if s.HasPeer(gs.PeerID) {
+		t.Fatal("HasPeer before Issue")
+	}
+	if err := s.Issue(gs); err != nil {
+		t.Fatal(err)
+	}
+	if !s.HasPeer(gs.PeerID) {
+		t.Fatal("HasPeer after Issue = false")
+	}
+	s.RevokePeer(gs.PeerID)
+	if s.HasPeer(gs.PeerID) {
+		t.Fatal("HasPeer after RevokePeer = true")
+	}
+}

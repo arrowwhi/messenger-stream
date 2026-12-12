@@ -69,6 +69,15 @@ func (s *GuestTokenStore) Revoke(hash [32]byte) bool {
 	return s.remove(hash)
 }
 
+// HasPeer — см. call.GuestRevoker: у места peer есть действующая сессия.
+func (s *GuestTokenStore) HasPeer(peer call.PeerID) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	_, ok := s.byPeer[peer]
+	return ok
+}
+
 // RevokePeer — см. call.GuestTokenStore.
 func (s *GuestTokenStore) RevokePeer(peer call.PeerID) bool {
 	s.mu.Lock()

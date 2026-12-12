@@ -592,7 +592,10 @@ func (h *Hub) register(c *conn) websocket.StatusCode {
 	h.mu.Unlock()
 
 	if evicted != nil {
-		evicted.closeWith(dto.CloseReplaced, reasonReplaced, h.closeGrace())
+		// Как и при погасшей сессии — после очереди и ответа на текущую
+		// команду: вытесненная вкладка, которая как раз выходит, получит
+		// свой ack на call.leave.
+		evicted.expel(dto.CloseReplaced)
 	}
 	return 0
 }

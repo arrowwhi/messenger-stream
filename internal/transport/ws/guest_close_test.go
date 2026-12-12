@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/coder/websocket"
 	"go.uber.org/mock/gomock"
@@ -141,4 +142,37 @@ func TestGuest_ExpelDuringCommandWaitsForReply(t *testing.T) {
 	send(ctx, t, c, `{"type":"test.slow","id":"s","payload":{}}`)
 	expectAck(ctx, t, c, "s")
 	expectClose(ctx, t, c, dto.CloseUnauthorized)
+}
+
+// Вытеснение (4409) во время команды первой вкладки ждёт её ответа: ack на
+// call.leave не теряется, затем — закрытие 4409.
+func TestGuest_ReplaceDuringCommandKeepsAck(t *testing.T) {
+	ctx := testCtx(t)
+	guests := NewMockGuestAuthenticator(gomock.NewController(t))
+	guests.EXPECT().AuthenticateGuest(gomock.Any(), "tok").Return(testGuest("g1"), nil).Times(2)
+	env := startHub(t, HubConfig{}, Deps{Guests: guests})
+	env.hub.Handle("test.slow", func(ctx context.Context, c Client, _ json.RawMessage) (Ack, error) {
+		// Ждём, пока вторая вкладка займёт место (register вытесняет эту).
+		for {
+			env.hub.mu.RLock()
+			cur := env.hub.byPeer["g1"]
+			env.hub.mu.RUnlock()
+			if cur != nil && cur.id != c.ConnID {
+				return Ack{}, nil
+			}
+			select {
+			case <-ctx.Done():
+				return Ack{}, ctx.Err()
+			case <-time.After(5 * time.Millisecond):
+			}
+		}
+	}, AllowGuest())
+
+	a := env.connectGuest(ctx, t, "tok")
+	send(ctx, t, a, `{"type":"test.slow","id":"l","payload":{}}`)
+	b := env.connectGuest(ctx, t, "tok")
+	expectAck(ctx, t, a, "l")
+	expectClose(ctx, t, a, dto.CloseReplaced)
+	send(ctx, t, b, `{"type":"ping","payload":{}}`)
+	expect(ctx, t, b, dto.TypePong, nil)
 }

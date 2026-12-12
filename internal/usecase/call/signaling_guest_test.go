@@ -12,6 +12,7 @@ import (
 
 	"github.com/arrowwhi/messenger-stream/internal/domain/call"
 	"github.com/arrowwhi/messenger-stream/internal/domain/chat"
+	"github.com/arrowwhi/messenger-stream/internal/domain/user"
 	"github.com/arrowwhi/messenger-stream/internal/repository/memory"
 	calluc "github.com/arrowwhi/messenger-stream/internal/usecase/call"
 )
@@ -23,6 +24,15 @@ type guestSide struct {
 	pub *fakePub
 	mu  sync.Mutex
 	ops []string
+	// погасшие сессии: места и звонок целиком (в тестах звонок один).
+	revoked     map[call.PeerID]bool
+	callRevoked bool
+}
+
+func (g *guestSide) HasPeer(peer call.PeerID) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return !g.revoked[peer] && !g.callRevoked
 }
 
 func (g *guestSide) add(op string) {
@@ -36,11 +46,20 @@ func (g *guestSide) add(op string) {
 
 func (g *guestSide) RevokePeer(peer call.PeerID) bool {
 	g.add("revoke " + string(peer))
+	g.mu.Lock()
+	if g.revoked == nil {
+		g.revoked = map[call.PeerID]bool{}
+	}
+	g.revoked[peer] = true
+	g.mu.Unlock()
 	return true
 }
 
 func (g *guestSide) RevokeCall(call.ID) int {
 	g.add("revoke call")
+	g.mu.Lock()
+	g.callRevoked = true
+	g.mu.Unlock()
 	return 1
 }
 
@@ -220,6 +239,18 @@ func TestSignalingGuestInRoom(t *testing.T) {
 	if len(e.records.list) != 0 {
 		t.Errorf("guest leave wrote to chat: %+v", e.records.list)
 	}
+
+	// Вторая вкладка того же гостя прошла guest.auth до выхода первой: её
+	// call.join {} после гашения токена — unauthorized, в комнату она не
+	// входит, соединение закрывается.
+	if _, err := e.joinGuest(id, kate, "g2"); !errors.Is(err, user.ErrUnauthorized) {
+		t.Fatalf("join with revoked session = %v", err)
+	}
+	wantSent(t, e.pub.take())
+	wantOps(t, e.guests, "revoke "+string(kate)+"@0", "close "+string(kate)+"@0")
+	if snap, _ := e.rooms.Snapshot(id); len(snap.Peers) != 1 {
+		t.Errorf("revoked guest entered the room: %+v", snap.Peers)
+	}
 }
 
 // Обрыв гостя: место держится, через ReconnectGrace освобождается (lost),
@@ -282,8 +313,9 @@ func TestSignalingGuestCallEnded(t *testing.T) {
 		t.Errorf("records = %+v", e.records.list)
 	}
 
-	// Вернувшийся гость в закрытую комнату — not found, токен гаснет.
-	if _, err := e.joinGuest(id, oleg, "g3"); !errors.Is(err, call.ErrCallNotFound) {
+	// Вернувшийся гость с погасшим токеном (звонок закрыт) — unauthorized,
+	// соединение закрывается.
+	if _, err := e.joinGuest(id, oleg, "g3"); !errors.Is(err, user.ErrUnauthorized) {
 		t.Fatalf("join closed room = %v", err)
 	}
 	wantSent(t, e.pub.take())

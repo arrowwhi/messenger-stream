@@ -67,8 +67,11 @@ type GuestTokenStore interface {
 // Порты гостей для сигнализации звонков (usecase call.Signaling).
 
 // GuestRevoker гасит токены гостей (GuestTokenStore): гость сам вышел из
-// звонка (RevokePeer) или звонок закончился (RevokeCall).
+// звонка (RevokePeer) или звонок закончился (RevokeCall). HasPeer — у места
+// есть действующая сессия: соединение, прошедшее guest.auth до гашения
+// токена, не должно войти в комнату после него.
 type GuestRevoker interface {
+	HasPeer(peer PeerID) bool
 	RevokePeer(peer PeerID) bool
 	RevokeCall(callID ID) int
 }
