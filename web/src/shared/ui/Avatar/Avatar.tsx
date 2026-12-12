@@ -20,6 +20,13 @@ export interface AvatarProps {
    * прозрачным зазором 2 px — сквозь него виден фон под аватаром.
    */
   online?: boolean
+  /**
+   * Плашка «когда был(а) в сети» справа снизу вместо точки: короткое время («5 мин»,
+   * «3 ч», «2 д»). Серая, с обводкой цветом фона под аватаром; для экранного диктора
+   * скрыта — статус озвучивает подпись строки. При `online` не рисуется (побеждает точка).
+   * Рассчитана на аватары от 40 px.
+   */
+  lastSeenLabel?: string
   className?: string
 }
 
@@ -31,23 +38,26 @@ export function Avatar({
   speaking = false,
   labelled = false,
   online = false,
+  lastSeenLabel,
   className,
 }: AvatarProps) {
+  const badge = !online && lastSeenLabel ? lastSeenLabel : null
+  const wrapped = online || badge !== null
   const color = avatarColor(colorKey)
   const label = online ? `${name}, ${ONLINE_LABEL}` : name
   const avatar = (
     <span
-      className={cx(styles.avatar, !online && className)}
+      className={cx(styles.avatar, !wrapped && className)}
       data-size={size}
       data-speaking={speaking || undefined}
       data-online={online || undefined}
       style={{ backgroundColor: `var(--avatar-${color})` }}
-      {...(labelled && !online ? { role: 'img', 'aria-label': label } : { 'aria-hidden': true })}
+      {...(labelled && !wrapped ? { role: 'img', 'aria-label': label } : { 'aria-hidden': true })}
     >
       {initials(name, size <= 24 ? 1 : 2)}
     </span>
   )
-  if (!online) return avatar
+  if (!wrapped) return avatar
   return (
     <span
       className={cx(styles.presence, className)}
@@ -55,7 +65,13 @@ export function Avatar({
       {...(labelled ? { role: 'img', 'aria-label': label } : { 'aria-hidden': true })}
     >
       {avatar}
-      <span className={styles.dot} />
+      {online ? (
+        <span className={styles.dot} />
+      ) : (
+        <span className={styles.lastSeen} aria-hidden="true">
+          {badge}
+        </span>
+      )}
     </span>
   )
 }

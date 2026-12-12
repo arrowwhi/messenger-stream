@@ -15,10 +15,22 @@ function tick(): void {
   for (const fn of [...listeners]) fn()
 }
 
+/**
+ * Пока таймер стоит, модульное `now` устаревает (последний тик мог быть давно). Освежаем
+ * его до первого рендера; порог в секунду держит снимок стабильным между соседними
+ * вызовами getSnapshot (React сверяет их и при расхождении зациклил бы рендер).
+ */
+const STALE_MS = 1000
+
+function refreshIfStale(): void {
+  const t = Date.now()
+  if (t - now >= STALE_MS || t < now) now = t
+}
+
 function subscribe(fn: () => void): () => void {
   listeners.add(fn)
   if (timer === null) {
-    now = Date.now()
+    refreshIfStale()
     timer = setInterval(tick, MINUTE_MS)
   }
   return () => {
@@ -31,12 +43,25 @@ function subscribe(fn: () => void): () => void {
 }
 
 function getNow(): number {
+  if (timer === null) refreshIfStale()
   return now
 }
 
-/** Текущее время (мс), обновляется раз в минуту, пока компонент смонтирован. */
-export function useMinuteClock(): number {
-  return useSyncExternalStore(subscribe, getNow)
+function subscribeNone(): () => void {
+  return () => undefined
+}
+
+function getZero(): number {
+  return 0
+}
+
+/**
+ * Текущее время (мс), обновляется раз в минуту, пока компонент смонтирован.
+ * `enabled = false` — часы не нужны (например, строка списка без подписи «был(а) в
+ * сети»): подписки нет, возвращается 0 и компонент по таймеру не перерисовывается.
+ */
+export function useMinuteClock(enabled = true): number {
+  return useSyncExternalStore(enabled ? subscribe : subscribeNone, enabled ? getNow : getZero)
 }
 
 /** Для тестов: есть ли живой таймер. */

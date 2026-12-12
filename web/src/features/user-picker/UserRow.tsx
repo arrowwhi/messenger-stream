@@ -10,19 +10,32 @@ interface UserInfoProps {
   tags?: ReactNode
   /** Точка «в сети» у аватара. */
   online?: boolean
+  /**
+   * Статус после логина: «@anna · в сети», «@anna · был(а) в сети …». Видимый текст
+   * озвучивается сам, поэтому скрытое «, в сети» у имени при нём не добавляется.
+   */
+  status?: string
 }
 
-function UserInfo({ user, tags, online = false }: UserInfoProps) {
+function UserInfo({ user, tags, online = false, status }: UserInfoProps) {
   return (
     <>
       <Avatar name={user.name} colorKey={userColorKey(user.id)} size={40} online={online} />
       <span className={styles.text}>
         <span className={styles.nameLine}>
           <span className={styles.name}>{user.name}</span>
-          {online && <span className="visually-hidden">, в сети</span>}
+          {online && !status && <span className="visually-hidden">, в сети</span>}
           {tags}
         </span>
-        <span className={styles.login}>@{user.login}</span>
+        <span className={styles.login}>
+          @{user.login}
+          {status && (
+            <>
+              <span aria-hidden="true"> · </span>
+              {status}
+            </>
+          )}
+        </span>
       </span>
     </>
   )
@@ -98,13 +111,15 @@ export interface UserStaticRowProps {
   action?: ReactNode
   /** Точка «в сети» у аватара. */
   online?: boolean
+  /** Статус после логина: «в сети», «был(а) в сети …»; пусто — только логин. */
+  status?: string
 }
 
 /** Элемент списка пользователей, режим «участник группы». */
-export function UserStaticRow({ user, tags, action, online }: UserStaticRowProps) {
+export function UserStaticRow({ user, tags, action, online, status }: UserStaticRowProps) {
   return (
     <div className={styles.row}>
-      <UserInfo user={user} tags={tags} online={online} />
+      <UserInfo user={user} tags={tags} online={online} status={status} />
       {action && <span className={styles.trailing}>{action}</span>}
     </div>
   )
