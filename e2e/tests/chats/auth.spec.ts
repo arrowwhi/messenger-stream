@@ -1,6 +1,9 @@
 import { newPassword } from '../../fixtures/users'
 import { chatList, expect, openNewChat, test } from '../../fixtures/test'
 
+// Трасса записывает аргументы fill(), то есть пароли стенда: в этих тестах её нет.
+test.use({ trace: 'off' })
+
 test.describe('вход и регистрация', () => {
   test('вход через форму открывает список чатов', async ({ app }) => {
     const anna = app.users.anna
