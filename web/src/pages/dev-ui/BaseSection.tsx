@@ -383,6 +383,12 @@ export function BaseSection() {
           <Item label="40, 5 мин">
             <Avatar name="Игорь Лебедев" colorKey="u-igor" lastSeenLabel="5 мин" />
           </Item>
+          <Item label="40, 59 мин">
+            <Avatar name="Игорь Лебедев" colorKey="u-igor" lastSeenLabel="59 мин" />
+          </Item>
+          <Item label="40, сейчас">
+            <Avatar name="Игорь Лебедев" colorKey="u-igor" lastSeenLabel="сейчас" />
+          </Item>
         </Row>
       </Demo>
 
