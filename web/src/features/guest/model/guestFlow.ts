@@ -203,9 +203,14 @@ export class GuestFlow {
     else this.check()
   }
 
+  /** Есть ли во вкладке сессия гостя: тогда «Повторить» вернёт в неё, а не к форме. */
+  hasSession(): boolean {
+    return this.deps.storage.load(this.linkToken) !== null
+  }
+
   /**
-   * «Назад» с проверки микрофона или с ожидания без связи: закрыть соединение, забыть сессию
-   * и вернуться к проверке ссылки (форма с тем же именем).
+   * «Назад» с проверки микрофона или с ожидания без связи, «Войти заново» с ошибки: закрыть
+   * соединение, забыть сессию и вернуться к проверке ссылки (форма с тем же именем).
    */
   back(): void {
     this.deps.storage.clear(this.linkToken)
@@ -245,6 +250,8 @@ export class GuestFlow {
     const timer = setTimeout(() => {
       if (epoch !== this.epoch || this.state.kind !== 'connecting') return
       this.closeCall()
+      // Поздний ответ createController этого захода больше ничего не меняет.
+      this.epoch++
       this.fail('network')
     }, CONNECT_TIMEOUT_MS)
     this.offCall.push(() => clearTimeout(timer))

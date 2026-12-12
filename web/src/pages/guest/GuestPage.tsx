@@ -62,7 +62,11 @@ export function GuestFlowView({ token, deps }: GuestFlowViewProps) {
     case 'error':
       return (
         <div className={styles.page}>
-          <GuestError state={state} onRetry={() => flow.retry()} />
+          <GuestError
+            state={state}
+            onRetry={() => flow.retry()}
+            onRestart={flow.hasSession() ? () => flow.back() : undefined}
+          />
         </div>
       )
   }

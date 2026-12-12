@@ -361,6 +361,38 @@ describe('GuestFlow: нет связи до ready', () => {
     expect(kind(flow)).toBe('call')
   })
 
+  it('поздний контроллер после таймаута освобождается и ошибку не меняет', async () => {
+    vi.useFakeTimers()
+    let resolve!: () => void
+    const { deps, flow } = setup((d) => {
+      const create = d.createController
+      d.createController = (input) =>
+        new Promise((r) => {
+          resolve = () => void create(input).then(r)
+        })
+    })
+    await submitAndWait(flow)
+    vi.advanceTimersByTime(CONNECT_TIMEOUT_MS)
+    expect(flow.getState()).toEqual({ kind: 'error', error: 'network', retryAt: null })
+    resolve()
+    await flush()
+    expect(flow.getState()).toEqual({ kind: 'error', error: 'network', retryAt: null })
+    expect(deps.controllers[0]!.dispose).toHaveBeenCalled()
+  })
+
+  it('«Войти заново» с ошибки — сессия забыта, форма с тем же именем', async () => {
+    const { deps, flow } = setup()
+    deps.createController = vi.fn<typeof deps.createController>().mockRejectedValue(new Error('x'))
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    await submitAndWait(flow, 'Катя')
+    expect(kind(flow)).toBe('error')
+    expect(flow.hasSession()).toBe(true)
+    flow.back()
+    expect(flow.hasSession()).toBe(false)
+    await flush()
+    expect(flow.getState()).toMatchObject({ kind: 'entry', name: 'Катя' })
+  })
+
   it('сбой контроллера — «Повторить» возвращает в ту же сессию, а не к форме', async () => {
     const { deps, flow } = setup()
     const create = deps.createController

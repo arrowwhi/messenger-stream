@@ -41,10 +41,16 @@ const TEXTS: Record<Exclude<GuestErrorKind, 'rate_limited'>, ErrorText> = {
 export interface GuestErrorProps {
   state: Extract<GuestFlowState, { kind: 'error' }>
   onRetry: () => void
+  /**
+   * «Войти заново»: забыть сессию во вкладке и вернуться к форме. Есть, только если сессия
+   * сохранена — иначе «Повторить» и так ведёт к ссылке; показывается при сбое и нет сети,
+   * чтобы из повторяющейся ошибки был выход.
+   */
+  onRestart?: () => void
 }
 
 /** Ссылка недействительна, комната полна, лимит попыток, нет сети (DESIGN.md F3). */
-export function GuestError({ state, onRetry }: GuestErrorProps) {
+export function GuestError({ state, onRetry, onRestart }: GuestErrorProps) {
   const secondsLeft = useSecondsUntil(state.retryAt)
 
   if (state.error === 'rate_limited') {
@@ -63,15 +69,23 @@ export function GuestError({ state, onRetry }: GuestErrorProps) {
   }
 
   const { title, text, action } = TEXTS[state.error]
+  const restart = onRestart && (state.error === 'failed' || state.error === 'network')
   return (
     <PageError
       title={title}
       text={text}
       action={
         action && (
-          <Button size="l" iconLeft="refresh" onClick={onRetry}>
-            {action}
-          </Button>
+          <>
+            <Button size="l" iconLeft="refresh" onClick={onRetry}>
+              {action}
+            </Button>
+            {restart && (
+              <Button size="l" variant="secondary" onClick={onRestart}>
+                Войти заново
+              </Button>
+            )}
+          </>
         )
       }
     />
