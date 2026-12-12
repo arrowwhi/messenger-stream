@@ -173,3 +173,44 @@ export async function sendMessage(page: Page, text: string): Promise<void> {
 export function escapeRe(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
+
+/**
+ * Делает предсказуемой гонку загрузки чата по прямой ссылке (дефект D1): ответ
+ * GET /api/chats/{id} (ensureChat) придерживается, пока страница не получит кадр ready,
+ * а список чатов и кадры WebSocket — пока ensureChat не начнёт запрос. Тогда refreshChats
+ * по ready застаёт список в loading и зовёт loadFirst, который меняет поколение во время
+ * запроса ensureChat. Вызвать до page.goto; `played` выполняется, когда гонка разыграна.
+ */
+export async function forceChatLoadRace(
+  page: Page,
+  chatId: number,
+): Promise<{ played: Promise<void> }> {
+  let ensureSeen!: () => void
+  const ensureStarted = new Promise<void>((r) => (ensureSeen = r))
+  let readySeen!: () => void
+  const readyDelivered = new Promise<void>((r) => (readySeen = r))
+  await page.route(`**/api/chats/${chatId}`, async (route) => {
+    ensureSeen()
+    await readyDelivered
+    await route.continue()
+  })
+  await page.route(/\/api\/chats\?/, async (route) => {
+    await ensureStarted
+    await readyDelivered
+    await route.continue()
+  })
+  await page.routeWebSocket(/\/ws$/, (ws) => {
+    const server = ws.connectToServer()
+    ws.onMessage((m) => server.send(m))
+    server.onMessage(async (m) => {
+      await ensureStarted
+      ws.send(m)
+      if (typeof m === 'string' && m.includes('"type":"ready"')) {
+        setTimeout(readySeen, 300)
+      }
+    })
+  })
+
+  // Объект, а не промис: await асинхронной функции развернул бы вложенный промис.
+  return { played: Promise.all([ensureStarted, readyDelivered]).then(() => undefined) }
+}
