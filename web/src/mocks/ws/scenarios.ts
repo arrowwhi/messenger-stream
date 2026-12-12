@@ -11,6 +11,7 @@ import {
   BAD_GUEST_TOKEN,
   closeAll,
   closeGuests,
+  guestCallIds,
   ring,
   sendToGuests,
   sendToUser,
@@ -163,7 +164,8 @@ export const scenarios = {
 
   /**
    * Звонок по гостевой ссылке закончился (`/g/demo` по умолчанию): гостям — `call.ended`,
-   * ссылка и токены гаснут (переподключение — 4401, превью — 404).
+   * затем, как у настоящего сервера, закрытие 4401; ссылка и токены гаснут
+   * (переподключение — 4401, превью — 404).
    */
   guestCallEnded(link = 'demo'): void {
     for (const { guestToken, callId, chatId } of guests.end(link)) {
@@ -171,7 +173,22 @@ export const scenarios = {
         { type: 'call.ended', payload: { call_id: callId, chat_id: chatId, reason: 'ended' } },
         guestToken,
       )
+      closeGuests(4401, 'call ended', guestToken)
     }
+  },
+
+  /**
+   * Гость сам вышел из звонка так, как это сделает настоящий адаптер звонка: `call.leave` по
+   * `/ws/guest` → `call.peer.left {left}` о себе, `ack`, закрытие 4401, токен гаснет.
+   * Подставной контроллер гостя `call.leave` по WebSocket не шлёт — кнопка «Выйти» на экране
+   * звонка завершает его локально, поэтому путь с закрытием сервером проверяется здесь.
+   */
+  guestLeave(): void {
+    const callId = guestCallIds()[0]
+    if (!callId) throw new Error('Нет гостя в звонке: откройте /g/demo и войдите')
+    ws.request('call.leave', { call_id: callId }).catch((err: unknown) =>
+      console.warn('[mock] guest call.leave failed:', err instanceof Error ? err.message : err),
+    )
   },
 
   /** Гость вытеснен вторым соединением с тем же токеном (4409). */
