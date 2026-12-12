@@ -6,7 +6,7 @@ import { loadMembers, useChatMembers } from '@/features/chat-members'
 import { CALLS_ENABLED } from '@/shared/config/features'
 import { useMinuteClock } from '@/shared/hooks/useMinuteClock'
 import { formatLastSeen } from '@/shared/lib/formatLastSeen'
-import { useOnlineCount, usePresence } from '@/shared/realtime'
+import { realtime, useOnlineCount, usePresence } from '@/shared/realtime'
 import { Avatar, IconButton } from '@/shared/ui'
 import { groupSubtitle } from '../lib/membersLabel'
 import { useTypingNames } from '../lib/useTypingNames'
@@ -87,6 +87,20 @@ function GroupSubtitle({ chatId, memberCount }: { chatId: number; memberCount: n
   useEffect(() => {
     if (status === 'idle') void loadMembers(chatId)
   }, [chatId, status])
+  // Ошибка загрузки: повтор при повторном открытии чата и после восстановления связи
+  // (`ready {recovered}`), а не в цикле — иначе при недоступном сервере запросы шли бы подряд.
+  const failed = status === 'error'
+  useEffect(() => {
+    if (failed) void loadMembers(chatId)
+    // Только при открытии чата: смена `failed` сама по себе не повод для повтора.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chatId])
+  useEffect(() => {
+    if (!failed) return
+    return realtime.onReady((_, info) => {
+      if (info.recovered) void loadMembers(chatId)
+    })
+  }, [chatId, failed])
   const ids = useMemo(() => members?.map((m) => m.user.id) ?? [], [members])
   const online = useOnlineCount(ids)
   return <p className={styles.subtitle}>{groupSubtitle(memberCount, online)}</p>

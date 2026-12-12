@@ -57,6 +57,8 @@ const statusHandlers = new Set<StatusHandler>()
 /** Внутренние наблюдатели всех кадров (печатает…); вызываются раньше подписчиков. */
 const frameTaps = new Set<(frame: ServerMessage, info: FrameInfo) => void>()
 const detachHooks = new Set<() => void>()
+/** Внутренние наблюдатели статуса самого источника (сокета), без поправки на navigator.onLine. */
+const sourceStatusTaps = new Set<(status: SourceStatus) => void>()
 
 let source: RealtimeSource | null = null
 let detachSource: (() => void) | null = null
@@ -116,7 +118,10 @@ export function connectRealtimeSource(next: RealtimeSource): () => void {
   detachSource?.()
   source = next
   const unsubscribeFrames = next.subscribe(dispatch)
-  const unsubscribeStatus = next.onStatus(refreshStatus)
+  const unsubscribeStatus = next.onStatus((status) => {
+    for (const tap of [...sourceStatusTaps]) tap(status)
+    refreshStatus()
+  })
   let detached = false
   const detach = () => {
     if (detached) return
@@ -142,6 +147,15 @@ export function tapFrames(
 ): void {
   frameTaps.add(tap)
   detachHooks.add(onDetach)
+}
+
+/**
+ * Внутреннее: статус соединения источника (`online` — сокет открыт и прошёл `ready`).
+ * В отличие от `realtime.onStatus`, не уходит в `offline` по событию браузера: открытое
+ * соединение может пережить короткую потерю сети.
+ */
+export function tapSourceStatus(tap: (status: SourceStatus) => void): void {
+  sourceStatusTaps.add(tap)
 }
 
 export const realtime = {

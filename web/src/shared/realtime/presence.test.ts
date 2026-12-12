@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 import { act, renderHook } from '@testing-library/react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ServerMessage } from '@/api/generated/ws'
 import { countOnline, getPresence, resetPresence, useOnlineCount, usePresence } from './presence'
-import { connectRealtimeSource, type RealtimeSource, type SourceStatus } from './realtime'
+import { connectRealtimeSource, realtime, type RealtimeSource, type SourceStatus } from './realtime'
 
 /** Источник кадров, которым управляет тест. */
 function fakeSource() {
@@ -105,7 +105,24 @@ describe('presence', () => {
     expect(getPresence(4)).toEqual({ online: true, lastSeenAt: null })
   })
 
-  it('обрыв связи и отключение источника сбрасывают статусы', () => {
+  it('браузер offline → online при живом сокете: статусы сохранены', () => {
+    const src = connect()
+    src.emit({
+      type: 'presence.snapshot',
+      payload: { users: [{ user_id: 2, online: true, last_seen_at: null }] },
+    })
+    const onLine = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
+    act(() => window.dispatchEvent(new Event('offline')))
+    expect(realtime.status()).toBe('offline')
+    expect(getPresence(2)?.online).toBe(true)
+    onLine.mockReturnValue(true)
+    act(() => window.dispatchEvent(new Event('online')))
+    expect(realtime.status()).toBe('online')
+    expect(getPresence(2)?.online).toBe(true)
+    onLine.mockRestore()
+  })
+
+  it('разрыв сокета и отключение источника сбрасывают статусы', () => {
     const src = connect()
     const snapshot: ServerMessage = {
       type: 'presence.snapshot',

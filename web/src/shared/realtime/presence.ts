@@ -1,11 +1,11 @@
 // Присутствие «в сети / был(а) в сети» (api/PROTOCOL.md §3.1). Сервер шлёт
 // `presence.snapshot` сразу после `ready` (и при изменении круга видимости) — он целиком
 // заменяет состояние; `presence.changed` обновляет одного пользователя. Пока соединения
-// нет (статус не `online`) и после выхода статусы неизвестны — состояние пустое.
+// нет (сокет не открыт) и после выхода статусы неизвестны — состояние пустое.
 
 import { useSyncExternalStore } from 'react'
 import type { PresenceUser } from '@/api/generated/ws'
-import { realtime, tapFrames } from './realtime'
+import { tapFrames, tapSourceStatus } from './realtime'
 
 /** Статус пользователя: в сети или когда был в сети в последний раз (null — неизвестно). */
 export interface Presence {
@@ -60,8 +60,10 @@ tapFrames((frame) => {
   }
 }, resetPresence)
 
-// Связь потеряна — статусы устарели; свежий снимок придёт после следующего `ready`.
-realtime.onStatus((status) => {
+// Сокет разорван (повтор, новое подключение до `ready`) — статусы устарели; свежий снимок
+// придёт после следующего `ready`. Событие браузера `offline` статусы не сбрасывает:
+// открытое соединение его переживает (клиент лишь проверяет его пингом).
+tapSourceStatus((status) => {
   if (status !== 'online') clearAll()
 })
 

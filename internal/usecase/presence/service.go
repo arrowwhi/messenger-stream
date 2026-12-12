@@ -3,6 +3,7 @@ package presence
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"time"
 
@@ -17,6 +18,10 @@ const DefaultGrace = 30 * time.Second
 
 // jobTimeout ограничивает одну фоновую задачу (запросы к базе и рассылка).
 const jobTimeout = 10 * time.Second
+
+// stopWriteTimeout ограничивает запись last_seen_at при остановке: она идёт на
+// своём контексте, чтобы истёкший к этому моменту срок остановки сервера её не отменил.
+const stopWriteTimeout = 3 * time.Second
 
 // Timer — отложенный вызов (time.Timer из AfterFunc).
 type Timer interface {
@@ -92,7 +97,9 @@ type Service struct {
 	spawn func(fn func())
 	wg    sync.WaitGroup
 
-	mu      sync.Mutex
+	mu sync.Mutex
+	// users не чистится: записей столько, сколько пользователей подключалось с
+	// запуска (десятки), а кэш last_seen в них нужен снимкам.
 	users   map[int64]*state
 	stopped bool
 }
@@ -228,9 +235,10 @@ func (s *Service) ContactsChanged(ctx context.Context, userIDs []int64) {
 
 // Stop — хук остановки сервера; вызывается после остановки хаба (все
 // соединения уже ушли, у всех идёт пауза). Гасит таймеры, дожидается фоновых
-// задач и одним запросом записывает last_seen_at всем, кто был в сети или в
-// паузе. Событий «вышел» никому не шлёт: соединений уже нет. Повторный вызов
-// ничего не делает.
+// задач и записывает last_seen_at: тем, кто в сети, — время остановки, тем, кто
+// в паузе, — время ухода (обычно один запрос; по одному на каждое время ухода).
+// Запись идёт на своём контексте со сроком stopWriteTimeout. Событий «вышел»
+// никому не шлёт: соединений уже нет. Повторный вызов ничего не делает.
 func (s *Service) Stop(ctx context.Context) error {
 	s.mu.Lock()
 	if s.stopped {
@@ -238,15 +246,20 @@ func (s *Service) Stop(ctx context.Context) error {
 		return nil
 	}
 	s.stopped = true
-	var online []int64
+	now := s.clock.Now()
+	// Кто в сети — уходит сейчас; кто в паузе — ушёл в момент последнего отключения.
+	byTime := make(map[time.Time][]int64)
 	for id, st := range s.users {
+		if !st.online {
+			continue
+		}
+		at := now
 		if st.leaving != nil {
 			st.leaving.timer.Stop()
+			at = st.leaving.at
 			st.leaving = nil
 		}
-		if st.online {
-			online = append(online, id)
-		}
+		byTime[at] = append(byTime[at], id)
 	}
 	s.mu.Unlock()
 
@@ -260,14 +273,24 @@ func (s *Service) Stop(ctx context.Context) error {
 	case <-ctx.Done():
 		logger.Warn(ctx).Msg("presence background jobs did not finish in time")
 	}
-	if len(online) == 0 {
+	if len(byTime) == 0 {
 		return nil
 	}
-	if err := s.lastSeen.SetLastSeen(ctx, online, s.clock.Now()); err != nil {
-		return err
+	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopWriteTimeout)
+	defer cancel()
+	// Обычно один UPDATE (все в сети); по одному на каждое время ухода тех, кто в паузе.
+	saved := 0
+	var errs []error
+	for at, ids := range byTime {
+		slices.Sort(ids)
+		if err := s.lastSeen.SetLastSeen(wctx, ids, at); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		saved += len(ids)
 	}
-	logger.Info(ctx).Int("users", len(online)).Msg("presence last seen saved")
-	return nil
+	logger.Info(ctx).Int("users", saved).Msg("presence last seen saved")
+	return errors.Join(errs...)
 }
 
 // user — состояние пользователя (под s.mu), создаётся при первом обращении.

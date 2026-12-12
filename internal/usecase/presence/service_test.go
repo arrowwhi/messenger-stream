@@ -91,7 +91,10 @@ func (f *fakeStore) Contacts(_ context.Context, userID int64) ([]presence.Contac
 	return out, nil
 }
 
-func (f *fakeStore) SetLastSeen(_ context.Context, ids []int64, at time.Time) error {
+func (f *fakeStore) SetLastSeen(ctx context.Context, ids []int64, at time.Time) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.failSeen {
@@ -410,6 +413,31 @@ func TestStop(t *testing.T) {
 	}
 	if err := e.svc.Stop(ctx); err != nil {
 		t.Fatalf("second Stop: %v", err)
+	}
+}
+
+// Остановка во время паузы: ушедшему пишется время ухода, а не остановки; тем,
+// кто в сети, — время остановки. Истёкший контекст остановки запись не отменяет.
+func TestStopDuringGrace(t *testing.T) {
+	e := newEnv(t)
+	e.svc.Connected(ctx, 1, "c1")
+	e.svc.Connected(ctx, 2, "c2")
+	e.clock.Advance(time.Minute)
+	leftAt := e.clock.now
+	e.svc.Disconnected(ctx, 2)
+	e.clock.Advance(grace / 2)
+	stopAt := e.clock.now
+
+	stopCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := e.svc.Stop(stopCtx); err != nil {
+		t.Fatal(err)
+	}
+	if !e.store.seen[1].Equal(stopAt) {
+		t.Fatalf("online user last seen %v, want stop time %v", e.store.seen[1], stopAt)
+	}
+	if !e.store.seen[2].Equal(leftAt) {
+		t.Fatalf("leaving user last seen %v, want leave time %v", e.store.seen[2], leftAt)
 	}
 }
 
