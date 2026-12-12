@@ -406,3 +406,24 @@ func TestAcceptWhileCallerLost(t *testing.T) {
 		t.Errorf("lost after answer = %+v", ev)
 	}
 }
+
+// Вызов приняли, пока звонящий был без связи, и вызываемый положил трубку
+// раньше, чем звонящий вернулся: hangup без разговора.
+func TestHangupWhileCallerLostBeforeAnswer(t *testing.T) {
+	s := NewCallStore()
+	mustInvite(t, s, directC, 1, 2, "c1")
+	s.ConnectionLost("c1", t0)
+	if _, err := accept(s, callID(3), 2, "c2", t0.Add(5*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.Leave("c2", callID(3), t0.Add(10*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantKinds(t, res.Events, "PeerLeft,CallEnded")
+	ev := endedOf(t, res.Events)
+	if ev.Reason != call.EndHangup || !ev.Missed || ev.Ringing || ev.MissedReason != call.EndCancelled || ev.HasConversation() {
+		t.Errorf("hangup before caller returned = %+v", ev)
+	}
+	checkIndexes(t, s)
+}

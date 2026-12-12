@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -237,13 +238,6 @@ func (s *CallStore) ExpireLost(now time.Time) []call.Result {
 				break // комната закрылась: остальные удерживаемые — в Remaining
 			}
 			events = s.removeAndClose(events, r, p, call.LeftLost, r.LostEndReason(), now)
-			if s.rooms[r.ID] == nil && lostBeforeAnswer(r, p) {
-				// Вызов приняли, пока место было без связи, и оно не вернулось:
-				// разговора не было.
-				ev := events[len(events)-1].(call.CallEnded)
-				ev.Missed, ev.MissedReason = true, call.EndCancelled
-				events[len(events)-1] = ev
-			}
 		}
 		out = append(out, s.result(r, events))
 	}
@@ -543,7 +537,14 @@ func (s *CallStore) removeAndClose(
 	if !r.ShouldClose() {
 		return events
 	}
-	return s.closeRoom(events, r, p.UserID, endReason, now)
+	ev := s.dropRoom(r, p.UserID, endReason, now)
+	if lostBeforeAnswer(r, p) || slices.ContainsFunc(ev.Remaining, func(q call.Peer) bool { return lostBeforeAnswer(r, q) }) {
+		// Вызов приняли, пока одно из мест было без связи, и оно так и не
+		// вернулось (ушло по таймауту или второй положил трубку раньше):
+		// разговора не было. Причина в кадре остаётся, длительности нет.
+		ev.Missed, ev.MissedReason = true, call.EndCancelled
+	}
+	return append(events, ev)
 }
 
 // closeRoom удаляет комнату из всех индексов и добавляет CallEnded.

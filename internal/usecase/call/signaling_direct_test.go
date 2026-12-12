@@ -395,3 +395,27 @@ func TestSignalingAcceptWhileCallerLost(t *testing.T) {
 	}
 	e.wantRecords(t, missed(20, 1, chat.MissedCancelled))
 }
+
+// Вызов приняли, пока звонящий был без связи, и вызываемый положил трубку до
+// его возвращения: call.ended {hangup} без длительности, call_missed {cancelled}.
+func TestSignalingHangupWhileCallerLost(t *testing.T) {
+	e := newSigEnv(t, nil)
+	id := e.invite(t, 20, 1, "c1")
+	e.sig.ConnectionLost(ctxTest, "c1")
+	e.clock.advance(5 * time.Second)
+	if err := e.accept(id, 2, "c2"); err != nil {
+		t.Fatal(err)
+	}
+	e.pub.take()
+
+	e.clock.advance(10 * time.Second)
+	if err := e.sig.Leave(ctxTest, "c2", id); err != nil {
+		t.Fatal(err)
+	}
+	log := e.pub.take()
+	wantSent(t, log, "c2: PeerLeft{left}", "c2: CallEnded{hangup}", members+": SummaryChanged{null}")
+	if ev := log[1].event.(call.CallEnded); ev.HasConversation() {
+		t.Errorf("call.ended must have no duration: %+v", ev)
+	}
+	e.wantRecords(t, missed(20, 1, chat.MissedCancelled))
+}
