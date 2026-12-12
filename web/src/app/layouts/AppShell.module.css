@@ -141,3 +141,25 @@
     display: none;
   }
 }
+
+/*
+ * Низкий экран (телефон в альбомной ориентации): во время звонка и входящего вызова
+ * список чатов скрыт — звонок занимает всё окно (DESIGN.md §1.4).
+ */
+@media (max-height: 499px) {
+  .shell[data-call-focus] {
+    grid-template-areas:
+      'callbar'
+      'work';
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .shell[data-call-focus] .list {
+    display: none;
+  }
+
+  .shell[data-call-focus] .work {
+    display: flex;
+    grid-area: work;
+  }
+}

@@ -131,9 +131,11 @@ const LEAVE_TIMEOUT_MS = 2_000
 const LOST_JOIN_WINDOW_MS = 10_000
 
 /**
- * Отправленный движком `call.join`. Сервер отвечает на команды по порядку: `ack`, затем
- * `call.state` (или `error`), поэтому `call.state` относится к самому раннему записанному
- * входу, на который пришёл ack. Вход «брошен», если с его отправки поколение сменилось.
+ * Отправленный движком `call.join`. Порядок ответов сервера не важен: `ack` и `call.state`
+ * могут прийти в любом порядке (PROTOCOL.md описывает `ack` → `call.state`, а сервер шлёт
+ * `call.state` раньше `ack`). `call.state` относится к самому раннему ещё не сопоставленному
+ * входу в тот же звонок (ждущему ответа или с ack); поздний `ack` к уже сопоставленному
+ * входу ничего не меняет. Вход «брошен», если с его отправки поколение сменилось.
  */
 interface JoinRecord {
   gen: number
@@ -142,6 +144,8 @@ interface JoinRecord {
   isRejoin: boolean
   /** `pending` — ждём ответ; `acked` — ack пришёл, ждём call.state; `lost` — отклонён без кода. */
   status: 'pending' | 'acked' | 'lost'
+  /** `call.state` по этому входу уже пришёл (ack может прийти позже — его пропускаем). */
+  matched: boolean
   callId: string | null
   lostAt: number
   /** call.leave по этому входу уже отправлен. */
@@ -153,12 +157,13 @@ function targetKey(t: JoinTarget): string {
 }
 
 /**
- * Может ли `call.state` быть запоздалым ответом на `call.join`, отклонённый без кода. Вход в
- * чат — только `call.state` того же чата: звонок из другого чата (личный вызов Ф11) — не наш.
- * Гостевой вход — только `call.state`, где мы гость: гость не может войти мимо движка (личные
- * вызовы ему недоступны), а пользователь гостем не бывает.
+ * Может ли `call.state` быть ответом на этот `call.join`. С известным `call_id` (из ack) — только
+ * тот же звонок. Иначе вход в чат — только `call.state` того же чата: звонок из другого чата
+ * (личный вызов Ф11) — не наш. Гостевой вход — только `call.state`, где мы гость: гость не может
+ * войти мимо движка (личные вызовы ему недоступны), а пользователь гостем не бывает.
  */
-function lostJoinMatches(rec: JoinRecord, st: CallState): boolean {
+function joinMatches(rec: JoinRecord, st: CallState): boolean {
+  if (rec.callId !== null) return rec.callId === st.call_id
   if (rec.key === 'guest') {
     return st.peers.find((p) => p.peer_id === st.self_peer_id)?.is_guest === true
   }
@@ -468,6 +473,7 @@ class Engine implements CallEngine {
       key: targetKey(target),
       isRejoin,
       status: 'pending',
+      matched: false,
       callId: null,
       lostAt: 0,
       released: false,
@@ -477,6 +483,11 @@ class Engine implements CallEngine {
     this.joins.push(rec)
     try {
       const ack = await this.sig.request('call.join', payload)
+      if (rec.matched) {
+        // call.state пришёл раньше ack: вход уже обработан (принят или брошен) в onState.
+        this.forgetJoin(rec)
+        return
+      }
       rec.status = 'acked'
       rec.callId = ack.call_id ?? null
       if (gen !== this.gen) {
@@ -486,6 +497,11 @@ class Engine implements CallEngine {
       }
       if (ack.call_id && !this.callId) this.callId = ack.call_id
     } catch (e) {
+      if (rec.matched) {
+        // call.state уже пришёл: мы в звонке, потерян только ack.
+        this.forgetJoin(rec)
+        return
+      }
       const code = signalingErrorCode(e)
       if (code || !wasOpen) this.forgetJoin(rec)
       else {
@@ -517,20 +533,25 @@ class Engine implements CallEngine {
   }
 
   /**
-   * `call.state`, пришедший в ответ на наш `call.join`: самый ранний вход с ack, иначе —
-   * самый ранний отклонённый без кода в пределах окна и в тот же звонок. `null` — вход сделал
-   * не движок (Ф11).
+   * `call.state`, пришедший в ответ на наш `call.join`: самый ранний ещё не сопоставленный вход
+   * в тот же звонок — ждущий ответа или с ack (порядок `ack` / `call.state` любой), иначе —
+   * самый ранний отклонённый без кода в пределах окна. `null` — вход сделал не движок (Ф11).
+   * Вход без ack остаётся в списке помеченным (`matched`), чтобы его поздний ack пропустить.
    */
   private takeJoinFor(st: CallState): JoinRecord | null {
     const now = Date.now()
     this.joins = this.joins.filter(
       (r) => r.status !== 'lost' || now - r.lostAt < LOST_JOIN_WINDOW_MS,
     )
+    const open = this.joins.filter((r) => !r.matched)
     const rec =
-      this.joins.find((r) => r.status === 'acked') ??
-      this.joins.find((r) => r.status === 'lost' && lostJoinMatches(r, st)) ??
+      open.find((r) => r.status !== 'lost' && joinMatches(r, st)) ??
+      open.find((r) => r.status === 'lost' && joinMatches(r, st)) ??
       null
-    if (rec) this.forgetJoin(rec)
+    if (!rec) return null
+    rec.matched = true
+    rec.callId = st.call_id
+    if (rec.status !== 'pending') this.forgetJoin(rec)
     return rec
   }
 
@@ -544,7 +565,8 @@ class Engine implements CallEngine {
     const entering =
       this.callId === callId ||
       this.joins.some(
-        (r) => r !== rec && r.gen === this.gen && r.status !== 'lost' && r.key === rec.key,
+        (r) =>
+          r !== rec && r.gen === this.gen && !r.matched && r.status !== 'lost' && r.key === rec.key,
       )
     if (entering) return
     rec.released = true
@@ -1352,6 +1374,10 @@ class Engine implements CallEngine {
     this.leaving = false
     this.joinInFlight = false
     this.rejoinPending = false
+    // Сопоставленные входы закрыты: до следующего входа они доживать не должны (их поздний
+    // ack узнаётся по флагу на самой записи). Несопоставленные остаются — их call.state ещё
+    // придёт, и место брошенного входа нужно освободить.
+    this.joins = this.joins.filter((r) => !r.matched)
   }
 
   // =================== служебное ===================

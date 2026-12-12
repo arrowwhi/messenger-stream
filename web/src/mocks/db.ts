@@ -126,6 +126,9 @@ function visibleTo(chat: SeedChat, viewerId: number): boolean {
   return true
 }
 
+/** Источник идущих звонков для `Chat.call`; подставной сервер звонков задаёт его сам. */
+let callOf: (chatId: number) => S['CallSummary'] | null = () => null
+
 function toChat(chat: SeedChat, viewerId: number): S['Chat'] {
   const messages = chatMessages(chat.id)
   const last = messages.at(-1)
@@ -150,8 +153,8 @@ function toChat(chat: SeedChat, viewerId: number): S['Chat'] {
     unread_count: messages.filter((m) => m.id > myRead && m.author_id !== viewerId).length,
     my_last_read_message_id: myRead,
     others_last_read_message_id: othersRead,
-    // Звонков подставной сервер пока не ведёт.
-    call: null,
+    // Идущий звонок — из подставного сервера звонков (mocks/ws/calls.ts), общего для вкладок.
+    call: callOf(chat.id),
     created_at: chat.createdAt,
   }
 }
@@ -232,6 +235,11 @@ export const db = {
   reset(scenario: Scenario = 'default'): void {
     state = load(scenario)
     bus.emit('db.reset', { scenario })
+  },
+
+  /** Откуда брать `Chat.call` (подставной сервер звонков, mocks/ws/calls.ts). */
+  setCallSource(source: (chatId: number) => S['CallSummary'] | null): void {
+    callOf = source
   },
 
   currentUserId(): number | null {

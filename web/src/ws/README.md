@@ -132,7 +132,11 @@ callChannel.status(); callChannel.subscribeStatus((s) => …)
 сервер слушает `mocks/bus.ts` и строит кадры глазами `db.currentUserId()`: сообщение,
 реакция, прочтение, создание/изменение/удаление чата; `db.reset` — обрыв и новый `ready`;
 выход пользователя — закрытие 4401. На `ping` отвечает `pong`, на команды с `id` — `ack`
-или `error` (звонков в подставном мире нет: `call.join`/`call.invite` → `not_found`).
+или `error`. Команды `call.*` пользователя ведёт `mocks/ws/calls.ts`: комнаты `MockRoom`
+(`rtc/dev/room.ts`) по чатам, общие для вкладок через Web Lock + `BroadcastChannel` — вкладки
+с разными пользователями звонят друг другу (группа, личный вызов, `busy`, `no_answer`,
+`call.summary`, `ready.calls` / `ready.ringing`, `call.chat`). Кадры сокета доставляются по
+одному на задачу, как у настоящего WebSocket. У гостя звонков в подставном мире нет.
 
 Внизу справа — dev-панель: статус соединения и кнопки сценариев (собеседник написал,
 реакция, прочитал, печатает, входящий вызов, обрыв 1006, сессия 4401, лимит 4429, гость,
@@ -145,7 +149,7 @@ __ws.status() // { kind: 'open' }
 __ws.scenarios.peerMessage() // собеседник пишет в открытый (или верхний) чат
 __ws.scenarios.drop() // обрыв 1006 → reconnecting → open (recovered: true)
 __ws.scenarios.authLost() // 4401 → экран входа с тостом «Сессия истекла»
-__ws.scenarios.incomingCall() // call.ring в личном чате
+__ws.scenarios.incomingCall() // call.ring в личном чате (вызывающий — «призрак», без комнаты)
 __ws.transport.set('real') // настоящий WebSocket через прокси Vite (перезагрузит страницу)
 ```
 
