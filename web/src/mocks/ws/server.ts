@@ -19,6 +19,7 @@ import type {
 } from '../../api/generated/ws'
 import { bus } from '../bus'
 import { db, withViewer } from '../db'
+import { guests, type MockGuestSession } from '../guests'
 import { contactsOf, presenceUser, resetPresence, setOnline, snapshotFor } from './presence'
 import type { MockPath, MockServerSide, MockSocket } from './socket'
 
@@ -113,8 +114,46 @@ function ringPayload(r: Ring) {
   }
 }
 
-/** Ready гостя: своё место и «свой звонок» (подставной, звонков в моке нет). */
+/**
+ * Ready гостя: своё место и «свой звонок». Токен, выданный подставным REST
+ * (`POST /api/guest/{token}/session`, mocks/guests.ts), — с именем и звонком этой
+ * сессии; любой другой (сценарий «Гость» панели) — безымянный гость в первой группе.
+ */
 function readyForGuest(token: string): ReadyPayload {
+  const issued = guests.session(token)
+  return issued ? readyForIssuedGuest(issued) : readyForAnyGuest(token)
+}
+
+function readyForIssuedGuest(session: MockGuestSession): ReadyPayload {
+  const now = new Date().toISOString()
+  const { chatId, participants } = guests.callOf(session)
+  const self = {
+    peer_id: session.peer.peer_id,
+    user_id: null,
+    name: session.peer.name,
+    is_guest: true,
+  }
+  const all = [...participants, self]
+  const call: CallSummary = {
+    call_id: session.callId,
+    chat_id: chatId,
+    kind: 'group',
+    count: all.length,
+    capacity: 5,
+    // maxItems: 5 в схеме WS даёт кортеж; список уже не длиннее пяти (mocks/guests.ts).
+    participants: all.slice(0, 5) as CallSummary['participants'],
+    started_at: now,
+  }
+  return {
+    user_id: null,
+    peer: session.peer,
+    server_time: now,
+    calls: [call],
+    ringing: [],
+  }
+}
+
+function readyForAnyGuest(token: string): ReadyPayload {
   const now = new Date().toISOString()
   const someone = db.users()[0]
   const group = someone ? db.chats(someone.id).find((c) => c.type === 'group') : undefined
@@ -249,7 +288,8 @@ function handle(conn: Connection, frame: ClientMessage): void {
 function authGuest(conn: Connection, token: string): void {
   if (conn.guestTimer) clearTimeout(conn.guestTimer)
   conn.guestTimer = null
-  if (!token || token === BAD_GUEST_TOKEN) {
+  // Погасший токен (звонок закончился, mocks/guests.ts) — тоже 4401, как у сервера.
+  if (!token || token === BAD_GUEST_TOKEN || guests.isDead(token)) {
     close(conn, 4401, 'guest token invalid')
     return
   }
@@ -375,6 +415,27 @@ export function setPresence(userId: number, online: boolean): boolean {
     if (contactsOf(c.userId!).includes(userId)) send(c, { type: 'presence.changed', payload })
   }
   return true
+}
+
+/** Принятые соединения гостей: токен и отправка кадра. */
+function guestConnections(): Connection[] {
+  return [...connections.values()].filter((c) => c.ready && c.guestToken !== null)
+}
+
+/** Кадр гостям с токеном `guestToken` (все, если не задан). */
+export function sendToGuests(frame: ServerMessage, guestToken?: string): number {
+  const targets = guestConnections().filter(
+    (c) => guestToken === undefined || c.guestToken === guestToken,
+  )
+  for (const c of targets) send(c, frame)
+  return targets.length
+}
+
+/** Закрыть соединения гостей кодом `code`. */
+export function closeGuests(code: number, reason = ''): number {
+  const targets = guestConnections()
+  for (const c of targets) close(c, code, reason)
+  return targets.length
 }
 
 export function connectionCount(): number {

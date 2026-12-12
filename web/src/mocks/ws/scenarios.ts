@@ -5,8 +5,17 @@
 import type { Emoji } from '../../api/generated/ws'
 import { ws } from '../../ws'
 import { db } from '../db'
+import { guests } from '../guests'
 import { contactsOf, isOnline } from './presence'
-import { BAD_GUEST_TOKEN, closeAll, ring, sendToUser, setPresence } from './server'
+import {
+  BAD_GUEST_TOKEN,
+  closeAll,
+  closeGuests,
+  ring,
+  sendToGuests,
+  sendToUser,
+  setPresence,
+} from './server'
 import { setTransport, transport, type Transport } from './socket'
 
 const PHRASES = [
@@ -150,6 +159,34 @@ export const scenarios = {
   /** Гость с неверным токеном — закрытие 4401. */
   guestBadToken(): void {
     ws.connectGuest(BAD_GUEST_TOKEN)
+  },
+
+  /**
+   * Звонок по гостевой ссылке закончился (`/g/demo` по умолчанию): гостям — `call.ended`,
+   * ссылка и токены гаснут (переподключение — 4401, превью — 404).
+   */
+  guestCallEnded(link = 'demo'): void {
+    for (const { guestToken, callId, chatId } of guests.end(link)) {
+      sendToGuests(
+        { type: 'call.ended', payload: { call_id: callId, chat_id: chatId, reason: 'ended' } },
+        guestToken,
+      )
+    }
+  },
+
+  /** Гость вытеснен вторым соединением с тем же токеном (4409). */
+  guestReplaced(): void {
+    closeGuests(4409, 'replaced')
+  },
+
+  /** Отозвать гостевую ссылку: вошедшие остаются, новый вход — 404. */
+  guestRevokeLink(link = 'demo'): void {
+    guests.revoke(link)
+  },
+
+  /** Гостевые ссылки снова как в начале (отозванные и закончившиеся работают). */
+  guestResetLinks(): void {
+    guests.reset()
   },
 
   /** Вернуться к соединению пользователя (после сценария гостя). */

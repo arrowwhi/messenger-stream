@@ -20,6 +20,10 @@ const BUTTONS: { label: string; scenario: ScenarioName }[] = [
   { label: 'Лимит 4429', scenario: 'rateLimited' },
   { label: 'Гость', scenario: 'guest' },
   { label: 'Гость: плохой токен', scenario: 'guestBadToken' },
+  { label: 'Гость: звонок закончился', scenario: 'guestCallEnded' },
+  { label: 'Гость: вытеснен 4409', scenario: 'guestReplaced' },
+  { label: 'Гость: отозвать ссылку', scenario: 'guestRevokeLink' },
+  { label: 'Гость: сбросить ссылки', scenario: 'guestResetLinks' },
   { label: 'Пользователь', scenario: 'user' },
 ]
 
