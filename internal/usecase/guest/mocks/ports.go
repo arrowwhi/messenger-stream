@@ -12,7 +12,6 @@ package mocks
 import (
 	context "context"
 	reflect "reflect"
-	time "time"
 
 	call "github.com/arrowwhi/messenger-stream/internal/domain/call"
 	chat "github.com/arrowwhi/messenger-stream/internal/domain/chat"
@@ -156,20 +155,6 @@ func (m *MockGuestTokenStore) CallIDs() []call.ID {
 func (mr *MockGuestTokenStoreMockRecorder) CallIDs() *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CallIDs", reflect.TypeOf((*MockGuestTokenStore)(nil).CallIDs))
-}
-
-// DeleteExpired mocks base method.
-func (m *MockGuestTokenStore) DeleteExpired(now time.Time) int {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "DeleteExpired", now)
-	ret0, _ := ret[0].(int)
-	return ret0
-}
-
-// DeleteExpired indicates an expected call of DeleteExpired.
-func (mr *MockGuestTokenStoreMockRecorder) DeleteExpired(now any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteExpired", reflect.TypeOf((*MockGuestTokenStore)(nil).DeleteExpired), now)
 }
 
 // Issue mocks base method.

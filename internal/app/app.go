@@ -320,8 +320,7 @@ func runSessionCleanup(ctx context.Context, c sessionCleaner, interval time.Dura
 	}
 }
 
-// guestCleanupInterval — как часто убирать истёкшие токены гостей и токены
-// закрытых комнат. Погасший токен и так не проходит проверку; уборка лишь
+// guestCleanupInterval — как часто убирать токены гостей закрытых комнат. Погасший токен и так не проходит проверку; уборка лишь
 // освобождает память.
 const guestCleanupInterval = time.Minute
 

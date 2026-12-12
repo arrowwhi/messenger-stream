@@ -2,7 +2,6 @@ package ws
 
 import (
 	"crypto/sha256"
-	"sync"
 	"testing"
 	"time"
 
@@ -13,21 +12,14 @@ import (
 )
 
 // guest.auth через настоящую проверку токенов (usecase guest.Sessions поверх
-// хранилищ в памяти): действующий токен проходит, неизвестный, истёкший и
-// токен закрытой комнаты — 4401.
+// хранилищ в памяти): действующий токен проходит, неизвестный и токен
+// закрытой комнаты — 4401.
 func TestGuest_AuthWithGuestSessions(t *testing.T) {
 	ctx := testCtx(t)
 	rooms := memory.NewCallStore()
 	tokens := memory.NewGuestTokenStore()
-	var (
-		mu    sync.Mutex
-		clock = time.Now()
-	)
-	sessions, err := guest.NewSessions(guest.SessionsDeps{Rooms: rooms, Tokens: tokens, Now: func() time.Time {
-		mu.Lock()
-		defer mu.Unlock()
-		return clock
-	}})
+	clock := time.Now()
+	sessions, err := guest.NewSessions(guest.SessionsDeps{Rooms: rooms, Tokens: tokens})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,17 +32,12 @@ func TestGuest_AuthWithGuestSessions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	issue := func(token string, peer call.PeerID, ttl time.Duration) {
-		t.Helper()
-		if err := tokens.Issue(call.GuestSession{
-			TokenHash: sha256.Sum256([]byte(token)), PeerID: peer, Name: "Катя", CallID: res.Room.ID,
-			CreatedAt: clock, ExpiresAt: clock.Add(ttl),
-		}); err != nil {
-			t.Fatal(err)
-		}
+	if err := tokens.Issue(call.GuestSession{
+		TokenHash: sha256.Sum256([]byte("valid-token")), PeerID: "guest-peer-0000001", Name: "Катя",
+		CallID: res.Room.ID, CreatedAt: clock,
+	}); err != nil {
+		t.Fatal(err)
 	}
-	issue("valid-token", "guest-peer-0000001", time.Hour)
-	issue("short-token", "guest-peer-0000002", time.Minute)
 
 	// Действующий токен: ready с местом гостя и его звонком.
 	ok := dial(ctx, t, env.url+"/ws/guest", "")
@@ -70,12 +57,6 @@ func TestGuest_AuthWithGuestSessions(t *testing.T) {
 		expectClose(ctx, t, c, dto.CloseUnauthorized)
 	}
 	reject("unknown-token")
-
-	// Истёкший токен.
-	mu.Lock()
-	clock = clock.Add(time.Minute)
-	mu.Unlock()
-	reject("short-token")
 
 	// Комната закрылась — токен её гостя больше не действует.
 	if _, err := rooms.Leave("u1", res.Room.ID, clock); err != nil {

@@ -125,7 +125,7 @@ func newGuestEnvURL(t *testing.T, baseURL string) *guestEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.sessions, err = guest.NewSessions(guest.SessionsDeps{Rooms: e.rooms, Tokens: e.tokens, Now: now})
+	e.sessions, err = guest.NewSessions(guest.SessionsDeps{Rooms: e.rooms, Tokens: e.tokens})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -357,10 +357,9 @@ func TestAPI_GuestSessionFlow(t *testing.T) {
 	expectError(t, do(e.h, call{method: http.MethodPost, target: sessionPath, body: `{"name":"Лена"}`}),
 		http.StatusConflict, "room_full")
 
-	// Срок токена вышел — 401.
-	e.advance(guest.DefaultTokenTTL)
-	expectError(t, do(e.h, call{method: http.MethodGet, target: "/api/calls/ice", bearer: sess.GuestToken}),
-		http.StatusUnauthorized, "unauthorized")
+	// Срока у токена нет: через двое суток он действует, пока идёт звонок.
+	e.advance(48 * time.Hour)
+	iceOK(t, do(e.h, call{method: http.MethodGet, target: "/api/calls/ice", bearer: sess.GuestToken}))
 }
 
 func TestAPI_GuestTokenDiesWithRoom(t *testing.T) {

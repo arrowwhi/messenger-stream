@@ -2,7 +2,6 @@ package memory
 
 import (
 	"sync"
-	"time"
 
 	"github.com/arrowwhi/messenger-stream/internal/domain/call"
 )
@@ -11,8 +10,8 @@ import (
 // SHA-256 токена → сессия, с индексами по месту и по звонку. Сам токен не
 // хранится. Все операции — под одним мьютексом; наружу отдаются копии.
 //
-// Память — около 250 байт на сессию; сессии живут не дольше срока токена и
-// звонка (уборку вызывает usecase guest).
+// Память — около 250 байт на сессию; сессии живут не дольше звонка (уборку
+// токенов закрытых комнат вызывает usecase guest).
 type GuestTokenStore struct {
 	mu     sync.Mutex
 	byHash map[[32]byte]call.GuestSession
@@ -90,20 +89,6 @@ func (s *GuestTokenStore) RevokeCall(callID call.ID) int {
 	n := 0
 	for hash := range s.byCall[callID] {
 		if s.remove(hash) {
-			n++
-		}
-	}
-	return n
-}
-
-// DeleteExpired — см. call.GuestTokenStore.
-func (s *GuestTokenStore) DeleteExpired(now time.Time) int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	n := 0
-	for hash, gs := range s.byHash {
-		if !gs.ExpiresAt.After(now) && s.remove(hash) {
 			n++
 		}
 	}

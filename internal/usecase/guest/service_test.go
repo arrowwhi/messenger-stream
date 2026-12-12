@@ -68,7 +68,7 @@ func newEnv(t *testing.T) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sessions, err := guest.NewSessions(guest.SessionsDeps{Rooms: e.rooms, Tokens: e.tokens, Now: nowFn})
+	sessions, err := guest.NewSessions(guest.SessionsDeps{Rooms: e.rooms, Tokens: e.tokens})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -305,7 +305,7 @@ func TestCreateSession(t *testing.T) {
 		t.Errorf("session = %+v", s)
 	}
 	if issued.TokenHash != sha256.Sum256([]byte(s.Token)) || issued.CallID != callA || issued.Name != "Катя" ||
-		!issued.CreatedAt.Equal(now) || !issued.ExpiresAt.Equal(now.Add(guest.DefaultTokenTTL)) {
+		!issued.CreatedAt.Equal(now) {
 		t.Errorf("issued = %+v", issued)
 	}
 	want := call.Peer{ID: issued.PeerID, IsGuest: true, Name: "Катя", MicAvailable: true, JoinedAt: now}
@@ -366,7 +366,7 @@ func TestAuthenticateGuest(t *testing.T) {
 	hash := sha256.Sum256([]byte(token))
 	gs := call.GuestSession{
 		TokenHash: hash, PeerID: "new-guest-peer-001", Name: "Катя", CallID: callA,
-		CreatedAt: now, ExpiresAt: now.Add(time.Hour),
+		CreatedAt: now,
 	}
 
 	// До входа в комнату — место из сессии.
@@ -379,6 +379,15 @@ func TestAuthenticateGuest(t *testing.T) {
 	if p.Peer.ID != gs.PeerID || !p.Peer.IsGuest || p.Peer.Name != "Катя" || p.Call.CallID != callA || len(p.Call.Participants) != 3 {
 		t.Errorf("principal = %+v", p)
 	}
+
+	// Срока у токена нет: выданный двое суток назад действует, пока идёт звонок.
+	*e.clock = now.Add(48 * time.Hour)
+	e.tokens.EXPECT().Lookup(hash).Return(gs, true)
+	e.rooms.EXPECT().Snapshot(callA).Return(groupRoom(nil), true)
+	if _, err := e.sessions.AuthenticateGuest(ctxTest, token); err != nil {
+		t.Errorf("old token of a live call: %v", err)
+	}
+	*e.clock = now
 
 	// Гость уже в комнате — его место из комнаты.
 	gs.PeerID = "guest-peer-0000001"
@@ -393,7 +402,7 @@ func TestAuthenticateGuestRejects(t *testing.T) {
 	e := newEnv(t)
 	const token = "guest-token"
 	hash := sha256.Sum256([]byte(token))
-	gs := call.GuestSession{TokenHash: hash, PeerID: "guest-peer-0000001", CallID: callA, CreatedAt: now, ExpiresAt: now.Add(time.Hour)}
+	gs := call.GuestSession{TokenHash: hash, PeerID: "guest-peer-0000001", CallID: callA, CreatedAt: now}
 
 	if _, err := e.sessions.AuthenticateGuest(ctxTest, ""); !errors.Is(err, user.ErrUnauthorized) {
 		t.Errorf("empty token: %v", err)
@@ -402,15 +411,6 @@ func TestAuthenticateGuestRejects(t *testing.T) {
 	if _, err := e.sessions.AuthenticateGuest(ctxTest, token); !errors.Is(err, user.ErrUnauthorized) {
 		t.Errorf("unknown token: %v", err)
 	}
-
-	// Срок вышел ровно сейчас — токен удаляется.
-	*e.clock = gs.ExpiresAt
-	e.tokens.EXPECT().Lookup(hash).Return(gs, true)
-	e.tokens.EXPECT().Revoke(hash).Return(true)
-	if _, err := e.sessions.AuthenticateGuest(ctxTest, token); !errors.Is(err, user.ErrUnauthorized) {
-		t.Errorf("expired token: %v", err)
-	}
-	*e.clock = now
 
 	// Комната закрылась или не в active — гаснут все токены звонка.
 	ringing := groupRoom(nil)
@@ -444,13 +444,12 @@ func TestSessionsRevokeAndCleanup(t *testing.T) {
 	}
 
 	closed, alive := call.ID{0xc}, callA
-	e.tokens.EXPECT().DeleteExpired(now).Return(1)
 	e.tokens.EXPECT().CallIDs().Return([]call.ID{closed, alive})
 	e.rooms.EXPECT().Snapshot(closed).Return(call.Snapshot{}, false)
 	e.rooms.EXPECT().Snapshot(alive).Return(groupRoom(nil), true)
 	e.tokens.EXPECT().RevokeCall(closed).Return(3)
-	if n := e.sessions.Cleanup(ctxTest); n != 4 {
-		t.Errorf("Cleanup = %d, want 4", n)
+	if n := e.sessions.Cleanup(ctxTest); n != 3 {
+		t.Errorf("Cleanup = %d, want 3", n)
 	}
 }
 

@@ -22,10 +22,6 @@ import (
 //go:generate go run go.uber.org/mock/mockgen@v0.6.0 -destination=mocks/realtime.go -package=mocks github.com/arrowwhi/messenger-stream/internal/domain/realtime Publisher
 
 const (
-	// DefaultTokenTTL — абсолютный срок токена гостя: звонок дольше суток —
-	// исключение, а погасший токен лишь просит гостя войти заново.
-	DefaultTokenTTL = 24 * time.Hour
-
 	// linkTokenBytes — случайных байт в токене ссылки: 18 байт дают 24
 	// символа base64url (шаблон контракта ^[A-Za-z0-9_-]{16,64}$).
 	linkTokenBytes = 18
@@ -71,8 +67,8 @@ type Principal struct {
 	Call call.Summary
 }
 
-// Deps — зависимости сервиса. Now, Random и TokenTTL можно не задавать: по
-// умолчанию time.Now, crypto/rand.Reader и DefaultTokenTTL.
+// Deps — зависимости сервиса. Now и Random можно не задавать: по умолчанию
+// time.Now и crypto/rand.Reader.
 type Deps struct {
 	Rooms   call.GuestRooms
 	Tokens  call.GuestTokenStore
@@ -85,7 +81,6 @@ type Deps struct {
 	PublicURL string
 	Now       func() time.Time
 	Random    io.Reader
-	TokenTTL  time.Duration
 }
 
 // Service — гостевые ссылки, страница входа гостя и выдача гостевых сессий.
@@ -98,7 +93,6 @@ type Service struct {
 	publicURL string
 	now       func() time.Time
 	random    io.Reader
-	ttl       time.Duration
 
 	// publishMu упорядочивает рассылку call.guest_link: «перечитать снимок и
 	// поставить кадр в очереди» выполняется целиком, поэтому последний
@@ -125,16 +119,12 @@ func NewService(d Deps) (*Service, error) {
 		publicURL: strings.TrimRight(d.PublicURL, "/"),
 		now:       d.Now,
 		random:    d.Random,
-		ttl:       d.TokenTTL,
 	}
 	if s.now == nil {
 		s.now = time.Now
 	}
 	if s.random == nil {
 		s.random = rand.Reader
-	}
-	if s.ttl <= 0 {
-		s.ttl = DefaultTokenTTL
 	}
 	return s, nil
 }
@@ -238,14 +228,12 @@ func (s *Service) CreateSession(_ context.Context, linkToken, name string) (Sess
 	if err != nil {
 		return Session{}, fmt.Errorf("guest peer id: %w", err)
 	}
-	now := s.now()
 	gs := call.GuestSession{
 		TokenHash: hashToken(token),
 		PeerID:    call.PeerID(peerID),
 		Name:      name,
 		CallID:    snap.ID,
-		CreatedAt: now,
-		ExpiresAt: now.Add(s.ttl),
+		CreatedAt: s.now(),
 	}
 	if err := s.tokens.Issue(gs); err != nil {
 		return Session{}, err
@@ -303,11 +291,10 @@ func (s *Service) randomString(n int) (string, error) {
 	return base64.RawURLEncoding.EncodeToString(b), nil
 }
 
-// SessionsDeps — зависимости Sessions; Now по умолчанию time.Now.
+// SessionsDeps — зависимости Sessions.
 type SessionsDeps struct {
 	Rooms  call.GuestRooms
 	Tokens call.GuestTokenStore
-	Now    func() time.Time
 }
 
 // Sessions — проверка и жизнь токенов гостей. Отделена от Service, потому
@@ -316,7 +303,6 @@ type SessionsDeps struct {
 type Sessions struct {
 	rooms  call.GuestRooms
 	tokens call.GuestTokenStore
-	now    func() time.Time
 }
 
 // NewSessions собирает проверку токенов.
@@ -324,16 +310,13 @@ func NewSessions(d SessionsDeps) (*Sessions, error) {
 	if d.Rooms == nil || d.Tokens == nil {
 		return nil, errors.New("guest: rooms and tokens are required")
 	}
-	s := &Sessions{rooms: d.Rooms, tokens: d.Tokens, now: d.Now}
-	if s.now == nil {
-		s.now = time.Now
-	}
-	return s, nil
+	return &Sessions{rooms: d.Rooms, tokens: d.Tokens}, nil
 }
 
-// AuthenticateGuest проверяет токен гостя: сессия есть, срок не вышел, звонок
-// идёт. Иначе — user.ErrUnauthorized (REST 401, WS 4401); погасшая сессия
-// заодно удаляется.
+// AuthenticateGuest проверяет токен гостя: сессия есть и её звонок идёт.
+// Срока у токена нет — он действует до конца звонка (или до отзыва). Иначе —
+// user.ErrUnauthorized (REST 401, WS 4401); токены закрытой комнаты заодно
+// удаляются.
 func (s *Sessions) AuthenticateGuest(_ context.Context, token string) (Principal, error) {
 	if token == "" {
 		return Principal{}, user.ErrUnauthorized
@@ -341,10 +324,6 @@ func (s *Sessions) AuthenticateGuest(_ context.Context, token string) (Principal
 	hash := hashToken(token)
 	gs, ok := s.tokens.Lookup(hash)
 	if !ok {
-		return Principal{}, user.ErrUnauthorized
-	}
-	if !gs.ExpiresAt.After(s.now()) {
-		s.tokens.Revoke(hash)
 		return Principal{}, user.ErrUnauthorized
 	}
 	snap, ok := s.rooms.Snapshot(gs.CallID)
@@ -377,10 +356,11 @@ func (s *Sessions) RevokeCall(_ context.Context, callID call.ID) int {
 	return s.tokens.RevokeCall(callID)
 }
 
-// Cleanup удаляет истёкшие токены и токены закрытых комнат; возвращает число
-// удалённых. Вызывается периодически (internal/app).
+// Cleanup удаляет токены закрытых комнат и возвращает их число. Вызывается
+// периодически (internal/app): погасший токен и так не проходит проверку,
+// уборка освобождает память, если гость больше не пришёл.
 func (s *Sessions) Cleanup(_ context.Context) int {
-	n := s.tokens.DeleteExpired(s.now())
+	n := 0
 	for _, id := range s.tokens.CallIDs() {
 		if snap, ok := s.rooms.Snapshot(id); !ok || snap.State != call.StateActive {
 			n += s.tokens.RevokeCall(id)

@@ -1,13 +1,11 @@
 package call
 
-import (
-	"errors"
-	"time"
-)
+import "errors"
 
 // Гостевой доступ к звонку (api/PROTOCOL.md §5.4, §8). Ссылка живёт в
 // комнате (Room.GuestLink) и гаснет вместе с ней; сессии гостей хранятся
-// отдельно (GuestTokenStore) по SHA-256 токена. Порты нужны сценариям
+// отдельно (GuestTokenStore) по SHA-256 токена; срока у токена нет — он
+// действует до конца звонка. Порты нужны сценариям
 // usecase guest и реализуются repository/memory.
 
 // Ошибки гостевого доступа.
@@ -51,8 +49,7 @@ type GuestRooms interface {
 type GuestTokenStore interface {
 	// Issue сохраняет сессию; хеш или место уже заняты — ErrGuestTokenExists.
 	Issue(s GuestSession) error
-	// Lookup — сессия по хешу токена (в том числе истёкшая: срок проверяет
-	// сценарий).
+	// Lookup — сессия по хешу токена.
 	Lookup(hash [32]byte) (GuestSession, bool)
 	// Revoke удаляет сессию по хешу токена; false — её не было.
 	Revoke(hash [32]byte) bool
@@ -60,8 +57,6 @@ type GuestTokenStore interface {
 	RevokePeer(peer PeerID) bool
 	// RevokeCall удаляет все сессии звонка и возвращает их число.
 	RevokeCall(callID ID) int
-	// DeleteExpired удаляет сессии со сроком не позже now и возвращает их число.
-	DeleteExpired(now time.Time) int
 	// CallIDs — звонки, у которых есть сессии (для уборки закрытых комнат).
 	CallIDs() []ID
 }
