@@ -20,7 +20,8 @@ var (
 	// ErrIdempotencyConflict — client_id уже использован этим автором в
 	// другом чате.
 	ErrIdempotencyConflict = errors.New("client_id already used in another chat")
-	// ErrOwnerMustTransfer — владелец не может покинуть группу, не передав её.
+	// ErrOwnerMustTransfer — владелец не может покинуть группу, в которой есть
+	// другие участники, не передав её.
 	ErrOwnerMustTransfer = errors.New("owner must transfer the group first")
 	// ErrGroupOnly — операция допустима только для группы.
 	ErrGroupOnly = errors.New("operation is allowed for groups only")

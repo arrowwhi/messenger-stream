@@ -434,7 +434,10 @@ export const handlers: { [K in Op]: Handler<K> } = {
     const target = req.path.user_id
     requireGroup(chat)
     if (target === userId) {
-      if (chat.owner_id === userId) throw httpError('owner_must_transfer')
+      // Владелец выходит, только если остался один, — тогда группа удаляется целиком
+      if (chat.owner_id === userId && db.memberIds(chat.id).length > 1) {
+        throw httpError('owner_must_transfer')
+      }
     } else {
       requireOwner(chat, userId)
       if (!db.memberIds(chat.id).includes(target)) throw httpError('not_found')
@@ -594,30 +597,17 @@ export const handlers: { [K in Op]: Handler<K> } = {
   },
 
   getIceServers(req) {
-    // Пользователь по cookie или гость по Bearer. Гостевые токены подставной мир не
-    // выдаёт (звонков нет), поэтому любой непустой Bearer считается действующим.
+    // Пользователь по cookie или гость по Bearer (любой непустой Bearer считается
+    // действующим). Серверов нет: в подставном режиме участники — вкладки одной машины,
+    // им хватает host-кандидатов, а недоступный TURN только задерживал бы ICE.
     const who = req.userId ?? (req.bearer ? 0 : null)
     if (who === null) throw httpError('unauthorized')
-    const ttl = 6 * 60 * 60
-    const expires = Math.floor(Date.now() / 1000) + ttl
-    return {
-      status: 200,
-      body: {
-        ice_servers: [
-          { urls: ['stun:turn.mock.invalid:3478'] },
-          {
-            urls: ['turn:turn.mock.invalid:3478?transport=udp', 'turns:turn.mock.invalid:5349'],
-            username: `${expires}:${who}`,
-            credential: 'bW9jay1jcmVkZW50aWFs',
-          },
-        ],
-        ttl,
-      },
-    }
+    return { status: 200, body: { ice_servers: [], ttl: 6 * 60 * 60 } }
   },
 
-  // Звонков подставной мир не ведёт: пользователь никогда не «в звонке», поэтому
-  // операции гостевой ссылки отвечают так, как контракт велит при отсутствии звонка.
+  // Гостевую ссылку участнику подставной мир не выдаёт (звонки ведёт mocks/ws/calls.ts, а
+  // гостевые ссылки — заготовленные, mocks/guests.ts): операции отвечают так, как контракт
+  // велит при отсутствии звонка.
   getGuestLink(req) {
     visibleChat(uid(req), req.path.chat_id)
     throw httpError('not_in_call')

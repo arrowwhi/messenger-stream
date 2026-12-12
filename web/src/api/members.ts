@@ -18,7 +18,11 @@ export const members = {
     (send) => (chatId: ChatId, body: Body<'addMembers'>, opts?: RequestOptions) =>
       send({ path: { chat_id: chatId }, body }, opts),
   ),
-  /** Свой id — выйти (владелец — 409 `owner_must_transfer`); чужой — удалить (только владелец). */
+  /**
+   * Свой id — выйти: владелец при других участниках — 409 `owner_must_transfer`,
+   * владелец-единственный участник удаляет группу вместе с перепиской (204, `chat.removed`).
+   * Чужой id — удалить (только владелец).
+   */
   remove: endpoint(
     'removeMember',
     (send) =>

@@ -3,10 +3,30 @@
 // `/ws/guest` на своём origin подмена отдаёт MockSocket, остальные адреса (Vite HMR и
 // любые чужие) — настоящему WebSocket.
 //
-// Кадры обеих сторон доставляются асинхронно (setTimeout 0) через одну очередь сокета —
-// как в настоящей сети, и порядок сохраняется.
+// Кадры обеих сторон доставляются асинхронно (по одному на задачу) через
+// одну очередь сокета — как в настоящей сети, и порядок сохраняется.
 
 const TRANSPORT_KEY = 'stream.mock.ws.transport'
+
+/**
+ * Следующая задача. MessageChannel, а не setTimeout: цепочки setTimeout браузер в фоновой
+ * вкладке притормаживает до раза в секунду, а вкладки со звонком работают и в фоне.
+ */
+const taskQueue: (() => void)[] = []
+let taskPort: MessagePort | null = null
+function nextTask(fn: () => void): void {
+  if (typeof MessageChannel === 'undefined') {
+    setTimeout(fn, 0)
+    return
+  }
+  if (!taskPort) {
+    const channel = new MessageChannel()
+    channel.port1.onmessage = () => taskQueue.shift()?.()
+    taskPort = channel.port2
+  }
+  taskQueue.push(fn)
+  taskPort.postMessage(null)
+}
 
 export type Transport = 'mock' | 'real'
 
@@ -135,12 +155,19 @@ export class MockSocket extends EventTarget {
     this.queue.push(fn)
     if (this.draining) return
     this.draining = true
-    setTimeout(() => {
-      this.draining = false
-      // Новые кадры, добавленные во время разбора, уйдут следующей порцией — по порядку.
-      const batch = this.queue.splice(0)
-      for (const job of batch) job()
-    }, 0)
+    nextTask(() => this.drainOne())
+  }
+
+  /**
+   * По одному кадру на задачу, как у настоящего WebSocket (каждое событие — своя задача):
+   * между кадрами выполняются микрозадачи. Движок звонка на это опирается — `ack` на
+   * `call.join` должен разрешить свой промис раньше, чем придёт следующий `call.state`.
+   */
+  private drainOne(): void {
+    const job = this.queue.shift()
+    job?.()
+    if (this.queue.length > 0) nextTask(() => this.drainOne())
+    else this.draining = false
   }
 }
 

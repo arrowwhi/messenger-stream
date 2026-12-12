@@ -13,6 +13,7 @@ import { resetChats, startChatsSync } from '@/entities/chat'
 import { useSessionStore, type SessionStatus } from '@/entities/session'
 import { putUsers, resetUsers } from '@/entities/user'
 import { AUTH_TEXT, isLogoutInProgress } from '@/features/auth'
+import { startRingBuffer } from '@/features/call-entry'
 import { resetReactions } from '@/features/react-to-message'
 import { resetSendState } from '@/features/send-message'
 import { resetMembers } from '@/features/chat-members'
@@ -21,6 +22,7 @@ import { toast } from '@/shared/ui'
 import { ws, wsRealtimeSource } from '@/ws'
 
 let stopChatsSync: (() => void) | null = null
+let stopRingBuffer: (() => void) | null = null
 
 /**
  * Сессия открыта (вход, регистрация или удачная проверка при старте): кэш имён,
@@ -30,6 +32,8 @@ let stopChatsSync: (() => void) | null = null
 function onSessionOpened(user: S['Me']): void {
   putUsers([user])
   stopChatsSync = startChatsSync()
+  // Входящие вызовы до загрузки слоя звонка (он грузится после входа отдельным чанком).
+  if (import.meta.env.VITE_CALLS_ENABLED === '1') stopRingBuffer = startRingBuffer()
   ws.connectUser()
 }
 
@@ -38,6 +42,8 @@ function onSessionClosed(): void {
   ws.disconnect()
   stopChatsSync?.()
   stopChatsSync = null
+  stopRingBuffer?.()
+  stopRingBuffer = null
   resetChats()
   resetUsers()
   resetTyping()

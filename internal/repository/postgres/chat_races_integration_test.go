@@ -249,7 +249,7 @@ func TestChatRaces(t *testing.T) {
 			var errs [2]error
 			chatParallel(2, func(i int) {
 				if i == 0 {
-					errs[0] = db.members.Remove(ctx, g.ID, u[1])
+					_, errs[0] = db.members.Remove(ctx, g.ID, u[1])
 				} else {
 					errs[1] = db.members.TransferOwnership(ctx, g.ID, u[1])
 				}
@@ -266,5 +266,49 @@ func TestChatRaces(t *testing.T) {
 				t.Fatalf("round %d: owner %d is not a member: %v", round, c.OwnerID, err)
 			}
 		}
+	})
+
+	t.Run("SoleOwnerLeaveVsAdd", func(t *testing.T) {
+		db.reset(t)
+		ctx := chatCtx(t)
+		u := chatFixtureNUsers(t, db, 2)
+
+		deletedRounds, addedRounds := 0, 0
+		for round := range chatRaceRounds {
+			g := chatFixtureGroup(t, db, u[0])
+			chatFixtureText(t, db, g.ID, u[0])
+			var (
+				deleted bool
+				errs    [2]error
+			)
+			chatParallel(2, func(i int) {
+				if i == 0 {
+					deleted, errs[0] = db.members.Remove(ctx, g.ID, u[0])
+				} else {
+					_, errs[1] = db.members.Add(ctx, g.ID, []int64{u[1]})
+				}
+			})
+			// Либо группа удалена и добавление не нашло чат, либо добавление
+			// прошло и выход получил «сначала передайте».
+			switch {
+			case errs[0] == nil && deleted && errors.Is(errs[1], chat.ErrChatNotFound):
+				deletedRounds++
+				_, err := db.chats.Get(ctx, g.ID)
+				chatWantErr(t, "Get deleted", err, chat.ErrChatNotFound)
+				if n := chatCount(t, db, `SELECT count(*) FROM chat_members WHERE chat_id = $1`, g.ID); n != 0 {
+					t.Fatalf("round %d: members of deleted group = %d", round, n)
+				}
+			case errs[1] == nil && !deleted && errors.Is(errs[0], chat.ErrOwnerMustTransfer):
+				addedRounds++
+				ids, err := db.members.IDs(ctx, g.ID)
+				chatMust(t, "IDs", err)
+				if !slices.Equal(ids, []int64{u[0], u[1]}) {
+					t.Fatalf("round %d: members = %v, want owner and the added user", round, ids)
+				}
+			default:
+				t.Fatalf("round %d: remove=(%v, %v) add=%v", round, deleted, errs[0], errs[1])
+			}
+		}
+		t.Logf("group deleted %d times, member added %d times", deletedRounds, addedRounds)
 	})
 }

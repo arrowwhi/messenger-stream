@@ -17,6 +17,7 @@ import {
 } from './media'
 import { REPLACEMENT_HOLD_MS, ReplacementBook } from './negotiation'
 import { type LinkCounters, PeerLink, newCounters } from './peerLink'
+import { SignalQueue } from './signalQueue'
 import { type SignalingChannel, isOpenStatus, listen, signalingErrorCode } from './signaling'
 import {
   SpeakingDetector,
@@ -66,7 +67,12 @@ export interface CallEngineDeps {
 export interface CallEngineDebug {
   readonly counters: LinkCounters & {
     joins: number
+    /** Сигналы, не доставленные серверу (обрыв, ошибка): восполняются новым offer. */
     signalsUnsent: number
+    /** Повторы `call.signal` после `rate_limited`. */
+    signalRetries: number
+    /** Повторы исчерпаны: очередь адресата сброшена, ему отправлен новый offer. */
+    signalGiveUps: number
     ticks: number
     tickMs: number
     statsMs: number
@@ -131,9 +137,11 @@ const LEAVE_TIMEOUT_MS = 2_000
 const LOST_JOIN_WINDOW_MS = 10_000
 
 /**
- * Отправленный движком `call.join`. Сервер отвечает на команды по порядку: `ack`, затем
- * `call.state` (или `error`), поэтому `call.state` относится к самому раннему записанному
- * входу, на который пришёл ack. Вход «брошен», если с его отправки поколение сменилось.
+ * Отправленный движком `call.join`. Порядок ответов сервера не важен: `ack` и `call.state`
+ * могут прийти в любом порядке (PROTOCOL.md описывает `ack` → `call.state`, а сервер шлёт
+ * `call.state` раньше `ack`). `call.state` относится к самому раннему ещё не сопоставленному
+ * входу в тот же звонок (ждущему ответа или с ack); поздний `ack` к уже сопоставленному
+ * входу ничего не меняет. Вход «брошен», если с его отправки поколение сменилось.
  */
 interface JoinRecord {
   gen: number
@@ -142,6 +150,8 @@ interface JoinRecord {
   isRejoin: boolean
   /** `pending` — ждём ответ; `acked` — ack пришёл, ждём call.state; `lost` — отклонён без кода. */
   status: 'pending' | 'acked' | 'lost'
+  /** `call.state` по этому входу уже пришёл (ack может прийти позже — его пропускаем). */
+  matched: boolean
   callId: string | null
   lostAt: number
   /** call.leave по этому входу уже отправлен. */
@@ -153,12 +163,13 @@ function targetKey(t: JoinTarget): string {
 }
 
 /**
- * Может ли `call.state` быть запоздалым ответом на `call.join`, отклонённый без кода. Вход в
- * чат — только `call.state` того же чата: звонок из другого чата (личный вызов Ф11) — не наш.
- * Гостевой вход — только `call.state`, где мы гость: гость не может войти мимо движка (личные
- * вызовы ему недоступны), а пользователь гостем не бывает.
+ * Может ли `call.state` быть ответом на этот `call.join`. С известным `call_id` (из ack) — только
+ * тот же звонок. Иначе вход в чат — только `call.state` того же чата: звонок из другого чата
+ * (личный вызов Ф11) — не наш. Гостевой вход — только `call.state`, где мы гость: гость не может
+ * войти мимо движка (личные вызовы ему недоступны), а пользователь гостем не бывает.
  */
-function lostJoinMatches(rec: JoinRecord, st: CallState): boolean {
+function joinMatches(rec: JoinRecord, st: CallState): boolean {
+  if (rec.callId !== null) return rec.callId === st.call_id
   if (rec.key === 'guest') {
     return st.peers.find((p) => p.peer_id === st.self_peer_id)?.is_guest === true
   }
@@ -180,6 +191,7 @@ class Engine implements CallEngine {
   private readonly counters: CallEngineDebug['counters']
   private readonly listeners = new Set<(e: CallEngineEvent) => void>()
   private readonly unsubs: (() => void)[] = []
+  private readonly signals: SignalQueue
 
   private target: JoinTarget | null = null
   /** Цель последнего входа — для `rejoin()` из `ended` (сам `target` обнуляется при завершении). */
@@ -233,10 +245,34 @@ class Engine implements CallEngine {
       ...newCounters(),
       joins: 0,
       signalsUnsent: 0,
+      signalRetries: 0,
+      signalGiveUps: 0,
       ticks: 0,
       tickMs: 0,
       statsMs: 0,
     }
+    this.signals = new SignalQueue({
+      send: (sg) =>
+        this.sig.request('call.signal', {
+          call_id: sg.callId,
+          to_peer_id: sg.to,
+          kind: sg.kind,
+          data: sg.data,
+        }),
+      onRetry: () => this.counters.signalRetries++,
+      // Не дошло (обрыв, ошибка): после возврата канала движок входит заново и шлёт новый
+      // offer по каждому соединению — он и восполнит потерянные описания и кандидаты.
+      onDropped: (sg, code) => {
+        this.counters.signalsUnsent++
+        this.log(`signal ${sg.kind} to ${sg.to} not delivered: ${code ?? 'no connection'}`)
+      },
+      // Адресат так и не принял сигнал: что-то из согласования потеряно — предлагаем заново.
+      onGiveUp: (to) => {
+        this.counters.signalGiveUps++
+        this.links.get(to)?.reoffer()
+      },
+      log: (m) => this.log(m),
+    })
     this.store.setState({ output: { supported: supportsSinkId(), devices: [], selectedId: null } })
 
     const s = this.sig
@@ -468,6 +504,7 @@ class Engine implements CallEngine {
       key: targetKey(target),
       isRejoin,
       status: 'pending',
+      matched: false,
       callId: null,
       lostAt: 0,
       released: false,
@@ -477,6 +514,11 @@ class Engine implements CallEngine {
     this.joins.push(rec)
     try {
       const ack = await this.sig.request('call.join', payload)
+      if (rec.matched) {
+        // call.state пришёл раньше ack: вход уже обработан (принят или брошен) в onState.
+        this.forgetJoin(rec)
+        return
+      }
       rec.status = 'acked'
       rec.callId = ack.call_id ?? null
       if (gen !== this.gen) {
@@ -486,6 +528,11 @@ class Engine implements CallEngine {
       }
       if (ack.call_id && !this.callId) this.callId = ack.call_id
     } catch (e) {
+      if (rec.matched) {
+        // call.state уже пришёл: мы в звонке, потерян только ack.
+        this.forgetJoin(rec)
+        return
+      }
       const code = signalingErrorCode(e)
       if (code || !wasOpen) this.forgetJoin(rec)
       else {
@@ -517,20 +564,25 @@ class Engine implements CallEngine {
   }
 
   /**
-   * `call.state`, пришедший в ответ на наш `call.join`: самый ранний вход с ack, иначе —
-   * самый ранний отклонённый без кода в пределах окна и в тот же звонок. `null` — вход сделал
-   * не движок (Ф11).
+   * `call.state`, пришедший в ответ на наш `call.join`: самый ранний ещё не сопоставленный вход
+   * в тот же звонок — ждущий ответа или с ack (порядок `ack` / `call.state` любой), иначе —
+   * самый ранний отклонённый без кода в пределах окна. `null` — вход сделал не движок (Ф11).
+   * Вход без ack остаётся в списке помеченным (`matched`), чтобы его поздний ack пропустить.
    */
   private takeJoinFor(st: CallState): JoinRecord | null {
     const now = Date.now()
     this.joins = this.joins.filter(
       (r) => r.status !== 'lost' || now - r.lostAt < LOST_JOIN_WINDOW_MS,
     )
+    const open = this.joins.filter((r) => !r.matched)
     const rec =
-      this.joins.find((r) => r.status === 'acked') ??
-      this.joins.find((r) => r.status === 'lost' && lostJoinMatches(r, st)) ??
+      open.find((r) => r.status !== 'lost' && joinMatches(r, st)) ??
+      open.find((r) => r.status === 'lost' && joinMatches(r, st)) ??
       null
-    if (rec) this.forgetJoin(rec)
+    if (!rec) return null
+    rec.matched = true
+    rec.callId = st.call_id
+    if (rec.status !== 'pending') this.forgetJoin(rec)
     return rec
   }
 
@@ -544,7 +596,8 @@ class Engine implements CallEngine {
     const entering =
       this.callId === callId ||
       this.joins.some(
-        (r) => r !== rec && r.gen === this.gen && r.status !== 'lost' && r.key === rec.key,
+        (r) =>
+          r !== rec && r.gen === this.gen && !r.matched && r.status !== 'lost' && r.key === rec.key,
       )
     if (entering) return
     rec.released = true
@@ -637,6 +690,9 @@ class Engine implements CallEngine {
     const newSelf = st.self_peer_id !== this.selfPeerId
     this.rejoinPending = false
     if (newSelf && this.selfPeerId) this.previousSelfIds.add(this.selfPeerId)
+    // Сигналы, поставленные от прежнего места, сервер уже не примет; соединения
+    // пересогласуются от нового `peer_id`.
+    if (newSelf) this.signals.reset()
     this.callId = st.call_id
     this.selfPeerId = st.self_peer_id
     this.selfInfo = st.peers.find((p) => p.peer_id === st.self_peer_id) ?? null
@@ -832,6 +888,7 @@ class Engine implements CallEngine {
       if (link) {
         this.log(`reassigning connection ${matched} -> ${from}`)
         this.links.delete(matched)
+        this.signals.drop(matched)
         link.rekey(from)
         this.links.set(from, link)
         const old = this.peers.get(matched)
@@ -912,13 +969,7 @@ class Engine implements CallEngine {
       iceServers: servers,
       sendSignal: (to, kind, data) => {
         if (!this.callId) return
-        const sent = this.sig.send({
-          type: 'call.signal',
-          payload: { call_id: this.callId, to_peer_id: to, kind, data },
-        })
-        // Не ушло (обрыв): после возврата канала движок входит заново и шлёт новый offer
-        // по каждому соединению — он и восполнит потерянные описания и кандидаты.
-        if (!sent) this.counters.signalsUnsent++
+        this.signals.enqueue({ callId: this.callId, to, kind, data })
       },
       localTracks: () => ({ audio: this.micTrack, video: this.screenTrack }),
       onRemoteAudio: (l, stream) => {
@@ -945,6 +996,7 @@ class Engine implements CallEngine {
     const link = this.links.get(key)
     if (!link) return
     this.links.delete(key)
+    this.signals.drop(key)
     link.close()
   }
 
@@ -1336,6 +1388,7 @@ class Engine implements CallEngine {
     this.screenResuming = false
     this.stopTimer()
     this.closeAllLinks()
+    this.signals.reset()
     for (const t of this.replacementTimers.values()) clearTimeout(t)
     this.replacementTimers.clear()
     this.replacements.clear()
@@ -1352,6 +1405,10 @@ class Engine implements CallEngine {
     this.leaving = false
     this.joinInFlight = false
     this.rejoinPending = false
+    // Сопоставленные входы закрыты: до следующего входа они доживать не должны (их поздний
+    // ack узнаётся по флагу на самой записи). Несопоставленные остаются — их call.state ещё
+    // придёт, и место брошенного входа нужно освободить.
+    this.joins = this.joins.filter((r) => !r.matched)
   }
 
   // =================== служебное ===================

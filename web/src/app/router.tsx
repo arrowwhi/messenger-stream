@@ -1,6 +1,6 @@
 import { createBrowserRouter, Navigate, type RouteObject } from 'react-router'
 import { AuthLayout } from './layouts/AuthLayout'
-import { AppShell, type ShellRouteHandle } from './layouts/AppShell'
+import { type ShellRouteHandle } from './layouts/AppShell'
 import { GuestLayout } from './layouts/GuestLayout'
 import { RootLayout } from './layouts/RootLayout'
 import { RequireAnonymous } from './guards/RequireAnonymous'
@@ -8,6 +8,7 @@ import { RequireAuth } from './guards/RequireAuth'
 import { RouteError } from './RouteError'
 import { RouteFallback } from './RouteFallback'
 import { SessionGate } from './session/SessionGate'
+import { CallShell } from './call/CallShell'
 import { LoginPage } from '@/pages/auth/LoginPage'
 import { RegisterPage } from '@/pages/auth/RegisterPage'
 import { ChatInfoPage } from '@/pages/chats/ChatInfoPage'
@@ -89,10 +90,11 @@ export const router = createBrowserRouter([
               { path: '/', element: <Navigate to="/chats" replace /> },
               {
                 // Уведомления о новых сообщениях — только при входе (не на витрине /__ui).
+                // CallShell — каркас со слоем звонка (при VITE_CALLS_ENABLED=1, отдельный чанк).
                 element: (
                   <>
                     <MessageNotifications />
-                    <AppShell list={<ChatListStub />} banner={<NotificationPrompt />} />
+                    <CallShell list={<ChatListStub />} banner={<NotificationPrompt />} />
                   </>
                 ),
                 children: [

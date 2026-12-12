@@ -15,6 +15,7 @@
 | `speaking.ts`, `bitrate.ts`, `ice.ts` | «говорит» и качество; битрейт; ICE-серверы                                       |
 | `store.ts`                            | zustand vanilla + хук `useCallStore`                                             |
 | `signaling.ts`                        | узкий интерфейс сигнального канала                                               |
+| `signalQueue.ts`                      | исходящие `call.signal`: очередь на адресата, повтор после `rate_limited`        |
 | `dev/`                                | подставная комната, два транспорта, dev-страница `/__rtc` (в сборку не попадает) |
 
 ## Подключение (Ф11)
@@ -37,13 +38,27 @@ const engine = createCallEngine({ signaling: callChannel })
 
 - `on(type, handler)` — `call.state`, `call.peer.joined|updated|left`, `call.screen`, `call.signal`,
   `call.ended`; обработчик получает **payload**, порядок — как на проводе. Возвращает отписку.
-- `send(frame): boolean` — только `call.signal` и `call.media`, без очереди; `false` — соединения
-  нет. Потерянное движок восполняет сам: после возврата канала он входит заново и шлёт новый
-  offer по каждому соединению (SDP несёт все собранные кандидаты), а `call.media` — сразу после
-  нового `call.state`.
-- `request(type, payload) → Promise<AckPayload>` — `call.join`, `call.leave`, `call.screen.start`,
-  `call.screen.stop`; ошибка сервера — reject объектом `{ code, message }` (форма проверяется,
-  `@/ws` движок не импортирует), обрыв или таймаут — reject без такого `code`.
+- `send(frame): boolean` — только `call.media`, без очереди; `false` — соединения нет.
+- `request(type, payload) → Promise<AckPayload>` — `call.join`, `call.leave`, `call.signal`,
+  `call.screen.start`, `call.screen.stop`; ошибка сервера — reject объектом `{ code, message }`
+  (форма проверяется, `@/ws` движок не импортирует), обрыв или таймаут — reject без такого `code`.
+  Потерянное при обрыве движок восполняет сам: после возврата канала он входит заново и шлёт
+  новый offer по каждому соединению (SDP несёт все собранные кандидаты), а `call.media` — сразу
+  после нового `call.state`.
+
+### `call.signal` (PROTOCOL §6)
+
+Сигнал идёт командой с `id` и ждёт `ack` (`signalQueue.ts`). К одному адресату в полёте не
+больше одного сигнала: следующий не обгоняет неподтверждённый, так описание и кандидаты
+приходят по порядку. Цена — кандидаты к одному собеседнику уходят по одному на круг
+«клиент — сервер»; разные собеседники друг друга не ждут.
+
+- `error {rate_limited}` (очередь адресата на сервере почти полна) — тот же сигнал повторяется
+  через 100, 200, 400, 800, 1600, 3200 мс. Повторы исчерпаны — очередь адресата сбрасывается, и
+  ему отправляется новый offer (`signalGiveUps` в `engine.debug.counters`).
+- Другая ошибка, обрыв или таймаут — сигнал пропускается (`signalsUnsent`), очередь идёт дальше.
+- Очереди сбрасываются при выходе из звонка, смене своего `peer_id` (повторный вход), закрытии
+  или переназначении соединения с адресатом.
 - `onReady((ready, { recovered }) => …)` — при `recovered: true` соединение уже открыто: движок
   повторяет `call.join`, если его звонок есть в `ready.calls`; если нет — звонок закончился, пока
   нас не было (`ended`). Запасной путь: если всё же попали в новый звонок (`call.state` с другим
@@ -53,6 +68,38 @@ const engine = createCallEngine({ signaling: callChannel })
   `kind`/`state`/`type`/`status` = `'open'`). Без них `reconnecting` будет только с момента `ready`.
 
 `engine.dispose()` — при выходе пользователя из аккаунта / размонтировании.
+
+### Как подключено в приложении (Ф11)
+
+- **Адаптер** `features/call/engine` — `createCallController({ engine, channel, guestLinks, … })`
+  собирает из движка `CallController` Ф9 (таблица ниже) и добавляет то, чего в движке нет:
+  личный вызов (`invite` → фаза `ringing`, `cancelInvite`, итоги `declined` / `no_answer` / `busy` /
+  `cancelled`), `IncomingCallController` (`call.ring` + `ready.ringing`, снятие по `call.ended` и
+  `expires_at`, `accept` / `decline`), чат звонка (`call.chat*`, статусы по `client_id`), гостевую
+  ссылку (`api.calls.guestLink` + `call.guest_link` из `call.state`). Снимок мемоизирован
+  (структурное переиспользование), подписчики зовутся только при реальных изменениях.
+  `channel` — `Pick<CallChannel, 'on' | 'onReady' | 'request'>`; тесты — `createCallController.test.ts`
+  (подставной канал `testing.ts`, без сети).
+  Движок получает канал через `gateSignaling(callChannel)` и адаптер с `signalingGate`: так
+  `call.state` отменённого вызова (в том числе пришедший раньше `ack`) до движка не доходит —
+  он не подхватывает звонок и не просит микрофон.
+- **Слой** `app/call/CallLayer.tsx` — отдельный чанк, грузится только при `VITE_CALLS_ENABLED=1`
+  (`app/call/CallShell.tsx`, условие сворачивается Rollup'ом: при `0` чанка нет). На сессию: движок +
+  адаптер, разбор при выходе из аккаунта. Отдаёт каркасу слоты `callStage` / `callBar` через лёгкий
+  мост `features/call-entry` (zustand без кода звонка) — его же читает кнопка в шапке чата
+  (группа — «Войти в звонок»/«Начать звонок», личный — «Позвонить», свой звонок — «Развернуть
+  звонок», звонок в другом чате — неактивна). `ready.ringing`/`call.ring`, пришедшие до загрузки
+  чанка, копит `features/call-entry/ringBuffer.ts` (стартует в `app/session/sessionEffects.ts`).
+  Тест `app/call/callChunk.test.ts` следит, что код звонка не попадает в основной бандл.
+- **Гость (Ф10)** — тот же `createCallController`, только `incoming: false`, `guestLinks: null`,
+  без `resolveChat` (название — из `call.state.title`); движок — с
+  `getIceServers: () => api.calls.iceServers({ guestToken })`, канал — `callChannel` после
+  `connectGuest(token)`.
+- **Подставной режим** (`npm run dev:mock`): звонки ведёт `mocks/ws/calls.ts` поверх `MockRoom` —
+  одна комната на чат, общая для вкладок через Web Lock (`stream-mock-calls-host`, ведущая вкладка) и
+  `BroadcastChannel` (`stream-mock-calls`). Личный вызов, `busy`, `no_answer` (45 с), `call.summary`,
+  `ready.calls` / `ready.ringing`, `call.chat`. ICE в подставном режиме — пустой список серверов.
+  Гостевая ссылка и системные сообщения о звонке в чате не моделируются.
 
 ## Состояние
 
@@ -111,8 +158,14 @@ const engine = createCallEngine({ signaling: callChannel })
 
 **Выход во время входа.** `leave()` в `preparing` (ждём ответ на запрос микрофона) — `call.join`
 не уходит, а полученный позже поток микрофона сразу останавливается. Каждый отправленный
-`call.join` движок записывает в очередь: сервер отвечает по порядку (`ack`, затем `call.state`),
-поэтому `call.state` относится к самому раннему входу, на который пришёл ack. Ответ на брошенный
+`call.join` движок записывает в очередь. Порядок `ack` и `call.state` движку не важен:
+`api/PROTOCOL.md` описывает `ack` → `call.state`, а настоящий сервер (и подставная комната
+`dev/room.ts`) шлёт `call.state` раньше `ack`. `call.state` относится к самому раннему ещё не
+сопоставленному входу в тот же звонок (с известным из ack `call_id` — только этот звонок, иначе —
+тот же чат), ждущему ответа или уже с ack; поздний `ack` к сопоставленному входу ничего не
+меняет, потерянный после `call.state` ack (таймаут) — тоже. Закрытые записи снимаются при
+сбросе звонка и до следующего входа не доживают. Тесты на оба порядка — `engine.order.test.ts`.
+Ответ на брошенный
 вход (после него был `leave()` или новый `join()`) не принимается ни в какой фазе: его место
 освобождается `call.leave` — кроме случая, когда движок уже входит в тот же звонок (сервер сам
 заменит место, а `call.leave` по общему `call_id` освободил бы и новое). `call.peer.left

@@ -6,7 +6,13 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { type CallEngine, type CallEngineEvent, createCallEngine } from './engine'
 import type { MediaDevicesLike } from './media'
 import { connectToRoom } from './dev/memory'
-import { MockRoom, type RoomConn, type RoomIdentity, type RoomServerFrame } from './dev/room'
+import {
+  MockRoom,
+  type RoomClientFrame,
+  type RoomConn,
+  type RoomIdentity,
+  type RoomServerFrame,
+} from './dev/room'
 
 class FakeTrack {
   readyState: 'live' | 'ended' = 'live'
@@ -137,7 +143,9 @@ const user = (id: number): RoomIdentity => ({
 let pid = 0
 const engines: CallEngine[] = []
 
-function setup() {
+function setup(
+  createPeerConnection: (cfg: RTCConfiguration) => RTCPeerConnection = fakePeerConnection,
+) {
   const room = new MockRoom({ chatId: 10, peerId: () => `peer${String(++pid).padStart(14, '0')}` })
   const channel = connectToRoom(room, user(1))
   channel.latencyMs = 1
@@ -148,7 +156,7 @@ function setup() {
     signaling: channel,
     mediaDevices: devices,
     getIceServers: () => Promise.resolve({ ice_servers: [], ttl: 3600 }),
-    createPeerConnection: fakePeerConnection,
+    createPeerConnection,
   })
   engine.onEvent((e) => events.push(e))
   engines.push(engine)
@@ -441,5 +449,68 @@ describe('показ экрана при повторном входе', () => {
     await settle(60)
     expect((engine as unknown as { screenResuming: boolean }).screenResuming).toBe(false)
     expect(engine.store.getState().screen.stream).toBeNull()
+  })
+})
+
+describe('call.signal: id и повтор после rate_limited (PROTOCOL §6)', () => {
+  /** Собеседник уже в звонке; первые `rejects` сигналов движка сервер отклоняет. */
+  async function withPeer(rejects: number) {
+    const pcs: RTCPeerConnection[] = []
+    const s = setup(() => {
+      const pc = fakePeerConnection()
+      pcs.push(pc)
+      return pc
+    })
+    const other = rawConn(2)
+    s.room.handle(other.conn, { type: 'call.join', id: 'j', payload: { chat_id: 10 } })
+    const signals: RoomClientFrame[] = []
+    let left = rejects
+    const handle = s.room.handle.bind(s.room)
+    s.room.handle = (conn, frame) => {
+      if (frame.type === 'call.signal' && conn !== other.conn) {
+        signals.push(frame)
+        if (left > 0) {
+          left--
+          conn.deliver({
+            type: 'error',
+            payload: { id: frame.id!, code: 'rate_limited', message: 'Слишком часто' },
+          })
+          return
+        }
+      }
+      handle(conn, frame)
+    }
+    await s.engine.join({ chatId: 10 })
+    await until(() => s.engine.store.getState().phase === 'active')
+    // Подделка соединения сама negotiationneeded не шлёт — запускаем offer вручную.
+    await until(() => pcs.length > 0)
+    pcs[0]!.onnegotiationneeded?.(new Event('negotiationneeded'))
+    return { ...s, other, signals }
+  }
+
+  const delivered = (frames: RoomServerFrame[]) => frames.filter((f) => f.type === 'call.signal')
+
+  it('сигнал уходит с id; отклонённый повторяется тем же kind/data и доходит', async () => {
+    const { engine, other, signals } = await withPeer(1)
+    await until(() => delivered(other.frames).length > 0)
+    expect(signals.length).toBeGreaterThanOrEqual(2)
+    expect(signals.every((f) => typeof f.id === 'string' && f.id !== '')).toBe(true)
+    expect(signals[1]!.id).not.toBe(signals[0]!.id) // повтор — новая команда
+    expect(signals[1]!.payload).toEqual(signals[0]!.payload)
+    expect(delivered(other.frames)[0]!.payload).toMatchObject({
+      kind: 'description',
+      data: (signals[0]!.payload as { data: unknown }).data,
+    })
+    expect(engine.debug.counters.signalRetries).toBe(1)
+    expect(engine.debug.counters.signalsUnsent).toBe(0)
+  })
+
+  it('выход из звонка сбрасывает очередь: повторов после leave нет', async () => {
+    const { engine, signals } = await withPeer(100)
+    await until(() => signals.length >= 1)
+    await engine.leave()
+    const count = signals.length
+    await settle(400) // дольше первых пауз повтора
+    expect(signals.length).toBe(count)
   })
 })

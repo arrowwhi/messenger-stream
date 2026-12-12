@@ -129,11 +129,11 @@ export const scenarios = {
     return userId
   },
 
-  /** Входящий вызов в личном чате (`call.ring`, звонит 45 с). */
-  incomingCall(): string {
+  /** Входящий вызов в личном чате (`call.ring`, звонит 45 с; звонящего нет — принятие сразу завершает звонок). */
+  incomingCall(): void {
     const viewer = me()
     const chat = targetChat(viewer, 'direct')
-    return ring(chat.id, peerOf(viewer, chat.id), viewer)
+    ring(chat.id, peerOf(viewer, chat.id), viewer)
   },
 
   /** Обрыв связи (1006): клиент переподключится и получит ready с recovered: true. */

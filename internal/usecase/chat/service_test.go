@@ -412,19 +412,36 @@ func TestRemoveMember(t *testing.T) {
 	groupRights(t, func(e *env, actor int64) error {
 		return e.svc.RemoveMember(ctxTest, actor, chatID, vera)
 	})
-	t.Run("owner cannot leave", func(t *testing.T) {
+	t.Run("owner with other members cannot leave", func(t *testing.T) {
 		e := newEnv(t)
 		e.chats.EXPECT().GetForUpdate(gomock.Any(), chatID).Return(group, nil)
 		e.member(chatID, anna)
+		e.members.EXPECT().Remove(gomock.Any(), chatID, anna).Return(false, chat.ErrOwnerMustTransfer)
 		if err := e.svc.RemoveMember(ctxTest, anna, chatID, anna); !errors.Is(err, chat.ErrOwnerMustTransfer) {
 			t.Fatalf("err = %v, want ErrOwnerMustTransfer", err)
 		}
+		wantLog(t, e.log, nil)
+	})
+	t.Run("sole owner leaves: group deleted, no system message", func(t *testing.T) {
+		e := newEnv(t)
+		e.chats.EXPECT().GetForUpdate(gomock.Any(), chatID).Return(group, nil)
+		e.member(chatID, anna)
+		e.members.EXPECT().Remove(gomock.Any(), chatID, anna).Return(true, nil)
+		// InsertSystem, IDs и GetView не ожидаются: мок упадёт на лишнем вызове.
+		if err := e.svc.RemoveMember(ctxTest, anna, chatID, anna); err != nil {
+			t.Fatal(err)
+		}
+		wantLog(t, e.log, []published{
+			{"ToUser", []int64{anna}, chat.ChatRemoved{ChatID: chatID}},
+			{"RemoveUser", []int64{chatID, anna}, nil},
+			{"ContactsChanged", []int64{anna}, nil},
+		})
 	})
 	t.Run("target not a member", func(t *testing.T) {
 		e := newEnv(t)
 		e.chats.EXPECT().GetForUpdate(gomock.Any(), chatID).Return(group, nil)
 		e.member(chatID, anna)
-		e.members.EXPECT().Remove(gomock.Any(), chatID, gleb).Return(chat.ErrNotMember)
+		e.members.EXPECT().Remove(gomock.Any(), chatID, gleb).Return(false, chat.ErrNotMember)
 		if err := e.svc.RemoveMember(ctxTest, anna, chatID, gleb); !errors.Is(err, chat.ErrChatNotFound) {
 			t.Fatalf("err = %v, want ErrChatNotFound", err)
 		}
