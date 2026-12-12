@@ -23,7 +23,7 @@ export const callChannel = {
   onReady(handler: ReadyHandler): () => void {
     return client.onReady(handler)
   },
-  /** Эфемерный кадр (`call.signal`, `call.media`); нет соединения — false, без очереди. */
+  /** Эфемерный кадр (`call.media`; движок шлёт `call.signal` через `request`); нет соединения — false. */
   send(frame: CallClientMessage): boolean {
     return client.send(frame)
   },
