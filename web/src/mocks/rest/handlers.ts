@@ -9,6 +9,7 @@ import type { Body, Op, OkStatus, PathParams, Query, ResponseBody, S } from '../
 import type { FieldErrors } from '../../api/errors'
 import { onControlsReset, STATUS_BY_CODE } from '../controls'
 import { db, withViewer } from '../db'
+import { guests } from '../guests'
 
 type ErrorCode = S['ErrorCode']
 
@@ -83,6 +84,7 @@ const MESSAGES: Partial<Record<ErrorCode, string>> = {
   group_only: 'Это можно сделать только в группе.',
   message_is_system: 'На системное сообщение нельзя поставить реакцию.',
   rate_limited: 'Слишком много попыток. Попробуйте позже.',
+  room_full: 'В звонке уже 5 человек.',
   internal: 'Что-то пошло не так. Попробуйте ещё раз.',
 }
 
@@ -189,6 +191,8 @@ function paginate<T>(
 const hits = new Map<string, number[]>()
 // Сброс переключателей и смена сценария начинают «с чистого листа» и для лимитов.
 onControlsReset(() => hits.clear())
+// …и для гостевых ссылок: отозванные и закончившиеся снова работают.
+onControlsReset(() => guests.reset())
 
 /** Проверяет лимит `max` событий за `windowMs`; при превышении — 429 с retry_after. */
 function rateLimit(key: string, max: number, windowMs: number, record = true): void {
@@ -629,11 +633,24 @@ export const handlers: { [K in Op]: Handler<K> } = {
     throw httpError('not_in_call')
   },
 
-  getGuestLinkPreview() {
-    throw httpError('guest_link_invalid')
+  // Гостевые ссылки — mocks/guests.ts: demo, full, busy, revoked, ended (см. web/API.md).
+  getGuestLinkPreview(req) {
+    const result = guests.preview(req.path.token)
+    if (!result.ok) throw httpError('guest_link_invalid')
+    return { status: 200, body: result.preview }
   },
 
-  createGuestSession() {
-    throw httpError('guest_link_invalid')
+  createGuestSession(req) {
+    requireBody(req.body)
+    // 10 попыток в минуту на IP (IP в подставном мире один).
+    rateLimit('guest-session', 10, 60_000)
+    const name = trimmed(req.body.name)
+    const code = checkLength(name, 1, 32)
+    if (code) throw httpError('validation_failed', { name: code })
+    const result = guests.createSession(req.path.token, name!)
+    if (!result.ok) {
+      throw httpError(result.reason === 'room_full' ? 'room_full' : 'guest_link_invalid')
+    }
+    return { status: 201, body: result.session }
   },
 }
