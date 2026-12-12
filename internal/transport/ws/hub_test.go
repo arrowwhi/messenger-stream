@@ -128,6 +128,23 @@ func TestHub_RegistryAndPublish(t *testing.T) {
 	env.hub.ToConns(ctx, []realtime.ConnID{"missing", bID}, testEvent{chatID: 4})
 	checkRemoved(b, 4)
 
+	// Всем соединениям пользователя, кроме одного: исключённое получает
+	// только следующее событие.
+	env.hub.ToUserExcept(ctx, 1, env.hub.connIDs(1)[0], testEvent{chatID: 7})
+	env.hub.ToUser(ctx, 1, testEvent{chatID: 8})
+	got := map[int64]int{}
+	for _, c := range []*websocket.Conn{a1, a2} {
+		var p dto.ChatRemovedPayload
+		expect(ctx, t, c, dto.TypeChatRemoved, &p)
+		got[p.ChatID]++
+		if p.ChatID == 7 {
+			checkRemoved(c, 8)
+		}
+	}
+	if got[7] != 1 || got[8] != 1 {
+		t.Fatalf("ToUserExcept: first frames %v, want one 7 and one 8", got)
+	}
+
 	// Событие без кадра не уходит никому; следующее приходит как обычно.
 	env.hub.ToUsers(ctx, []int64{1, 2}, unknownEvent{})
 	env.hub.ToUser(ctx, 2, testEvent{chatID: 5})

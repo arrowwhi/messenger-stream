@@ -77,6 +77,18 @@ func (mr *MockPublisherMockRecorder) ToUser(ctx, userID, e any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ToUser", reflect.TypeOf((*MockPublisher)(nil).ToUser), ctx, userID, e)
 }
 
+// ToUserExcept mocks base method.
+func (m *MockPublisher) ToUserExcept(ctx context.Context, userID int64, except realtime.ConnID, e realtime.Event) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "ToUserExcept", ctx, userID, except, e)
+}
+
+// ToUserExcept indicates an expected call of ToUserExcept.
+func (mr *MockPublisherMockRecorder) ToUserExcept(ctx, userID, except, e any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ToUserExcept", reflect.TypeOf((*MockPublisher)(nil).ToUserExcept), ctx, userID, except, e)
+}
+
 // ToUsers mocks base method.
 func (m *MockPublisher) ToUsers(ctx context.Context, userIDs []int64, e realtime.Event) {
 	m.ctrl.T.Helper()

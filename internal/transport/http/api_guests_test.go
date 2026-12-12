@@ -72,7 +72,9 @@ func (r *recordedEvents) record(conns []realtime.ConnID, e realtime.Event) {
 	r.last = e
 }
 
-func (r *recordedEvents) ToUser(context.Context, int64, realtime.Event)    {}
+func (r *recordedEvents) ToUser(context.Context, int64, realtime.Event) {}
+func (r *recordedEvents) ToUserExcept(context.Context, int64, realtime.ConnID, realtime.Event) {
+}
 func (r *recordedEvents) ToUsers(context.Context, []int64, realtime.Event) {}
 func (r *recordedEvents) ToConn(context.Context, realtime.ConnID, realtime.Event) {
 }

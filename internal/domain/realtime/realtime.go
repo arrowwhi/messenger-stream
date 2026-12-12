@@ -28,6 +28,10 @@ type Event interface {
 type Publisher interface {
 	// ToUser — всем соединениям пользователя.
 	ToUser(ctx context.Context, userID int64, e Event)
+	// ToUserExcept — всем соединениям пользователя, кроме except (другие
+	// вкладки того, кто ответил на вызов: answered_elsewhere,
+	// declined_elsewhere).
+	ToUserExcept(ctx context.Context, userID int64, except ConnID, e Event)
 	// ToUsers — всем соединениям каждого пользователя из списка; кадр
 	// кодируется один раз.
 	ToUsers(ctx context.Context, userIDs []int64, e Event)
