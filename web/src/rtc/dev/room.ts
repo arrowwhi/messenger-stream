@@ -304,8 +304,10 @@ export class MockRoom {
     }
     this.places.set(peer.peer_id, { peer, conn, holdTimer: null })
     this.keys.set(peer.peer_id, id.key)
-    this.ack(conn, frame, this.callId)
+    // Как настоящий сервер: сначала call.state, затем ack (PROTOCOL.md описывает обратный
+    // порядок; движок принимает любой).
     this.send(conn, { type: 'call.state', payload: this.stateFor(peer.peer_id) })
+    this.ack(conn, frame, this.callId)
     this.broadcast(
       { type: 'call.peer.joined', payload: { call_id: this.callId, peer } },
       peer.peer_id,

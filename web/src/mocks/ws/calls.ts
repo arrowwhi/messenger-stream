@@ -184,7 +184,7 @@ class World {
       return this.error(conn, id, 'busy')
     }
     const room = this.newRoom(chatId, 'direct', null)
-    room.admit(conn, id) // ack {call_id} + call.state (ringing)
+    room.admit(conn, id) // call.state (ringing), затем ack {call_id} — как у сервера
     const callId = room.callId
     if (!callId) return
     // Вызываемый занят другим неотвеченным вызовом — звонящему сразу busy, ему ничего.
