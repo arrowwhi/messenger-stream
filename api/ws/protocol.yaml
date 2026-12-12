@@ -39,13 +39,22 @@ definitions:
   WsErrorCode:
     title: WsErrorCode
     description: |
-      `bad_request` — кадр не по схеме; `unauthorized` — нет аутентификации;
-      `forbidden` — нет прав (гость показывает экран, не участник чата);
-      `not_found` — чата или звонка нет; `room_full` — в комнате 5 человек;
-      `not_in_call` — команда звонка без входа в него; `screen_busy` — экран
-      уже показывает другой; `busy` — у вас уже есть неотвеченный вызов или в
-      чате уже идёт вызов; `call_ended` — звонок уже закончился;
-      `rate_limited` — слишком часто; `internal` — ошибка сервера.
+      `bad_request` — кадр не по схеме или неверная по смыслу нагрузка
+      (`call.invite` в группе, `chat_id` < 1, длина текста, неверный
+      `to_peer_id`); `unauthorized` — нет аутентификации; `forbidden` — нет
+      прав: не участник чата, `call.accept`/`call.decline` не вызываемым,
+      `call.chat.send` в личном звонке, команда недоступна гостю (показ
+      экрана, личный вызов); `not_found` — чата или звонка нет, адресата
+      `call.signal` нет в комнате, `call.join` в личный чат без звонка;
+      `room_full` — в комнате 5 человек; `not_in_call` — команда звонка без
+      входа в него, `call.cancel` не звонящим; `screen_busy` — экран уже
+      показывает другой; `busy` — у вас уже есть неотвеченный вызов, в чате
+      уже идёт вызов или звонок, `call.join` в чат с неотвеченным вызовом
+      (вернуться в него может только звонящий); `call_ended` — звонок уже
+      закончился: `call.accept`/`call.decline`/`call.cancel` по уже принятому
+      или завершённому вызову, `call.join`/`call.invite`/`call.accept` во
+      время остановки сервера; `rate_limited` — слишком часто или очередь
+      адресата `call.signal` почти заполнена; `internal` — ошибка сервера.
     type: string
     enum:
       - bad_request
@@ -75,11 +84,17 @@ definitions:
   CallEndReason:
     title: CallEndReason
     description: |
-      `declined` / `no_answer` / `busy` / `cancelled` — личный вызов не состоялся;
-      `hangup` — собеседник положил трубку; `ended` — комната закрылась
-      (вышел последний пользователь, оборвалась связь со вторым участником
-      личного звонка, рестарт сервера); `answered_elsewhere` /
-      `declined_elsewhere` — вызов принят или отклонён в другой вкладке.
+      Личный вызов не состоялся: `declined` — вызываемый отклонил;
+      `no_answer` — никто не ответил за 45 с; `busy` — у вызываемого уже
+      есть неотвеченный вызов (приходит только звонящему); `cancelled` —
+      звонящий отменил (`call.cancel`, `call.leave` во время вызова, вошёл в
+      другой звонок) или оборвался и не вернулся за 30 с.
+      `hangup` — один из двоих положил трубку или ушёл в другой звонок
+      (получают оба). `ended` — комната закрылась: участник личного звонка не
+      вернулся за 30 с, последний пользователь группы вышел или не вернулся
+      (получают оставшиеся гости), рестарт сервера (в том числе во время
+      неотвеченного вызова). `answered_elsewhere` / `declined_elsewhere` —
+      вызов принят или отклонён в другой вкладке.
     type: string
     enum:
       - declined
@@ -92,7 +107,11 @@ definitions:
       - declined_elsewhere
   PeerLeftReason:
     title: PeerLeftReason
-    description: '`left` — вышел сам; `lost` — связь не вернулась за 30 с; `replaced` — тот же человек вошёл с другого соединения.'
+    description: |
+      `left` — вышел сам (приходит и ему — подтверждение выхода), удалён из
+      группы или перешёл в другой звонок; `lost` — связь не вернулась за
+      30 с; `replaced` — тот же человек вошёл с другого соединения или
+      вернулся после обрыва (место заменено).
     type: string
     enum: [left, lost, replaced]
 
@@ -233,7 +252,10 @@ definitions:
       from:
         $ref: '../schemas/User.yaml'
       expires_at:
-        description: Когда вызов истечёт (`no_answer`), через 45 с после начала.
+        description: |
+          Когда вызов истечёт (`no_answer`): 45 с после начала. Срок
+          проверяется уборкой раз в 2 с, поэтому `call.ended {no_answer}`
+          приходит в пределах 2 с после него, но не раньше.
         type: string
         format: date-time
   CallPeerPayload:
@@ -321,12 +343,20 @@ definitions:
       reason:
         $ref: '#/definitions/CallEndReason'
       duration_sec:
-        description: Длительность разговора; только если звонок был в состоянии active.
+        description: |
+          Длительность разговора в секундах — только у состоявшегося разговора
+          (`hangup` или `ended` после принятия). Нет у `declined`, `no_answer`,
+          `busy`, `cancelled`, `*_elsewhere` и если вызов приняли, пока
+          звонящий был без связи, а он не вернулся.
         type: integer
         minimum: 0
   AckPayload:
     title: AckPayload
-    description: Успешное выполнение команды с `id`. `call_id` — для `call.invite` и `call.join`.
+    description: |
+      Успешное выполнение команды с `id`. `call_id` — для `call.invite` и
+      `call.join`. Приходит после всех кадров, порождённых командой
+      (`call.state`, `call.peer.*`, `call.ended`, `call.summary`,
+      `message.new`).
     type: object
     additionalProperties: false
     required: [id]
@@ -369,7 +399,11 @@ definitions:
         $ref: '#/definitions/CallId'
   CallJoinPayload:
     title: CallJoinPayload
-    description: Пользователь передаёт `chat_id` группы; гость — пустой объект (его комната известна по токену).
+    description: |
+      Пользователь передаёт `chat_id`: группы (первый вход создаёт комнату)
+      или личного чата, где уже идёт звонок (переподключение, другая
+      вкладка, возврат звонящего в свой вызов); гость — пустой объект (его
+      комната известна по токену).
     type: object
     additionalProperties: false
     properties:

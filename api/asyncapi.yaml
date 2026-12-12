@@ -399,6 +399,7 @@ components:
       name: call.summary
       title: call.summary
       summary: Звонок в чате начался, изменился состав или закончился (`call` = null). Всем участникам чата.
+      description: Личный звонок попадает в сводку только с момента принятия вызова; неотвеченный вызов в неё не попадает.
       payload:
         schemaFormat: application/schema+json;version=draft-07
         schema: {$ref: './ws/protocol.yaml#/definitions/ServerCallSummary'}
@@ -432,6 +433,7 @@ components:
       name: call.state
       title: call.state
       summary: Полное состояние комнаты — вошедшему (после call.join, call.accept, call.invite) и звонящему, когда вызов приняли.
+      description: Приходит раньше `ack` команды. Вошедший шлёт offer каждому из `peers`; звонящий, получив `active` после принятия, ждёт offer от принявшего.
       payload:
         schemaFormat: application/schema+json;version=draft-07
         schema: {$ref: './ws/protocol.yaml#/definitions/ServerCallState'}
@@ -507,8 +509,10 @@ components:
     CallPeerLeft:
       name: call.peer.left
       title: call.peer.left
-      summary: Участник покинул комнату (вышел, не вернулся за 30 с, вошёл с другого соединения).
-      description: Если `peer_id` — свой (`replaced`), это соединение больше не в звонке; звонок продолжается в другой вкладке.
+      summary: Участник покинул комнату (вышел, удалён из группы, перешёл в другой звонок, не вернулся за 30 с, вошёл с другого соединения).
+      description: |
+        Оставшимся участникам и самому ушедшему месту, если у него есть соединение. Свой `peer_id` с `left` — подтверждение
+        собственного выхода; с `replaced` — это соединение больше не в звонке, звонок продолжается в другой вкладке.
       payload:
         schemaFormat: application/schema+json;version=draft-07
         schema: {$ref: './ws/protocol.yaml#/definitions/ServerCallPeerLeft'}
@@ -523,7 +527,7 @@ components:
     CallScreen:
       name: call.screen
       title: call.screen
-      summary: Начался (peer_id) или закончился (null) показ экрана.
+      summary: Начался (peer_id) или закончился (null) показ экрана — всем в комнате, включая показывающего.
       payload:
         schemaFormat: application/schema+json;version=draft-07
         schema: {$ref: './ws/protocol.yaml#/definitions/ServerCallScreen'}
@@ -592,6 +596,9 @@ components:
       name: call.ended
       title: call.ended
       summary: Звонок или вызов закончился для получателя (участникам и вызываемому).
+      description: |
+        В личном звонке — обоим, в том числе положившему трубку (`hangup`). `duration_sec` — только у состоявшегося
+        разговора. При «занят» (`busy`) приходит звонящему раньше `ack {call_id}` — сопоставлять по `chat_id`.
       payload:
         schemaFormat: application/schema+json;version=draft-07
         schema: {$ref: './ws/protocol.yaml#/definitions/ServerCallEnded'}
@@ -607,7 +614,7 @@ components:
     Ack:
       name: ack
       title: ack
-      summary: Команда с `id` выполнена.
+      summary: Команда с `id` выполнена. Приходит после всех кадров, порождённых командой.
       payload:
         schemaFormat: application/schema+json;version=draft-07
         schema: {$ref: './ws/protocol.yaml#/definitions/ServerAck'}
@@ -675,7 +682,7 @@ components:
     CallInvite:
       name: call.invite
       title: call.invite
-      summary: Позвонить в личном чате; ack содержит `call_id`.
+      summary: Позвонить в личном чате; звонящему call.state (ringing), затем ack с `call_id`. Вызываемый занят — call.ended {busy}, затем ack.
       payload:
         schemaFormat: application/schema+json;version=draft-07
         schema: {$ref: './ws/protocol.yaml#/definitions/ClientCallInvite'}
@@ -689,7 +696,7 @@ components:
     CallAccept:
       name: call.accept
       title: call.accept
-      summary: Принять входящий вызов (если идёт другой звонок — он завершится).
+      summary: Принять входящий вызов (из текущего звонка вызываемый выходит); принявшей вкладке call.state, затем ack.
       payload:
         schemaFormat: application/schema+json;version=draft-07
         schema: {$ref: './ws/protocol.yaml#/definitions/ClientCallAccept'}
@@ -703,7 +710,7 @@ components:
     CallDecline:
       name: call.decline
       title: call.decline
-      summary: Отклонить входящий вызов.
+      summary: Отклонить входящий вызов (только вызываемый); отклонившей вкладке — только ack.
       payload:
         schemaFormat: application/schema+json;version=draft-07
         schema: {$ref: './ws/protocol.yaml#/definitions/ClientCallDecline'}
@@ -716,7 +723,7 @@ components:
     CallCancel:
       name: call.cancel
       title: call.cancel
-      summary: Отменить свой исходящий вызов.
+      summary: Отменить свой исходящий вызов (не звонящему — not_in_call).
       payload:
         schemaFormat: application/schema+json;version=draft-07
         schema: {$ref: './ws/protocol.yaml#/definitions/ClientCallCancel'}
@@ -729,7 +736,7 @@ components:
     CallJoin:
       name: call.join
       title: call.join
-      summary: Войти в групповую комнату (первый вход создаёт её); гость — без chat_id. Ответ — ack и call.state.
+      summary: Войти в звонок чата — групповую комнату (первый вход создаёт её) или идущий личный звонок; гость — без chat_id. Ответ — call.state, затем ack.
       payload:
         schemaFormat: application/schema+json;version=draft-07
         schema: {$ref: './ws/protocol.yaml#/definitions/ClientCallJoin'}
@@ -748,7 +755,7 @@ components:
     CallLeave:
       name: call.leave
       title: call.leave
-      summary: Выйти из звонка (в личном — завершить его).
+      summary: Выйти из звонка (в личном — завершить его, во время своего вызова — отменить); ушедшему — call.peer.left {left}.
       payload:
         schemaFormat: application/schema+json;version=draft-07
         schema: {$ref: './ws/protocol.yaml#/definitions/ClientCallLeave'}
@@ -761,7 +768,7 @@ components:
     CallSignalCommand:
       name: call.signal
       title: call.signal (команда)
-      summary: SDP или ICE-кандидат для конкретного участника; сервер пересылает как есть.
+      summary: SDP или ICE-кандидат для конкретного участника; сервер пересылает как есть. Адресата нет в комнате — not_found.
       payload:
         schemaFormat: application/schema+json;version=draft-07
         schema: {$ref: './ws/protocol.yaml#/definitions/ClientCallSignal'}
@@ -795,7 +802,7 @@ components:
     CallScreenStart:
       name: call.screen.start
       title: call.screen.start
-      summary: Начать показ экрана; ack либо error screen_busy / forbidden (гость).
+      summary: Начать показ экрана; всем, включая показывающего, call.screen, затем ack. Ошибки — screen_busy, forbidden (гость), not_found, not_in_call.
       payload:
         schemaFormat: application/schema+json;version=draft-07
         schema: {$ref: './ws/protocol.yaml#/definitions/ClientCallScreenStart'}
