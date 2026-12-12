@@ -1,5 +1,6 @@
 import { useCallback, useLayoutEffect, useMemo, useState } from 'react'
 import { useCallEntry } from '@/features/call-entry'
+import { useRingtone } from '@/features/call-ringtone'
 import {
   CallProvider,
   isStagePhase,
@@ -42,6 +43,9 @@ export function CallSurface({ controller }: { controller: CallSurfaceController 
   }
 
   const inCall = isStagePhase(phase) || phase === 'ringing'
+  // Рингтон — только в ведущей вкладке по звуку; карточка входящего видна во всех. Уже в
+  // звонке — один короткий сигнал вместо цикла.
+  useRingtone(incoming, { inCall })
   const showStage = (inCall && !collapsed) || (phase === 'ended' && outcomeOpen)
   const showBar = isStagePhase(phase) && collapsed
   const busy = phase !== 'idle' && phase !== 'ended'

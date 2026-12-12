@@ -2,9 +2,9 @@
 // приложения (не только открытого чата). Подключается один раз — элементом маршрута
 // `MessageNotifications` под `RequireAuth` (только при входе).
 //
-// Звук не проигрывается (`silent: true`). Открытая задача: PLAN обещает уведомления со
-// звуком, переключатель «Звук» в настройках пока ни на что не влияет — нужен звуковой
-// файл и решение, кто его проигрывает.
+// Звук здесь же, но отдельно от уведомления: сигнал играет features/notification-sound
+// (`useMessageSound` — своё правило, разблокировка автовоспроизведения, одна вкладка из
+// нескольких). Само уведомление браузера всегда `silent: true`, чтобы звук не двоился.
 // Текст сообщений в консоль не пишется.
 
 import { useLayoutEffect, useRef } from 'react'
@@ -13,6 +13,7 @@ import type { S } from '@/api'
 import { chatTitle, getChat } from '@/entities/chat'
 import { useSessionStore } from '@/entities/session'
 import { ensureUsers, getUser } from '@/entities/user'
+import { useMessageSound } from '@/features/notification-sound'
 import { canNotify } from '@/features/notifications'
 import { useRealtimeEvent } from '@/shared/realtime'
 import { notificationContent, notificationTag, shouldNotify } from '../lib/notificationContent'
@@ -58,6 +59,7 @@ export function useMessageNotifications(): void {
   useLayoutEffect(() => {
     navigateRef.current = navigate
   })
+  const playSound = useMessageSound()
 
   useRealtimeEvent('message.new', ({ message }) => {
     const meId = useSessionStore.getState().user?.id ?? null
@@ -69,6 +71,7 @@ export function useMessageNotifications(): void {
       allowed: canNotify(),
     })
     if (notify) show(message, (chatId) => void navigateRef.current(`/chats/${chatId}`))
+    playSound(message, meId)
   })
 }
 

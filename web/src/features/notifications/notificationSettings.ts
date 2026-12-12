@@ -180,6 +180,14 @@ export function canNotify(): boolean {
   return readFlag(ENABLED_KEY, true) && readPermission() === 'granted'
 }
 
+/**
+ * Можно играть звук уведомлений (сообщение, рингтон): переключатель «Звук» включён.
+ * От разрешения браузера на уведомления не зависит.
+ */
+export function canPlaySound(): boolean {
+  return readFlag(SOUND_KEY, true)
+}
+
 /** Настройки уведомлений с подпиской на изменения (в том числе из других вкладок). */
 export function useNotificationSettings(): NotificationSettings {
   const { permission, wanted, sound } = useSyncExternalStore(subscribe, getSnapshot)

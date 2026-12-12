@@ -1,8 +1,9 @@
 // Движок звонка, адаптер и слой звонка не попадают в основной бандл: от src/main.tsx до них
 // нет ни одного статического импорта — только import() в CallShell под VITE_CALLS_ENABLED
-// (при `0` Vite вырезает его вместе с чанком; проверяется сборкой). Экраны звонка
-// (widgets/call, features/call/model) статически тянет гостевая страница /g/:token (Ф10),
-// поэтому здесь не проверяются.
+// (при `0` Vite вырезает его вместе с чанком; проверяется сборкой). Рингтон
+// (features/call-ringtone) — тоже только в чанке: его импортирует лишь CallSurface.
+// Экраны звонка (widgets/call, features/call/model) статически тянет гостевая страница
+// /g/:token (Ф10), поэтому здесь не проверяются.
 
 import { describe, expect, it } from 'vitest'
 
@@ -19,6 +20,8 @@ const CALL_CODE = [
   /^\/src\/features\/call\/engine\//,
   /^\/src\/app\/call\/CallLayer\.tsx$/,
   /^\/src\/app\/call\/CallSurface\.tsx$/,
+  // Рингтон входящего вызова (синтез и хук) — только в чанке звонка.
+  /^\/src\/features\/call-ringtone\//,
 ]
 
 function dirOf(path: string): string {
@@ -88,5 +91,18 @@ describe('чанк звонка', () => {
     expect(reachable).toContain('/src/app/call/CallShell.tsx')
     const leaked = reachable.filter((f) => CALL_CODE.some((re) => re.test(f)))
     expect(leaked).toEqual([])
+  })
+
+  it('рингтон импортирует только CallSurface', () => {
+    const importers = Object.keys(SOURCES).filter(
+      (file) =>
+        !file.startsWith('/src/features/call-ringtone/') &&
+        !file.endsWith('.test.ts') &&
+        !file.endsWith('.test.tsx') &&
+        staticImports(file).some((spec) =>
+          resolveImport(file, spec)?.startsWith('/src/features/call-ringtone/'),
+        ),
+    )
+    expect(importers).toEqual(['/src/app/call/CallSurface.tsx'])
   })
 })
