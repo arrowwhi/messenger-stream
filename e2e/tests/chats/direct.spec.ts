@@ -3,7 +3,10 @@ import {
   composer,
   escapeRe,
   feed,
+  forceChatLoadRace,
   conversationSubtitle,
+  conversationTitle,
+  createGroup,
   expect,
   message,
   openDirectChat,
@@ -12,11 +15,16 @@ import {
   type App,
 } from '../../fixtures/test'
 
-/** Анна и Борис в одном личном чате, оба на его странице. */
+/**
+ * Анна и Борис в одном личном чате, оба на его странице. Анна сначала пишет: пустой
+ * личный чат собеседнику по ссылке не открывается (дефект D1), а тест не должен зависеть
+ * от того, писал ли кто-то в этот чат раньше.
+ */
 async function directPair(app: App) {
   const anna = await app.as('anna')
   const boris = await app.as('boris')
   const chatId = await openDirectChat(anna.page, boris.user)
+  await sendMessage(anna.page, app.unique('Привет'))
   await boris.page.goto(`/chats/${chatId}`)
   await expect(composer(boris.page)).toBeVisible()
   return { anna, boris, chatId }
@@ -102,25 +110,44 @@ test.describe('личный чат', () => {
 
   test('«печатает…» видно собеседнику', async ({ app }) => {
     const { anna, boris } = await directPair(app)
-    // Ввод непустого текста шлёт typing (не чаще раза в 3 с), подпись гаснет через 5 с.
-    await composer(anna.page).pressSequentially('Сейчас напишу', { delay: 30 })
+    // Ввод непустого текста шлёт typing не чаще раза в 3 с на чат, подпись гаснет через 5 с.
+    // Анна только что писала (directPair), поэтому печатаем дольше 3 с — как живой человек.
+    await composer(anna.page).pressSequentially('Сейчас напишу тебе подробно, подожди', {
+      delay: 120,
+    })
     await expect(conversationSubtitle(boris.page)).toHaveText('печатает…')
   })
 
   test('собеседник открывает пустой личный чат по ссылке', async ({ app }) => {
-    // Дефект D1 (e2e/README.md, «Известные дефекты»): GET /api/chats/{id} отвечает 200, но экран навсегда остаётся
-    // скелетоном — запрос истории не уходит. Чат с перепиской открывается (он есть в первой
-    // странице списка), пустой — нет. Дефект плавающий (гонка при загрузке страницы, чаще
-    // проявляется, чем нет), поэтому страница открывается несколько раз подряд.
-    test.fail()
     const vera = await app.as('vera')
     const anna = await app.as('anna')
     const chatId = await openDirectChat(vera.page, anna.user)
+    // У создателя пустой чат открывается (он есть в его списке чатов).
+    await expect(feed(vera.page).getByText('Сообщений пока нет')).toBeVisible()
 
-    for (let attempt = 0; attempt < 6; attempt++) {
-      await anna.page.goto(`/chats/${chatId}`)
-      await expect(feed(anna.page).getByText('Сообщений пока нет')).toBeVisible({ timeout: 5_000 })
-      await expect(composer(anna.page)).toBeVisible()
-    }
+    // Гонка из дефекта D1 делается предсказуемой (forceChatLoadRace, fixtures/test.ts).
+    // Контроль: та же Анна при том же порядке ответов открывает чат, который есть в первой
+    // странице её списка (группа от Веры), — придерживание запросов само ничего не ломает.
+    const groupTitle = app.unique('Контроль')
+    const groupId = await createGroup(vera.page, groupTitle, [anna.user])
+    await expect(chatRow(anna.page, groupTitle)).toBeVisible()
+    const control = await anna.context.newPage()
+    const controlRaced = await forceChatLoadRace(control, groupId)
+    await control.goto(`/chats/${groupId}`)
+    await controlRaced.played
+    await expect(conversationTitle(control)).toHaveText(groupTitle)
+    await expect(composer(control)).toBeVisible()
+    await control.close()
+
+    const { page } = anna
+    const raced = await forceChatLoadRace(page, chatId)
+    await page.goto(`/chats/${chatId}`)
+    await raced.played
+
+    // Дефект D1 (e2e/README.md, «Известные дефекты»): GET /api/chats/{id} отвечает 200, но экран
+    // навсегда остаётся скелетоном — запрос истории не уходит. Ожидаемо падает только это.
+    test.fail()
+    await expect(feed(page).getByText('Сообщений пока нет')).toBeVisible({ timeout: 10_000 })
+    await expect(composer(page)).toBeVisible()
   })
 })

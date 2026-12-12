@@ -1,5 +1,5 @@
 import { acceptCall, callControls, startDirectCall } from '../../fixtures/calls'
-import { composer, expect, openDirectChat, test } from '../../fixtures/test'
+import { composer, expect, openDirectChat, sendMessage, test } from '../../fixtures/test'
 import { expectAudioFlowing } from '../../fixtures/webrtc'
 
 test.describe('показ экрана', () => {
@@ -7,6 +7,8 @@ test.describe('показ экрана', () => {
     const anna = await app.as('anna')
     const boris = await app.as('boris')
     const chatId = await openDirectChat(anna.page, boris.user)
+    // Пустой личный чат собеседнику по ссылке не открывается (дефект D1) — сначала пишем.
+    await sendMessage(anna.page, app.unique('Покажу экран'))
     await boris.page.goto(`/chats/${chatId}`)
     await expect(composer(boris.page)).toBeVisible()
     await startDirectCall(anna.page, boris.user.name)

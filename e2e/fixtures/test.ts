@@ -173,3 +173,66 @@ export async function sendMessage(page: Page, text: string): Promise<void> {
 export function escapeRe(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
+
+/**
+ * Делает предсказуемой гонку загрузки чата по прямой ссылке (дефект D1): ответ
+ * GET /api/chats/{id} (ensureChat) придерживается, пока страница не получит кадр ready,
+ * а список чатов и кадры WebSocket — пока ensureChat не начнёт запрос. Тогда refreshChats
+ * по ready застаёт список в loading и зовёт loadFirst, который меняет поколение во время
+ * запроса ensureChat. Вызвать до page.goto; `played` выполняется, когда гонка разыграна.
+ */
+export async function forceChatLoadRace(
+  page: Page,
+  chatId: number,
+): Promise<{ played: Promise<void> }> {
+  let ensureSeen!: () => void
+  const ensureStarted = new Promise<void>((r) => (ensureSeen = r))
+  let readySeen!: () => void
+  const readyDelivered = new Promise<void>((r) => (readySeen = r))
+  await page.route(`**/api/chats/${chatId}`, async (route) => {
+    ensureSeen()
+    await readyDelivered
+    await route.continue()
+  })
+  await page.route(/\/api\/chats\?/, async (route) => {
+    await ensureStarted
+    await readyDelivered
+    await route.continue()
+  })
+  await page.routeWebSocket(/\/ws$/, (ws) => {
+    const server = ws.connectToServer()
+    ws.onMessage((m) => server.send(m))
+    server.onMessage(async (m) => {
+      await ensureStarted
+      ws.send(m)
+      if (typeof m === 'string' && m.includes('"type":"ready"')) {
+        setTimeout(readySeen, 300)
+      }
+    })
+  })
+
+  // Не висеть до общего таймаута теста, если гонка не разыгралась: сказать, чего не было.
+  const within = (p: Promise<void>, ms: number, message: string) =>
+    new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(message)), ms)
+      p.then(() => {
+        clearTimeout(timer)
+        resolve()
+      })
+    })
+  const played = within(
+    ensureStarted,
+    PLAY_TIMEOUT,
+    `гонка не разыграна: запроса GET /api/chats/${chatId} не было`,
+  ).then(() =>
+    within(readyDelivered, PLAY_TIMEOUT, 'гонка не разыграна: кадр ready по /ws не пришёл'),
+  )
+  // Если тест упадёт раньше, чем дождётся played, отказ по таймеру не должен остаться
+  // необработанным (и приписаться следующему тесту). Сам played для await не меняется.
+  played.catch(() => {})
+  // Объект, а не промис: await асинхронной функции развернул бы вложенный промис.
+  return { played }
+}
+
+/** Сколько ждать каждого шага гонки forceChatLoadRace. */
+const PLAY_TIMEOUT = 15_000

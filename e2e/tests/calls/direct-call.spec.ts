@@ -9,7 +9,6 @@ import {
   startDirectCall,
 } from '../../fixtures/calls'
 import {
-  chatIdFromUrl,
   composer,
   expect,
   feed,
@@ -101,31 +100,40 @@ test.describe('личный звонок', () => {
   })
 
   test('«абонент занят»: у вызываемого уже есть неотвеченный вызов', async ({ app }) => {
-    // Дефект D2 (e2e/README.md, «Известные дефекты»): сервер шлёт call.ended {busy} раньше ack {call_id}, а адаптер
-    // звонка сопоставляет call.ended только по call_id — у звонящего навсегда «Вызов…».
-    test.fail()
     // Сервер считает занятым того, у кого идёт неотвеченный вызов (docs/ARCHITECTURE.md §7,
     // «Личный вызов»); активный разговор занятостью не считается — см. следующий тест.
     const { a: anna, b: boris } = await pair(app)
     const vera = await app.as('vera')
-    await openDirectChat(vera.page, boris.user)
+    const veraChatId = await openDirectChat(vera.page, boris.user)
 
     await startDirectCall(anna.page, boris.user.name)
     await expect(incomingCall(boris.page, anna.user.name)).toBeVisible()
+    // Сообщения чата Веры и Бориса до вызова: «занято» ищем только среди новых.
+    type ApiMessage = { id: number; system: { event: string; reason?: string } | null }
+    const messagesOf = async () => {
+      const res = await vera.page.request.get(`/api/chats/${veraChatId}/messages?limit=20`)
+      expect(res.ok()).toBe(true)
+      return ((await res.json()) as { items: ApiMessage[] }).items
+    }
+    const lastIdBefore = Math.max(0, ...(await messagesOf()).map((m) => m.id))
     try {
       const button = callButton(vera.page, 'Позвонить')
       await expect(button).toBeEnabled({ timeout: 20_000 })
       await button.click()
-      // Сервер записал «занято» в чат звонящего (call_missed {busy}) — проверено по API,
-      // экран переписки у Веры закрыт карточкой вызова.
+      // Сервер отработал «занято»: новое сообщение call_missed {busy} в чате звонящего
+      // (по API: переписку у Веры закрывает карточка вызова).
       await expect
-        .poll(async () => {
-          const res = await vera.page.request.get(
-            `/api/chats/${chatIdFromUrl(vera.page)}/messages?limit=5`,
-          )
-          return JSON.stringify(await res.json())
-        })
-        .toContain('"busy"')
+        .poll(async () =>
+          (await messagesOf()).some(
+            (m) =>
+              m.id > lastIdBefore &&
+              m.system?.event === 'call_missed' &&
+              m.system.reason === 'busy',
+          ),
+        )
+        .toBe(true)
+      // Бывший дефект D2 (исправлен в #49): call.ended {busy} приходит раньше ack {call_id},
+      // адаптер звонка теперь сопоставляет его с вызовом по chat_id.
       await expect(outgoingStatus(vera.page, boris.user.name)).toHaveText('Абонент занят')
     } finally {
       // Не оставлять неотвеченный вызов следующим тестам.
