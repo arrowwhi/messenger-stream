@@ -1,0 +1,24 @@
+{
+  "name": "messenger-stream-e2e",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "bash scripts/stand.sh build",
+    "stand:up": "bash scripts/stand.sh up",
+    "stand:down": "bash scripts/stand.sh down",
+    "test": "playwright test",
+    "typecheck": "tsc --noEmit",
+    "report": "playwright show-report",
+    "format": "../web/node_modules/.bin/prettier --write .",
+    "format:check": "../web/node_modules/.bin/prettier --check ."
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.0",
+    "@types/node": "^24.19.5",
+    "typescript": "~6.0.3"
+  }
+}

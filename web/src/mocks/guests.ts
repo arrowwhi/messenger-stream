@@ -84,7 +84,7 @@ interface State {
   closed: Record<string, 'revoked' | 'ended'>
   /** Выданные сессии по guest_token. */
   sessions: Record<string, MockGuestSession>
-  /** Погасшие токены (звонок закончился): `/ws/guest` закрывает их кодом 4401. */
+  /** Погасшие токены (звонок закончился, гость вышел сам): `/ws/guest` закрывает их кодом 4401. */
   dead: string[]
 }
 
@@ -197,6 +197,13 @@ export const guests = {
   callOf(session: MockGuestSession): { chatId: number; participants: S['CallParticipant'][] } {
     const link = LINKS[session.linkToken]!
     return { chatId: link.chatId, participants: participants(link) }
+  },
+
+  /** Гость вышел сам (`call.leave`): его токен гаснет навсегда, ссылка остаётся живой. */
+  expire(guestToken: string): void {
+    if (state.dead.includes(guestToken)) return
+    state.dead.push(guestToken)
+    write()
   },
 
   /** Отозвать ссылку: вошедшие гости остаются, новый вход — 404. */

@@ -105,7 +105,7 @@ make test       # в том числе контрактные тесты по с
 | C1 Настройки | `GET`/`PATCH /api/me`, `GET /api/invites`, `DELETE /api/invites/{id}`, `POST /api/auth/logout` | — |
 | C2 Создание приглашения | `POST /api/invites` (`invite_limit`) | — |
 | C3 Запрос уведомлений | — (разрешение браузера; триггер — `message.new`, `call.ring`) | `message.new`, `call.ring` |
-| D1 Исходящий вызов | — | `call.invite` → `ack`, `call.state {ringing}`, `call.cancel`, `call.ended {declined, no_answer, busy}` |
+| D1 Исходящий вызов | — | `call.invite` → `call.state {ringing}`, затем `ack`, `call.cancel`, `call.ended {declined, no_answer, busy}` |
 | D2 Входящий вызов | — | `call.ring` (и в `ready.ringing`), `call.accept`, `call.decline`, `call.ended {cancelled, answered_elsewhere, declined_elsewhere}` |
 | D3 Личный звонок | `GET /api/calls/ice` | `call.state {active}`, `call.signal`, `call.media`, `call.peer.updated`, `call.screen.*`, `call.leave`, `call.ended {hangup}` |
 | D4 Пропущенный звонок в чате | системные `call_missed`, `call_ended` в `messages` | `message.new` |

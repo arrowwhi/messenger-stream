@@ -27,6 +27,8 @@ make fmt                  # gofumpt + prettier
 make test                 # unit tests: go test -race -count=1 ./...  (no network, no Docker)
 make test-integration     # testcontainers Postgres 17, -tags=integration ./internal/...
 make mocks                # go generate: gomock mocks of domain ports for usecase tests
+make e2e                  # Playwright e2e from scratch: two builds, stand (Docker pg + :18080/:18081), run, cleanup; manual only, see e2e/README.md
+make e2e-stand / e2e-clean  # bring the e2e stand up / tear it down (then: cd e2e && E2E_REUSE_STAND=1 npx playwright test)
 ```
 
 Admin (no HTTP, no migrations; password from a no-echo terminal prompt or one line of stdin, never a flag/arg/env):

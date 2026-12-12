@@ -124,6 +124,31 @@ tools: ## Установить инструменты разработки (gofu
 	go install mvdan.cc/gofumpt@latest
 	go install github.com/air-verse/air@latest
 
+# --- e2e (Playwright, только вручную; e2e/README.md) ---
+
+E2E_STAND := bash e2e/scripts/stand.sh
+
+.PHONY: e2e
+e2e: e2e-install e2e-build ## Сквозные тесты с нуля: сборки, стенд (Docker), прогон, уборка
+	@status=0; cd e2e && npx playwright test $(E2E_ARGS) || status=$$?; \
+		cd .. && $(E2E_STAND) down; exit $$status
+
+.PHONY: e2e-install
+e2e-install: ## Зависимости e2e и Chromium для Playwright
+	cd e2e && npm ci --no-audit --no-fund && npx playwright install chromium
+
+.PHONY: e2e-build
+e2e-build: ## Две сборки для e2e: bin/e2e-chats (без звонков) и bin/e2e-calls
+	$(E2E_STAND) build
+
+.PHONY: e2e-stand
+e2e-stand: ## Поднять стенд e2e отдельно (потом: cd e2e && E2E_REUSE_STAND=1 npx playwright test)
+	$(E2E_STAND) up
+
+.PHONY: e2e-clean
+e2e-clean: ## Остановить стенд e2e, удалить его контейнер и временные файлы
+	$(E2E_STAND) down
+
 # --- окружение ---
 
 .PHONY: up

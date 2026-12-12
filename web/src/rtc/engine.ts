@@ -222,6 +222,11 @@ class Engine implements CallEngine {
   private joinInFlight = false
   /** Повторный вход отправлен, `call.state` ещё не пришёл: `replaced` со своим id — наш же. */
   private rejoinPending = false
+  /**
+   * Текущий звонок — неотвеченный личный вызов (`call.state {ringing}` у звонящего). Его нет в
+   * `ready.calls` (PROTOCOL.md §2, §4): после обрыва в него возвращаются тем же `call.join`.
+   */
+  private unanswered = false
 
   private micStream: MediaStream | null = null
   private micTrack: MediaStreamTrack | null = null
@@ -545,7 +550,10 @@ class Engine implements CallEngine {
       if (this.state().phase === 'ended') return
       if (code === 'room_full') this.end('room_full')
       else if (code === 'call_ended' || code === 'not_found') this.end('ended')
-      else if (code) {
+      else if (code === 'busy' && isRejoin && this.unanswered) {
+        // Наш вызов закончился, пока нас не было, а в чате уже звонит чужой (PROTOCOL.md §4).
+        this.end('ended')
+      } else if (code) {
         this.patch({ phase: 'failed' })
         this.fail(code, 'Не удалось войти в звонок', e)
       } else if (!isRejoin) {
@@ -611,8 +619,9 @@ class Engine implements CallEngine {
     this.joins = []
     const phase = this.state().phase
     if (phase === 'active' || phase === 'reconnecting' || phase === 'joining') {
-      if (this.callId && !callIds.includes(this.callId)) {
-        // Пока нас не было, звонок закончился.
+      if (this.callId && !callIds.includes(this.callId) && !this.unanswered) {
+        // Пока нас не было, звонок закончился. Неотвеченный вызов так не проверить — о его
+        // конце скажет ответ на повторный вход (`error {not_found}`).
         this.end('ended')
         return
       }
@@ -694,6 +703,7 @@ class Engine implements CallEngine {
     // пересогласуются от нового `peer_id`.
     if (newSelf) this.signals.reset()
     this.callId = st.call_id
+    this.unanswered = st.state === 'ringing'
     this.selfPeerId = st.self_peer_id
     this.selfInfo = st.peers.find((p) => p.peer_id === st.self_peer_id) ?? null
 
@@ -1385,6 +1395,7 @@ class Engine implements CallEngine {
   /** Закрыть всё локальное, не трогая фазу. */
   private resetCall(): void {
     this.gen++
+    this.unanswered = false
     this.screenResuming = false
     this.stopTimer()
     this.closeAllLinks()

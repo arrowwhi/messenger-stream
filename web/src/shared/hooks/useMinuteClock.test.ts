@@ -30,3 +30,55 @@ describe('useMinuteClock', () => {
     expect(minuteClockRunning()).toBe(false)
   })
 })
+
+describe('useMinuteClock(false)', () => {
+  it('без подписки: таймер не заводится, значение 0; включение подписывает', () => {
+    const hook = renderHook(({ enabled }) => useMinuteClock(enabled), {
+      initialProps: { enabled: false },
+    })
+    expect(hook.result.current).toBe(0)
+    expect(minuteClockRunning()).toBe(false)
+
+    hook.rerender({ enabled: true })
+    expect(minuteClockRunning()).toBe(true)
+    expect(hook.result.current).toBe(Date.now())
+
+    hook.rerender({ enabled: false })
+    expect(minuteClockRunning()).toBe(false)
+    hook.unmount()
+  })
+})
+
+describe('useMinuteClock: часы долго стояли', () => {
+  it('первое значение при монтировании и при включении — свежее, без старого тика', () => {
+    const first = renderHook(() => useMinuteClock())
+    act(() => vi.advanceTimersByTime(60_000))
+    first.unmount()
+    expect(minuteClockRunning()).toBe(false)
+
+    vi.setSystemTime(Date.now() + 10 * 60_000)
+    const seen: number[] = []
+    const mounted = renderHook(() => {
+      const value = useMinuteClock()
+      seen.push(value)
+      return value
+    })
+    expect(seen[0]).toBe(Date.now())
+    mounted.unmount()
+
+    vi.setSystemTime(Date.now() + 10 * 60_000)
+    const toggled: number[] = []
+    const hook = renderHook(
+      ({ enabled }) => {
+        const value = useMinuteClock(enabled)
+        toggled.push(value)
+        return value
+      },
+      { initialProps: { enabled: false } },
+    )
+    toggled.length = 0
+    hook.rerender({ enabled: true })
+    expect(toggled[0]).toBe(Date.now())
+    hook.unmount()
+  })
+})

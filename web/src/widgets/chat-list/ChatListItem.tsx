@@ -3,7 +3,7 @@ import { Link } from 'react-router'
 import { chatColorKey, chatTitle, useChat } from '@/entities/chat'
 import { useSessionStore } from '@/entities/session'
 import { ensureUsers, useUsersStore } from '@/entities/user'
-import { usePresence, useTypingUsers } from '@/shared/realtime'
+import { useTypingUsers } from '@/shared/realtime'
 import { Avatar, CountBadge, Icon, type AvatarSize } from '@/shared/ui'
 import {
   chatAriaLabel,
@@ -12,6 +12,7 @@ import {
   ownMessageStatus,
   previewUserIds,
 } from './lib/preview'
+import { usePeerPresence } from './lib/usePeerPresence'
 import styles from './ChatListItem.module.css'
 
 /** Разделитель имён в ключе подписки: в именах его не бывает. */
@@ -35,8 +36,8 @@ export const ChatListItem = memo(function ChatListItem({
   const chat = useChat(chatId)
   const meId = useSessionStore((s) => s.user?.id ?? null)
   const typingUserIds = useTypingUsers(chatId)
-  // Точка «в сети» — только у личного чата (собеседник); у группы её нет.
-  const peerOnline = usePresence(chat?.type === 'direct' ? chat.peer?.id : null)?.online ?? false
+  // Точка «в сети» или плашка «5 мин» — только у личного чата (собеседник); у группы нет.
+  const peer = usePeerPresence(chat?.type === 'direct' ? chat.peer?.id : null)
 
   // Подписка только на имена, нужные этой строке (автор, участники события, кто печатает):
   // загрузка чужих имён в кэш строку не перерисовывает. Селектор возвращает строку —
@@ -74,9 +75,15 @@ export const ChatListItem = memo(function ChatListItem({
         className={styles.row}
         data-chat-row=""
         aria-current={selected ? 'page' : undefined}
-        aria-label={chatAriaLabel(chat, preview, status, time, peerOnline)}
+        aria-label={chatAriaLabel(chat, preview, status, time, peer.label)}
       >
-        <Avatar name={title} colorKey={chatColorKey(chat)} size={avatarSize} online={peerOnline} />
+        <Avatar
+          name={title}
+          colorKey={chatColorKey(chat)}
+          size={avatarSize}
+          online={peer.online}
+          lastSeenLabel={peer.badge}
+        />
         <span className={styles.text}>
           <span className={styles.top}>
             <span className={styles.name}>{title}</span>

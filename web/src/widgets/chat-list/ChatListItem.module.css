@@ -34,6 +34,9 @@
 }
 
 .row[aria-current='page'] {
+  /* Обводка плашки «был(а) в сети» на аватаре — цветом выделенной строки */
+  --avatar-backdrop: var(--bg-selected);
+
   background-color: var(--bg-selected);
 }
 

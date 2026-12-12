@@ -104,3 +104,42 @@
   border-radius: var(--radius-full);
   background: var(--presence-online);
 }
+
+/*
+ * Плашка «когда был(а) в сети» (DESIGN.md §2.1) — на месте точки, справа снизу.
+ * Обводка 2 px цветом фона под аватаром: `--avatar-backdrop` (по умолчанию bg/surface;
+ * выделенная строка задаёт свой) и поверх — слой состояния строки `--state-layer`
+ * (наведение, нажатие), который наследуется от строки.
+ */
+.lastSeen {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  max-width: 100%;
+  height: 16px;
+  padding: 0 var(--space-1);
+  overflow: hidden;
+  border-radius: var(--radius-full);
+  background: var(--bg-subtle);
+  box-shadow:
+    0 0 0 2px var(--state-layer, transparent),
+    0 0 0 2px var(--avatar-backdrop, var(--bg-surface));
+  color: var(--text-secondary);
+  font: 600 10px/16px var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/*
+ * Аватар 40 px и меньше (xs-брейкпоинт списка чатов): самая длинная подпись («59 мин»,
+ * «сейчас») при 10 px и отступах 4 px шире аватара — шрифт и отступы поменьше.
+ */
+.presence[data-size='24'] .lastSeen,
+.presence[data-size='32'] .lastSeen,
+.presence[data-size='40'] .lastSeen {
+  height: 14px;
+  padding: 0 3px;
+  font-size: 9px;
+  line-height: 14px;
+  letter-spacing: -0.01em;
+}

@@ -3,7 +3,9 @@ description: |
   Полное состояние комнаты — получает только участник звонка (событие
   `call.state`): после входа (`call.join`, `call.accept`, `call.invite`) и
   звонящий — ещё раз, когда личный вызов приняли (`ringing` → `active`). По
-  нему вошедший шлёт offer каждому из `peers`, кроме себя.
+  нему вошедший шлёт offer каждому из `peers`, кроме себя. Звонящий, получив
+  `call.state` (`active`) после принятия вызова, offer не шлёт — ждёт его от
+  принявшего.
 type: object
 additionalProperties: false
 required:
