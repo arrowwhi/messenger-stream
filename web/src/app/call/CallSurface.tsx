@@ -1,5 +1,6 @@
 import { useCallback, useLayoutEffect, useMemo, useState } from 'react'
 import { useCallEntry } from '@/features/call-entry'
+import { useRingtone } from '@/features/call-ringtone'
 import {
   CallProvider,
   isStagePhase,
@@ -31,6 +32,8 @@ export function CallSurface({ controller }: { controller: CallSurfaceController 
   const collapsed = useCallUi((s) => s.collapsed)
   const incoming = useIncomingCall()
   const actions = useCallActions()
+  // Рингтон — только в ведущей вкладке по звуку; карточка входящего видна во всех.
+  useRingtone(incoming)
 
   // Итог личного вызова (D1) — карточка в области переписки, пока её не закрыли.
   // Пересчёт при смене фазы — прямо в рендере (без эффекта и лишнего кадра).
