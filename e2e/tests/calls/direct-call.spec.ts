@@ -23,7 +23,7 @@ import { expectAudioFlowing, outgoingMicEnabled, totalInboundEnergy } from '../.
 
 /**
  * Анна открывает личный чат с Борисом и пишет в него (пустой личный чат собеседнику
- * по ссылке не открывается — дефект D1, tests/chats/direct.spec.ts), Борис открывает
+ * по ссылке не открывается — дефект D1, e2e/README.md), Борис открывает
  * тот же чат.
  */
 async function pair(app: App) {
@@ -101,7 +101,7 @@ test.describe('личный звонок', () => {
   })
 
   test('«абонент занят»: у вызываемого уже есть неотвеченный вызов', async ({ app }) => {
-    // Дефект D2 (e2e-tests.md): сервер шлёт call.ended {busy} раньше ack {call_id}, а адаптер
+    // Дефект D2 (e2e/README.md, «Известные дефекты»): сервер шлёт call.ended {busy} раньше ack {call_id}, а адаптер
     // звонка сопоставляет call.ended только по call_id — у звонящего навсегда «Вызов…».
     test.fail()
     // Сервер считает занятым того, у кого идёт неотвеченный вызов (docs/ARCHITECTURE.md §7,
