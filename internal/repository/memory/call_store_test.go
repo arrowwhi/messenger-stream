@@ -114,6 +114,23 @@ func checkIndexes(t *testing.T, s *CallStore) {
 			t.Errorf("user %d has %d seats", uid, n)
 		}
 	}
+	ringing := 0
+	for id, r := range s.rooms {
+		if r.Ringing() && r.CalleeID != 0 {
+			ringing++
+			if s.ringing[r.CalleeID] != id {
+				t.Errorf("ringing room %v: callee %d not indexed", id, r.CalleeID)
+			}
+		}
+	}
+	for uid, id := range s.ringing {
+		if r := s.rooms[id]; r == nil || !r.Ringing() || r.CalleeID != uid {
+			t.Errorf("stale ringing entry: user %d → %v", uid, id)
+		}
+	}
+	if len(s.ringing) != ringing {
+		t.Errorf("ringing index %d, want %d", len(s.ringing), ringing)
+	}
 	if len(s.byUser) != len(users) || len(s.byConn) != conns || len(s.byChat) != len(s.rooms) {
 		t.Errorf("stale index entries: byUser %d/%d, byConn %d/%d, byChat %d/%d",
 			len(s.byUser), len(users), len(s.byConn), conns, len(s.byChat), len(s.rooms))

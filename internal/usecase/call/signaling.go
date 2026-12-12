@@ -39,7 +39,7 @@ type SignalingDeps struct {
 	Members call.MemberLister
 	// UserChats — чаты пользователя: идущие звонки для ready.
 	UserChats call.UserChatLister
-	// Records — запись call_ended в чат (usecase chat).
+	// Records — запись call_ended и call_missed в чат (usecase chat).
 	Records call.CallRecorder
 	// SweepInterval — шаг общей уборки (Run); 0 — DefaultSweepInterval.
 	SweepInterval time.Duration
@@ -61,10 +61,15 @@ type SignalingDeps struct {
 //     него есть соединение (при replaced — старой вкладке);
 //   - call.peer.updated, call.screen, call.chat — всем в комнате;
 //   - call.ended — местам из CallEnded.Remaining (в личном звонке — и тому,
-//     чей уход его закрыл);
+//     чей уход его закрыл); у неотвеченного вызова — и вызываемому (места у
+//     него нет): всем его соединениям, при отклонении — кроме отклонившего
+//     (declined_elsewhere), при «занят» — никому;
+//   - call.ring — всем соединениям вызываемого;
 //   - call.summary — участникам чата, если состав комнаты изменился или
-//     звонок закончился;
-//   - call.state — только вошедшему соединению.
+//     звонок закончился; неотвеченный вызов в сводку не попадает;
+//   - call.state — только вошедшему соединению; при принятии вызова — ещё и
+//     звонящему (active), другим вкладкам вызываемого — call.ended
+//     {answered_elsewhere}.
 //
 // Получатели — соединения (ConnID) мест; удерживаемые после обрыва места без
 // соединения пропускаются. События идут в порядке Result.Events: при входе в
@@ -83,11 +88,13 @@ type SignalingDeps struct {
 // актуальное состояние чата — устаревшая сводка не может прийти последней.
 //
 // Закрытие комнаты (CallEnded) с состоявшимся разговором записывается в чат
-// системным call_ended (автор — LastUserID) через порт CallRecorder; ошибка
+// системным call_ended (автор — LastUserID), несостоявшийся личный вызов —
+// call_missed {reason} (автор — звонящий) через порт CallRecorder; ошибка
 // записи — в лог, рассылку остального не ломает.
 //
 // Таймеров на комнату или участника нет: одна горутина Run с общим тикером
-// вызывает Sweep (освобождение мест, не вернувшихся за ReconnectGrace).
+// вызывает Sweep (освобождение мест, не вернувшихся за ReconnectGrace, и
+// таймаут личного вызова).
 type Signaling struct {
 	calls     *Service
 	events    realtime.Publisher
@@ -184,13 +191,30 @@ func (s *Signaling) JoinGuest(ctx context.Context, req GuestJoinRequest) (call.I
 func (s *Signaling) joined(
 	ctx context.Context, conn call.ConnID, guest bool, op func() (call.JoinResult, error),
 ) (call.ID, error) {
+	res, err := s.enter(ctx, conn, guest, op)
+	if err != nil {
+		return call.ID{}, err
+	}
+	if res.Room == nil {
+		return call.ID{}, call.ErrCallNotFound
+	}
+	return res.Room.ID, nil
+}
+
+// enter — общая часть входа в комнату (call.join, call.invite, call.accept):
+// под mu — операция op и её события (и при ошибке), затем call.state
+// вошедшему соединению conn; после — сводки и записи в чаты. Во время
+// остановки — ErrUnavailable.
+func (s *Signaling) enter(
+	ctx context.Context, conn call.ConnID, guest bool, op func() (call.JoinResult, error),
+) (call.JoinResult, error) {
 	pctx, cancel := detached(ctx)
 	defer cancel()
 	var p pending
 	s.mu.Lock()
 	if s.closing {
 		s.mu.Unlock()
-		return call.ID{}, call.ErrUnavailable
+		return call.JoinResult{}, call.ErrUnavailable
 	}
 	res, err := op()
 	s.publishFrames(pctx, res.Result, conn, &p)
@@ -201,14 +225,7 @@ func (s *Signaling) joined(
 	}
 	s.mu.Unlock()
 	s.settle(pctx, &p)
-
-	if err != nil {
-		return call.ID{}, err
-	}
-	if res.Room == nil {
-		return call.ID{}, call.ErrCallNotFound
-	}
-	return res.Room.ID, nil
+	return res, err
 }
 
 // Leave — call.leave.
@@ -300,16 +317,21 @@ func (s *Signaling) RemoveUser(ctx context.Context, chatID, userID int64) {
 	_ = s.apply(ctx, func() (call.Result, error) { return s.calls.RemoveUser(ctx, chatID, userID), nil })
 }
 
-// UserReady — идущие звонки в чатах пользователя (ready.calls).
-func (s *Signaling) UserReady(ctx context.Context, userID int64) ([]call.Summary, error) {
+// UserReady — идущие звонки в чатах пользователя (ready.calls) и вызовы,
+// которые сейчас ему звонят (ready.ringing).
+func (s *Signaling) UserReady(ctx context.Context, userID int64) ([]call.Summary, []call.RingStarted, error) {
+	ringing, err := s.calls.Ringing(ctx, userID)
+	if err != nil {
+		return nil, nil, err
+	}
 	ids, err := s.userChats.ChatIDs(ctx, userID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if len(ids) == 0 {
-		return nil, nil
+		return nil, ringing, nil
 	}
-	return s.calls.ActiveCalls(ctx, ids), nil
+	return s.calls.ActiveCalls(ctx, ids), ringing, nil
 }
 
 // --- уборка и остановка ---
@@ -332,14 +354,18 @@ func (s *Signaling) Run(ctx context.Context) {
 }
 
 // Sweep — один проход уборки: освобождает места, не вернувшиеся за
-// ReconnectGrace (call.peer.left {lost}, снятие экрана, закрытие комнаты), и
-// рассылает итог. Сюда же этап личного вызова добавит таймаут звонка.
+// ReconnectGrace (call.peer.left {lost}, снятие экрана, закрытие комнаты),
+// закрывает личные вызовы, не принятые за RingTimeout (call.ended
+// {no_answer} обоим, call_missed в чат), и рассылает итог.
 func (s *Signaling) Sweep(ctx context.Context) {
 	pctx, cancel := detached(ctx)
 	defer cancel()
 	var p pending
 	s.mu.Lock()
 	for _, res := range s.calls.ExpireLost(pctx) {
+		s.publishFrames(pctx, res, "", &p)
+	}
+	for _, res := range s.calls.ExpireRinging(pctx) {
 		s.publishFrames(pctx, res, "", &p)
 	}
 	s.mu.Unlock()
@@ -432,7 +458,8 @@ func (s *Signaling) settle(ctx context.Context, p *pending) {
 		}
 		s.mu.Lock()
 		ev := call.SummaryChanged{ChatID: chatID}
-		if snap, ok := s.calls.snapshotByChat(chatID); ok {
+		// Неотвеченный вызов в сводку не попадает (о нём знают лишь двое).
+		if snap, ok := s.calls.snapshotByChat(chatID); ok && snap.State == call.StateActive {
 			sum := snap.Summary()
 			ev.Summary = &sum
 		}
@@ -452,6 +479,9 @@ type roomGroup struct {
 	known   bool
 	changed bool // изменился состав (нужен call.summary)
 	ended   bool
+	// missed — комната неотвеченного вызова (идёт или закрылась): в сводке
+	// её нет и не было.
+	missed bool
 }
 
 // publishFrames ставит в очереди кадры событий res по порядку (вызывается
@@ -468,6 +498,8 @@ func (s *Signaling) publishFrames(ctx context.Context, res call.Result, joiner c
 		if g == nil || g.callID != callID {
 			g.flush(p)
 			g = &roomGroup{callID: callID, chatID: chatID}
+			// Звонящий вернулся в свой неотвеченный вызов — сводка не нужна.
+			g.missed = res.Room != nil && res.Room.ID == callID && res.Room.State == call.StateRinging
 		}
 		if g.chatID == 0 {
 			g.chatID = chatID
@@ -497,6 +529,7 @@ func (s *Signaling) publishFrames(ctx context.Context, res call.Result, joiner c
 			s.toConns(ctx, without(s.roomConns(ctx, res, g), skip), ev)
 		case call.CallEnded:
 			g.ended = true
+			g.missed = ev.Ringing
 			conns := call.PeerConns(ev.Remaining)
 			if ev.Kind == call.KindDirect {
 				// В личном звонке конец видят оба: и тот, кто положил трубку.
@@ -507,7 +540,15 @@ func (s *Signaling) publishFrames(ctx context.Context, res call.Result, joiner c
 				}
 			}
 			s.toConns(ctx, conns, ev)
+			if ev.Ringing {
+				s.endRing(ctx, ev)
+			}
 			p.ended = append(p.ended, ev)
+		case call.RingStarted:
+			// Вызываемому места нет: call.ring всем его соединениям.
+			s.events.ToUser(ctx, ev.CalleeID, ev)
+		case call.CallAccepted:
+			s.accepted(ctx, res, ev)
 		}
 	}
 	g.flush(p)
@@ -536,16 +577,74 @@ func (s *Signaling) roomConns(ctx context.Context, res call.Result, g *roomGroup
 }
 
 // flush отмечает чат комнаты g для call.summary, если её состав изменился
-// или звонок закончился.
+// или звонок закончился. Неотвеченный вызов в сводке не показывается, поэтому
+// и его конец (с уходом звонящего) сводки не требует.
 func (g *roomGroup) flush(p *pending) {
-	if g == nil || (!g.changed && !g.ended) || g.chatID == 0 {
+	if g == nil || (!g.changed && !g.ended) || g.missed || g.chatID == 0 {
 		return
 	}
 	p.addChat(g.chatID)
 }
 
-// record пишет состоявшийся звонок в чат (call_ended). Ошибка — в лог.
+// endRing — call.ended вызываемому, когда неотвеченный вызов закрылся (места
+// в комнате у него нет): при отклонении — остальным его вкладкам
+// declined_elsewhere (отклонившей — только ack), при «занят» — ничего
+// (вызов до него не дошёл), иначе (no_answer, cancelled, ended при
+// остановке) — всем его соединениям с той же причиной.
+func (s *Signaling) endRing(ctx context.Context, ev call.CallEnded) {
+	if ev.CalleeID == 0 {
+		return
+	}
+	switch ev.Reason {
+	case call.EndBusy:
+	case call.EndDeclined:
+		s.events.ToUserExcept(ctx, ev.CalleeID, realtime.ConnID(ev.CalleeConn), elsewhere(ev, call.EndDeclinedElsewhere))
+	default:
+		s.events.ToUser(ctx, ev.CalleeID, ev)
+	}
+}
+
+// accepted — рассылка принятия вызова (после PeerJoined вызываемого):
+// звонящему — новый call.state (active, started_at — момент принятия),
+// остальным вкладкам вызываемого — call.ended {answered_elsewhere}.
+// Принявшая вкладка получает свой call.state как вошедшая (enter).
+func (s *Signaling) accepted(ctx context.Context, res call.Result, ev call.CallAccepted) {
+	if res.Room != nil && res.Room.ID == ev.CallID {
+		for _, peer := range res.Room.Peers {
+			if !peer.IsGuest && peer.UserID == ev.CallerID && peer.ConnID != "" {
+				s.events.ToConn(ctx, realtime.ConnID(peer.ConnID), call.StateView{Room: *res.Room, Self: peer.ID})
+			}
+		}
+	}
+	s.events.ToUserExcept(ctx, ev.CalleeID, realtime.ConnID(ev.Conn), call.CallEnded{
+		CallID: ev.CallID, ChatID: ev.ChatID, Kind: call.KindDirect, Reason: call.EndAnsweredElsewhere,
+	})
+}
+
+// elsewhere — call.ended другим вкладкам вызываемого с причиной reason.
+func elsewhere(ev call.CallEnded, reason call.EndReason) call.CallEnded {
+	return call.CallEnded{CallID: ev.CallID, ChatID: ev.ChatID, Kind: ev.Kind, Reason: reason, Missed: true, Ringing: true}
+}
+
+// missedReasons — причины call.ended неотвеченного вызова → reason записи
+// call_missed. Вызов, закрытый остановкой сервера (ended), пишется как
+// no_answer: ответа не было.
+var missedReasons = map[call.EndReason]chat.MissedReason{
+	call.EndNoAnswer:  chat.MissedNoAnswer,
+	call.EndDeclined:  chat.MissedDeclined,
+	call.EndCancelled: chat.MissedCancelled,
+	call.EndBusy:      chat.MissedBusy,
+	call.EndEnded:     chat.MissedNoAnswer,
+}
+
+// record пишет итог звонка в чат: состоявшийся — call_ended (автор —
+// LastUserID), несостоявшийся личный вызов — call_missed (автор —
+// звонящий). Ошибка — в лог.
 func (s *Signaling) record(ctx context.Context, ev call.CallEnded) {
+	if ev.Missed {
+		s.recordMissed(ctx, ev)
+		return
+	}
 	if !ev.HasConversation() || ev.LastUserID == 0 {
 		return
 	}
@@ -555,6 +654,25 @@ func (s *Signaling) record(ctx context.Context, ev call.CallEnded) {
 	if err != nil {
 		logger.Error(ctx).Err(err).Int64("chat_id", ev.ChatID).Str("call_id", ev.CallID.String()).
 			Msg("record call_ended failed")
+	}
+}
+
+// recordMissed пишет несостоявшийся вызов в чат (call_missed {reason}).
+func (s *Signaling) recordMissed(ctx context.Context, ev call.CallEnded) {
+	r := ev.Reason
+	if ev.MissedReason != "" {
+		r = ev.MissedReason
+	}
+	reason, ok := missedReasons[r]
+	if !ok || ev.CallerID == 0 {
+		return
+	}
+	err := s.records.AddCallRecord(ctx, ev.ChatID, ev.CallerID, chat.SystemEvent{
+		Type: chat.EventCallMissed, MissedReason: reason,
+	})
+	if err != nil {
+		logger.Error(ctx).Err(err).Int64("chat_id", ev.ChatID).Str("call_id", ev.CallID.String()).
+			Msg("record call_missed failed")
 	}
 }
 
@@ -586,6 +704,10 @@ func eventRoom(e call.Event) (call.ID, int64) {
 	case call.ChatMessageAdded:
 		return ev.CallID, 0
 	case call.CallEnded:
+		return ev.CallID, ev.ChatID
+	case call.RingStarted:
+		return ev.CallID, ev.ChatID
+	case call.CallAccepted:
 		return ev.CallID, ev.ChatID
 	}
 	return call.ID{}, 0

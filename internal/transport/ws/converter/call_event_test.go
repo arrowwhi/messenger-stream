@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/arrowwhi/messenger-stream/internal/domain/call"
+	"github.com/arrowwhi/messenger-stream/internal/domain/user"
 	"github.com/arrowwhi/messenger-stream/internal/transport/schematest"
 	"github.com/arrowwhi/messenger-stream/internal/transport/ws/converter"
 	"github.com/arrowwhi/messenger-stream/internal/transport/ws/dto"
@@ -95,6 +96,36 @@ func TestEventCallSummaryAndEnded(t *testing.T) {
 		if (p.DurationSec == nil) != (tc.want == nil) || (p.DurationSec != nil && *p.DurationSec != *tc.want) || p.Reason != dto.CallEndReason(tc.reason) {
 			t.Errorf("%s: call.ended = %+v", tc.reason, p)
 		}
+	}
+}
+
+// Неотвеченный вызов, закрытый с ended (остановка сервера), — без
+// длительности; причины «на другой вкладке» — по схеме.
+func TestEventCallEndedMissed(t *testing.T) {
+	for _, ev := range []call.CallEnded{
+		{CallID: callID, ChatID: 20, Kind: call.KindDirect, Reason: call.EndEnded, Missed: true},
+		{CallID: callID, ChatID: 20, Kind: call.KindDirect, Reason: call.EndAnsweredElsewhere},
+		{CallID: callID, ChatID: 20, Kind: call.KindDirect, Reason: call.EndDeclinedElsewhere, Missed: true},
+		{CallID: callID, ChatID: 20, Kind: call.KindDirect, Reason: call.EndBusy, Missed: true},
+	} {
+		var p dto.CallEndedPayload
+		payloadOf(t, encodeAny(t, ev, "ServerCallEnded"), &p)
+		if p.DurationSec != nil || p.Reason != dto.CallEndReason(ev.Reason) {
+			t.Errorf("%s: call.ended = %+v", ev.Reason, p)
+		}
+	}
+}
+
+func TestEventCallRing(t *testing.T) {
+	expires := t0.Add(call.RingTimeout)
+	frame := encodeAny(t, call.RingStarted{
+		CallID: callID, ChatID: 20, CallerID: 1, CalleeID: 2,
+		From: user.User{ID: 1, Login: "anna", Name: "Анна"}, ExpiresAt: expires,
+	}, "ServerCallRing")
+	var p dto.CallRingPayload
+	payloadOf(t, frame, &p)
+	if p.CallID != dto.UUID(callID) || p.ChatID != 20 || p.From.Id != 1 || !p.ExpiresAt.Equal(expires) {
+		t.Errorf("call.ring = %+v", p)
 	}
 }
 

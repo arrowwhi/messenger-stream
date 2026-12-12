@@ -18,9 +18,10 @@
 //   - typing.go — команда typing → chat.typing участникам чата;
 //   - call_handlers.go — RegisterCalls: команды звонка (call.join, leave,
 //     signal со своим лимитом частоты, media, screen.start/stop,
-//     chat.send), ConnectionLost при отключении и ready.calls через порт
-//     CallService (usecase call.Signaling); гость входит call.join {} в
-//     звонок своей сессии; здесь же будут команды личного вызова;
+//     chat.send, личный вызов invite/accept/decline/cancel), ConnectionLost
+//     при отключении, ready.calls и ready.ringing через порт CallService
+//     (usecase call.Signaling); гость входит call.join {} в звонок своей
+//     сессии;
 //   - guest_close.go — закрытие соединений гостей с погасшей сессией (порт
 //     call.GuestConns: CloseGuestPeer, CloseGuestCall) кодом 4401 после уже
 //     поставленных кадров и ответа на текущую команду;

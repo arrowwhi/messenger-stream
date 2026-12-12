@@ -80,8 +80,9 @@ func PeerConns(peers []Peer) []ConnID {
 
 // HasConversation сообщает, что разговор состоялся и звонок можно записать
 // в чат как call_ended (с длительностью): трубку положили (hangup) или
-// комната закрылась (ended). Несостоявшийся личный вызов (declined,
-// no_answer, busy, cancelled) — это call_missed (этап личного вызова).
+// комната закрылась (ended), и это не неотвеченный вызов. Несостоявшийся
+// личный вызов (Missed: declined, no_answer, busy, cancelled, а при остановке
+// сервера и ended) — это call_missed.
 func (e CallEnded) HasConversation() bool {
-	return e.Reason == EndHangup || e.Reason == EndEnded
+	return !e.Missed && (e.Reason == EndHangup || e.Reason == EndEnded)
 }

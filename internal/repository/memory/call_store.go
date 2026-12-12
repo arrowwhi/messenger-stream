@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -31,6 +32,10 @@ type CallStore struct {
 	// byLink — комнаты по токену действующей гостевой ссылки
 	// (call_store_guest.go); создаётся при первой ссылке.
 	byLink map[string]call.ID
+	// ringing — кому сейчас звонят: вызываемый → комната неотвеченного
+	// вызова (call_store_direct.go). У пользователя не больше одного
+	// неотвеченного вызова — входящего или исходящего.
+	ringing map[int64]call.ID
 }
 
 var _ call.Store = (*CallStore)(nil)
@@ -38,10 +43,11 @@ var _ call.Store = (*CallStore)(nil)
 // NewCallStore создаёт пустое хранилище.
 func NewCallStore() *CallStore {
 	return &CallStore{
-		rooms:  make(map[call.ID]*call.Room),
-		byChat: make(map[int64]call.ID),
-		byConn: make(map[call.ConnID]seatKey),
-		byUser: make(map[int64]seatKey),
+		rooms:   make(map[call.ID]*call.Room),
+		byChat:  make(map[int64]call.ID),
+		byConn:  make(map[call.ConnID]seatKey),
+		byUser:  make(map[int64]seatKey),
+		ringing: make(map[int64]call.ID),
 	}
 }
 
@@ -57,7 +63,10 @@ func (s *CallStore) Join(in call.JoinInput) (call.JoinResult, error) {
 	if target == nil && in.Kind != call.KindGroup {
 		return call.JoinResult{}, call.ErrCallNotFound
 	}
-	if target != nil && target.State != call.StateActive {
+	callerBack := target != nil && target.Ringing() && in.Peer.UserID == target.CallerID
+	if target != nil && target.State != call.StateActive && !callerBack {
+		// В неотвеченный вызов возвращается только звонящий (после обрыва или
+		// с другой вкладки): его место заменяется.
 		return call.JoinResult{}, call.ErrCallNotActive
 	}
 
@@ -228,7 +237,7 @@ func (s *CallStore) ExpireLost(now time.Time) []call.Result {
 			if s.rooms[r.ID] == nil {
 				break // комната закрылась: остальные удерживаемые — в Remaining
 			}
-			events = s.removeAndClose(events, r, p, call.LeftLost, call.EndEnded, now)
+			events = s.removeAndClose(events, r, p, call.LeftLost, r.LostEndReason(), now)
 		}
 		out = append(out, s.result(r, events))
 	}
@@ -382,7 +391,7 @@ func (s *CallStore) Summaries(chatIDs []int64) []call.Summary {
 
 	var out []call.Summary
 	for _, chatID := range chatIDs {
-		if id, ok := s.byChat[chatID]; ok {
+		if id, ok := s.byChat[chatID]; ok && s.rooms[id].State == call.StateActive {
 			out = append(out, s.rooms[id].Summary())
 		}
 	}
@@ -404,6 +413,12 @@ func (s *CallStore) Seat(conn call.ConnID) (call.Seat, bool) {
 }
 
 // --- внутреннее; вызывается под s.mu ---
+
+// lostBeforeAnswer — место p личного звонка r потеряло связь ещё до принятия
+// вызова (и с тех пор не вернулось).
+func lostBeforeAnswer(r *call.Room, p call.Peer) bool {
+	return r.Kind == call.KindDirect && r.State == call.StateActive && !p.LostAt.IsZero() && p.LostAt.Before(r.ActiveSince)
+}
 
 // oldSeats — места, которые освобождает новый вход: место пользователя
 // (withUser) и место соединения, без повторов.
@@ -522,11 +537,24 @@ func (s *CallStore) removeAndClose(
 	if !r.ShouldClose() {
 		return events
 	}
-	return s.closeRoom(events, r, p.UserID, endReason, now)
+	ev := s.dropRoom(r, p.UserID, endReason, now)
+	if lostBeforeAnswer(r, p) || slices.ContainsFunc(ev.Remaining, func(q call.Peer) bool { return lostBeforeAnswer(r, q) }) {
+		// Вызов приняли, пока одно из мест было без связи, и оно так и не
+		// вернулось (ушло по таймауту или второй положил трубку раньше):
+		// разговора не было. Причина в кадре остаётся, длительности нет.
+		ev.Missed, ev.MissedReason = true, call.EndCancelled
+	}
+	return append(events, ev)
 }
 
 // closeRoom удаляет комнату из всех индексов и добавляет CallEnded.
 func (s *CallStore) closeRoom(events []call.Event, r *call.Room, lastUserID int64, reason call.EndReason, now time.Time) []call.Event {
+	return append(events, s.dropRoom(r, lastUserID, reason, now))
+}
+
+// dropRoom удаляет комнату из всех индексов (места, чат, гостевая ссылка,
+// неотвеченный вызов) и возвращает её CallEnded.
+func (s *CallStore) dropRoom(r *call.Room, lastUserID int64, reason call.EndReason, now time.Time) call.CallEnded {
 	remaining := append([]call.Peer(nil), r.Peers...)
 	for _, p := range remaining {
 		s.unindex(r.ID, p)
@@ -536,7 +564,8 @@ func (s *CallStore) closeRoom(events []call.Event, r *call.Room, lastUserID int6
 	if s.byChat[r.ChatID] == r.ID {
 		delete(s.byChat, r.ChatID)
 	}
-	return append(events, call.CallEnded{
+	s.dropRinging(r)
+	return call.CallEnded{
 		CallID:     r.ID,
 		ChatID:     r.ChatID,
 		Kind:       r.Kind,
@@ -544,7 +573,11 @@ func (s *CallStore) closeRoom(events []call.Event, r *call.Room, lastUserID int6
 		Duration:   r.Duration(now),
 		LastUserID: lastUserID,
 		Remaining:  remaining,
-	})
+		CallerID:   r.CallerID,
+		CalleeID:   r.CalleeID,
+		Missed:     r.Ringing(),
+		Ringing:    r.Ringing(),
+	}
 }
 
 // unindex убирает ссылки индексов на место p комнаты callID.

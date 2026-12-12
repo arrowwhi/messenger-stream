@@ -4,9 +4,9 @@
 // доменные события в кадры (Event: события чатов message.new,
 // message.reaction, chat.read, chat.created, chat.updated, chat.removed,
 // звонков call.state, call.peer.*, call.screen, call.chat, call.signal,
-// call.summary, call.ended, call.guest_link и присутствия presence.changed,
-// presence.snapshot), состояние комнаты, чат звонка, вызов, завершение, ready,
-// коды ошибок.
+// call.summary, call.ring, call.ended, call.guest_link и присутствия
+// presence.changed, presence.snapshot), состояние комнаты, чат звонка, вызов,
+// завершение, ready, коды ошибок.
 package converter
 
 import (
@@ -94,6 +94,16 @@ func CallRing(r *call.Room, from user.User) dto.CallRingPayload {
 		ChatID:    r.ChatID,
 		From:      httpconv.User(from),
 		ExpiresAt: r.StartedAt.Add(call.RingTimeout),
+	}
+}
+
+// Ring — call.ring и элемент ready.ringing по событию начала вызова.
+func Ring(ev call.RingStarted) dto.CallRingPayload {
+	return dto.CallRingPayload{
+		CallID:    dto.UUID(ev.CallID),
+		ChatID:    ev.ChatID,
+		From:      httpconv.User(ev.From),
+		ExpiresAt: ev.ExpiresAt,
 	}
 }
 
@@ -234,6 +244,8 @@ func (c Events) Event(e realtime.Event) (dto.Type, any, error) {
 		return dto.TypeCallChat, dto.CallChatPayload{CallID: dto.UUID(ev.CallID), Message: CallChatMessage(ev.Message)}, nil
 	case call.CallEnded:
 		return dto.TypeCallEnded, CallEndedEvent(ev), nil
+	case call.RingStarted:
+		return dto.TypeCallRing, Ring(ev), nil
 	case call.SummaryChanged:
 		return dto.TypeCallSummary, CallSummary(ev.ChatID, ev.Summary), nil
 	case call.Signal:
@@ -374,6 +386,16 @@ func ErrorCode(err error) dto.ErrorCode {
 	case errors.Is(err, call.ErrUnavailable):
 		// Сервер останавливается и уже закрыл все звонки (call.ended {ended}).
 		return dto.ErrCallEnded
+	case errors.Is(err, call.ErrBusy):
+		// У звонящего уже есть неотвеченный вызов или в чате идёт вызов/звонок.
+		return dto.ErrBusy
+	case errors.Is(err, call.ErrCallEnded):
+		// Вызов уже принят (другой вкладкой), отклонён, отменён или истёк.
+		return dto.ErrCallEnded
+	case errors.Is(err, call.ErrNotDirect):
+		return dto.ErrBadRequest
+	case errors.Is(err, call.ErrNotCallee):
+		return dto.ErrForbidden
 	case errors.Is(err, call.ErrPeerOverloaded):
 		// Очередь адресата call.signal близка к пределу: отправитель шлёт
 		// быстрее, чем адресат принимает. Без штрафа (strikes) — это не

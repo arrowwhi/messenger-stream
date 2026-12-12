@@ -12,6 +12,7 @@ import (
 
 	"github.com/arrowwhi/messenger-stream/internal/domain/call"
 	"github.com/arrowwhi/messenger-stream/internal/domain/chat"
+	"github.com/arrowwhi/messenger-stream/internal/domain/user"
 	"github.com/arrowwhi/messenger-stream/internal/transport/ws/dto"
 	calluc "github.com/arrowwhi/messenger-stream/internal/usecase/call"
 )
@@ -23,6 +24,7 @@ type fakeCalls struct {
 	err   error
 	lost  []call.ConnID
 	ready []call.Summary
+	rings []call.RingStarted
 }
 
 func (f *fakeCalls) rec(format string, args ...any) error {
@@ -91,8 +93,24 @@ func (f *fakeCalls) ConnectionLost(_ context.Context, conn call.ConnID) {
 	f.mu.Unlock()
 }
 
-func (f *fakeCalls) UserReady(context.Context, int64) ([]call.Summary, error) {
-	return f.ready, nil
+func (f *fakeCalls) UserReady(context.Context, int64) ([]call.Summary, []call.RingStarted, error) {
+	return f.ready, f.rings, nil
+}
+
+func (f *fakeCalls) Invite(_ context.Context, r calluc.InviteRequest) (call.ID, error) {
+	return call.ID{0xcd}, f.rec("invite chat=%d user=%d conn=%t", r.ChatID, r.UserID, r.Conn != "")
+}
+
+func (f *fakeCalls) Accept(_ context.Context, r calluc.AcceptRequest) error {
+	return f.rec("accept %s user=%d conn=%t", r.CallID, r.UserID, r.Conn != "")
+}
+
+func (f *fakeCalls) Decline(_ context.Context, conn call.ConnID, userID int64, id call.ID) error {
+	return f.rec("decline %s user=%d conn=%t", id, userID, conn != "")
+}
+
+func (f *fakeCalls) Cancel(_ context.Context, userID int64, id call.ID) error {
+	return f.rec("cancel %s user=%d", id, userID)
 }
 
 const (
@@ -122,6 +140,15 @@ func TestCalls_Commands(t *testing.T) {
 		t.Errorf("join call = %q", got)
 	}
 
+	send(ctx, t, c, `{"type":"call.invite","id":"i1","payload":{"chat_id":11}}`)
+	ack = expectAck(ctx, t, c, "i1")
+	if ack.CallID == nil || call.ID(*ack.CallID) != (call.ID{0xcd}) {
+		t.Errorf("invite ack call_id = %v", ack.CallID)
+	}
+	if got := calls.last(); got != "invite chat=11 user=7 conn=true" {
+		t.Errorf("invite call = %q", got)
+	}
+
 	ok := []struct{ frame, want string }{
 		{`{"type":"call.leave","id":"x","payload":{"call_id":"` + testCallID + `"}}`, "leave " + testCallID},
 		{
@@ -138,6 +165,9 @@ func TestCalls_Commands(t *testing.T) {
 		},
 		{`{"type":"call.screen.start","id":"x","payload":{"call_id":"` + testCallID + `"}}`, "screen.start " + testCallID},
 		{`{"type":"call.screen.stop","id":"x","payload":{"call_id":"` + testCallID + `"}}`, "screen.stop " + testCallID},
+		{`{"type":"call.accept","id":"x","payload":{"call_id":"` + testCallID + `"}}`, "accept " + testCallID + " user=7 conn=true"},
+		{`{"type":"call.decline","id":"x","payload":{"call_id":"` + testCallID + `"}}`, "decline " + testCallID + " user=7 conn=true"},
+		{`{"type":"call.cancel","id":"x","payload":{"call_id":"` + testCallID + `"}}`, "cancel " + testCallID + " user=7"},
 		{
 			`{"type":"call.chat.send","id":"x","payload":{"call_id":"` + testCallID + `","client_id":"0f0c1a52-6a1e-4c47-9a3e-5b1d1f0b9a11","text":"привет"}}`,
 			"chat " + testCallID + " client=0f text=привет",
@@ -167,7 +197,11 @@ func TestCalls_Commands(t *testing.T) {
 		`{"type":"call.media","id":"b","payload":{"call_id":"` + testCallID + `","muted":true}}`,
 		`{"type":"call.chat.send","id":"b","payload":{"call_id":"` + testCallID + `","client_id":"0f0c1a52-6a1e-4c47-9a3e-5b1d1f0b9a11","text":"   "}}`,
 		`{"type":"call.chat.send","id":"b","payload":{"call_id":"` + testCallID + `","text":"привет"}}`,
-		`{"type":"call.invite","id":"b","payload":{"chat_id":10}}`, // этап личного вызова
+		`{"type":"call.invite","id":"b","payload":{}}`,
+		`{"type":"call.invite","id":"b","payload":{"chat_id":-1}}`,
+		`{"type":"call.accept","id":"b","payload":{}}`,
+		`{"type":"call.decline","id":"b","payload":{"call_id":"nope"}}`,
+		`{"type":"call.cancel","id":"b","payload":{"call_id":"00000000-0000-0000-0000-000000000000"}}`,
 	}
 	for _, frame := range bad {
 		send(ctx, t, c, frame)
@@ -200,6 +234,10 @@ func TestCalls_ErrorCodes(t *testing.T) {
 		{call.ErrCallNotActive, dto.ErrBusy},
 		{call.ErrUnavailable, dto.ErrCallEnded},
 		{call.ErrPeerOverloaded, dto.ErrRateLimited},
+		{call.ErrBusy, dto.ErrBusy},
+		{call.ErrCallEnded, dto.ErrCallEnded},
+		{call.ErrNotDirect, dto.ErrBadRequest},
+		{call.ErrNotCallee, dto.ErrForbidden},
 		{errors.New("boom"), dto.ErrInternal},
 	} {
 		calls.setErr(tc.err)
@@ -240,6 +278,16 @@ func TestCalls_GuestAccess(t *testing.T) {
 	// Незнакомое и повторный guest.auth — bad_request.
 	send(ctx, t, c, `{"type":"guest.auth","id":"b","payload":{"guest_token":"tok"}}`)
 	expectError(ctx, t, c, "b", dto.ErrBadRequest)
+	// Личный вызов гостю недоступен.
+	for _, frame := range []string{
+		`{"type":"call.invite","id":"v","payload":{"chat_id":10}}`,
+		`{"type":"call.accept","id":"v","payload":{"call_id":"` + testCallID + `"}}`,
+		`{"type":"call.decline","id":"v","payload":{"call_id":"` + testCallID + `"}}`,
+		`{"type":"call.cancel","id":"v","payload":{"call_id":"` + testCallID + `"}}`,
+	} {
+		send(ctx, t, c, frame)
+		expectError(ctx, t, c, "v", dto.ErrForbidden)
+	}
 	for _, frame := range []string{
 		`{"type":"call.leave","id":"ok","payload":{"call_id":"` + testCallID + `"}}`,
 		`{"type":"call.media","id":"ok","payload":{"call_id":"` + testCallID + `","muted":true,"mic_available":true}}`,
@@ -262,12 +310,20 @@ func TestCalls_DisconnectAndReady(t *testing.T) {
 		CallID: call.ID{1}, ChatID: 10, Kind: call.KindGroup, StartedAt: time.Now(),
 		Participants: []call.Participant{{PeerID: testPeerID, UserID: 3, Name: "Вера"}},
 	}}
+	expires := time.Date(2026, 12, 11, 15, 0, 45, 0, time.UTC)
+	calls.rings = []call.RingStarted{{
+		CallID: call.ID{2}, ChatID: 20, CallerID: 3, CalleeID: 7,
+		From: user.User{ID: 3, Login: "vera", Name: "Вера"}, ExpiresAt: expires,
+	}}
 	env.auth.add("tok", 7, 70)
 	c := dial(ctx, t, env.url+"/ws", "tok")
 	var ready dto.ReadyPayload
 	expect(ctx, t, c, dto.TypeReady, &ready)
-	if len(ready.Calls) != 1 || ready.Calls[0].ChatId != 10 || ready.Calls[0].Count != 1 || len(ready.Ringing) != 0 {
+	if len(ready.Calls) != 1 || ready.Calls[0].ChatId != 10 || ready.Calls[0].Count != 1 || len(ready.Ringing) != 1 {
 		t.Fatalf("ready = %+v", ready)
+	}
+	if r := ready.Ringing[0]; call.ID(r.CallID) != (call.ID{2}) || r.ChatID != 20 || r.From.Id != 3 || !r.ExpiresAt.Equal(expires) {
+		t.Errorf("ready.ringing = %+v", r)
 	}
 	ids := env.hub.connIDs(7)
 	_ = c.CloseNow()

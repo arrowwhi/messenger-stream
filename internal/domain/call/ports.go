@@ -30,8 +30,10 @@ import (
 type Store interface {
 	// Join занимает место пользователя в комнате чата. Комнаты нет: группа
 	// создаёт её (CallStarted, затем PeerJoined), личный чат — ErrCallNotFound.
-	// Мест нет — ErrRoomFull. Комната не в active (неотвеченный личный вызов;
-	// в неё входят только операции вызова) — ErrCallNotActive. Прежнее место пользователя (или соединения) в
+	// Мест нет — ErrRoomFull. Комната не в active (неотвеченный личный вызов)
+	// — ErrCallNotActive, кроме звонящего: он возвращается в свой вызов (после
+	// обрыва или с другой вкладки), его место заменяется, комната остаётся в
+	// ringing. Прежнее место пользователя (или соединения) в
 	// этой комнате заменяется (PeerLeft{replaced}), в другой — освобождается
 	// (PeerLeft{left}, при необходимости CallEnded той комнаты; эти события
 	// идут первыми).
@@ -54,7 +56,10 @@ type Store interface {
 	// пустой Result.
 	ConnectionLost(conn ConnID, now time.Time) Result
 	// ExpireLost освобождает места, удерживаемые дольше ReconnectGrace
-	// (PeerLeft{lost}); закрывшиеся так комнаты — с причиной ended. Один
+	// (PeerLeft{lost}); закрывшиеся так комнаты — с причиной
+	// Room.LostEndReason (ended, у неотвеченного вызова — cancelled). Если
+	// место потеряло связь до принятия вызова (LostAt < ActiveSince) и закрыло
+	// уже active-комнату, CallEnded — Missed с MissedReason cancelled. Один
 	// Result на затронутую комнату.
 	ExpireLost(now time.Time) []Result
 	// SetMedia меняет состояние микрофона (PeerUpdated; без изменений — без
@@ -76,7 +81,8 @@ type Store interface {
 	SnapshotByChat(chatID int64) (Snapshot, bool)
 	// ChatHistory — копия чата звонка; нет комнаты — nil.
 	ChatHistory(callID ID) []ChatMessage
-	// Summaries — сводки по тем из chatIDs, где идёт звонок.
+	// Summaries — сводки по тем из chatIDs, где идёт звонок (комната в
+	// active; неотвеченный вызов в сводку не попадает).
 	Summaries(chatIDs []int64) []Summary
 	// Seat — место соединения; удерживаемое после обрыва место по старому
 	// соединению не находится.
@@ -86,6 +92,41 @@ type Store interface {
 	// места. LastUserID — первый по порядку входа пользователь комнаты (0 —
 	// одни гости).
 	CloseAll(reason EndReason, now time.Time) []Result
+
+	// Личный вызов (api/PROTOCOL.md §4). Неотвеченный вызов — комната личного
+	// чата в ringing с местом звонящего; у вызываемого места нет, он
+	// индексируется отдельно («кому сейчас звонят»). Сводка (Summaries) такой
+	// комнаты не показывает.
+
+	// Invite начинает вызов: у звонящего (in.Peer.UserID) есть неотвеченный
+	// вызов (входящий или исходящий) или в чате уже есть комната — ErrBusy,
+	// ничего не меняется. У вызываемого есть другой неотвеченный вызов —
+	// комната не создаётся, текущий звонок звонящего не трогается, а Events —
+	// единственный CallEnded{busy, Missed} с местом звонящего в Remaining
+	// (Room — nil, ошибки нет). Иначе прежнее место звонящего освобождается
+	// (PeerLeft{left} и т. д. — первыми), создаётся комната в ringing с его
+	// местом и событие RingStarted.
+	Invite(in InviteInput) (JoinResult, error)
+	// Accept принимает вызов callID местом p вызываемого (JoinedAt ставит
+	// хранилище): комнаты нет или она не в ringing — ErrCallEnded; p.UserID не
+	// вызываемый — ErrNotCallee. Прежнее место вызываемого освобождается
+	// (события — первыми), комната переходит в active (ActiveSince = now),
+	// события PeerJoined и CallAccepted.
+	Accept(callID ID, p Peer, now time.Time) (JoinResult, error)
+	// Decline отклоняет вызов callID с соединения conn вызываемого userID:
+	// ошибки — как у Accept; комната закрывается CallEnded{declined, Missed,
+	// CalleeConn: conn}.
+	Decline(callID ID, userID int64, conn ConnID, now time.Time) (Result, error)
+	// Cancel отменяет вызов callID звонящим userID: комнаты нет или она не в
+	// ringing — ErrCallEnded; userID не звонящий — ErrNotInCall; комната
+	// закрывается CallEnded{cancelled, Missed}.
+	Cancel(callID ID, userID int64, now time.Time) (Result, error)
+	// ExpireRinging закрывает вызовы, чей срок (RingExpiresAt) наступил к now:
+	// CallEnded{no_answer, Missed}. Один Result на вызов.
+	ExpireRinging(now time.Time) []Result
+	// Ringing — неотвеченные вызовы, которые сейчас звонят пользователю
+	// (ready.ringing).
+	Ringing(userID int64) []Snapshot
 }
 
 // ChatReader читает чат (chat.ChatStore.Get): нет — chat.ErrChatNotFound.

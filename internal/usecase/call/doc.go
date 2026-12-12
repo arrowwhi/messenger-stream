@@ -13,14 +13,15 @@
 // событие (участникам комнаты — по соединениям мест, участникам чата —
 // call.summary, вошедшему — call.state, адресату — call.signal), события
 // публикуются и при ошибке операции, закрытый звонок пишется в чат
-// (call_ended через порт CallRecorder → usecase chat). Операция над
+// (call_ended или call_missed через порт CallRecorder → usecase chat). Операция над
 // хранилищем и постановка кадров комнат в очереди идут под одной
 // блокировкой (call.state раньше событий о вошедших позже); call.summary —
 // после неё, из актуального состояния, запись в чат — последней. Таймеров
 // на комнату нет: одна горутина Run с общим тикером вызывает Sweep (места,
-// не вернувшиеся за ReconnectGrace). Shutdown при остановке сервера закрывает
-// все комнаты (call.ended, call_ended в чаты) в коротком бюджете. Signaling
-// реализует usecase/chat.CallRoster (RemoveUser) и источник ready.calls.
+// не вернувшиеся за ReconnectGrace, и таймаут личного вызова). Shutdown при
+// остановке сервера закрывает все комнаты (call.ended, записи в чаты) в
+// коротком бюджете. Signaling реализует usecase/chat.CallRoster (RemoveUser)
+// и источник ready.calls и ready.ringing.
 //
 // Гости (signaling_guest.go): вход гостя (JoinGuest), гашение его токена и
 // закрытие соединения при call.leave, гашение всех токенов звонка и
@@ -28,8 +29,13 @@
 // GuestConns), рассылка гостевой ссылки (PublishGuestLink) под той же
 // блокировкой, что и вход.
 //
-// Дальше (этап 5 PLAN.md): личный вызов с рингтоном, таймаутом и
-// «пропущенным звонком» (call.invite|accept|decline|cancel, ringing в
-// ready).
+// Личный вызов (service_direct.go, signaling_direct.go): call.invite создаёт
+// комнату в ringing с местом звонящего и звонит всем соединениям
+// вызываемого; call.accept (первая вкладка) переводит её в active,
+// call.decline и call.cancel закрывают, таймаут Deps.RingTimeout — в Sweep
+// (no_answer). Пока вызов не принят, сводки call.summary нет; несостоявшийся
+// вызов пишется в чат как call_missed {reason} от звонящего. «Занят»: у
+// пользователя не больше одного неотвеченного вызова.
+//
 // Адреса STUN/TURN выдаёт usecase/ice.
 package call

@@ -441,3 +441,32 @@ func linkToken(l *call.GuestLink) string {
 	}
 	return l.Token
 }
+
+// Личный вызов и звонок с портами гостей работают как без них: гостей там
+// нет, call_missed и call_ended пишутся, гостевых операций нет; гость в
+// личную комнату не входит.
+func TestSignalingDirectIgnoresGuests(t *testing.T) {
+	e := newGuestSigEnv(t)
+	id := e.invite(t, 20, 1, "c1")
+	e.pub.take()
+	if _, err := e.joinGuest(id, kate, "g1"); !errors.Is(err, call.ErrCallNotFound) {
+		t.Fatalf("guest into ringing direct call = %v", err)
+	}
+	wantOps(t, e.guests, "revoke "+string(kate)+"@0", "close "+string(kate)+"@0")
+	if err := e.sig.Decline(ctxTest, "c2", 2, id); err != nil {
+		t.Fatal(err)
+	}
+	e.wantRecords(t, missed(20, 1, chat.MissedDeclined))
+
+	id = e.invite(t, 20, 1, "c1")
+	if err := e.accept(id, 2, "c2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.sig.Leave(ctxTest, "c1", id); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(e.records.list); n != 1 || e.records.list[0].ev.Type != chat.EventCallEnded {
+		t.Errorf("records = %+v", e.records.list)
+	}
+	wantOps(t, e.guests)
+}

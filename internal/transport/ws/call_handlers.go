@@ -30,7 +30,11 @@ type CallService interface {
 	StopScreen(ctx context.Context, conn call.ConnID, callID call.ID) error
 	SendChat(ctx context.Context, conn call.ConnID, callID call.ID, clientID call.ClientID, text string) error
 	ConnectionLost(ctx context.Context, conn call.ConnID)
-	UserReady(ctx context.Context, userID int64) ([]call.Summary, error)
+	UserReady(ctx context.Context, userID int64) ([]call.Summary, []call.RingStarted, error)
+	Invite(ctx context.Context, req calluc.InviteRequest) (call.ID, error)
+	Accept(ctx context.Context, req calluc.AcceptRequest) error
+	Decline(ctx context.Context, conn call.ConnID, userID int64, callID call.ID) error
+	Cancel(ctx context.Context, userID int64, callID call.ID) error
 }
 
 var _ CallService = (*calluc.Signaling)(nil)
@@ -38,19 +42,18 @@ var _ CallService = (*calluc.Signaling)(nil)
 // RegisterCalls подключает звонки к хабу (до старта, как Handle): команды
 // call.join, call.leave, call.signal (со своим лимитом частоты
 // SignalRateLimit/SignalRateBurst), call.media, call.screen.start,
-// call.screen.stop, call.chat.send; на отключение соединения —
-// ConnectionLost (место удерживается, участникам reconnecting); ready
-// пользователя — идущие звонки в его чатах.
+// call.screen.stop, call.chat.send, личный вызов call.invite, call.accept,
+// call.decline, call.cancel; на отключение соединения — ConnectionLost
+// (место удерживается, участникам reconnecting); ready пользователя — идущие
+// звонки в его чатах и звонящие ему вызовы.
 //
 // Гостю по PROTOCOL §8 доступны call.join {} (вход в комнату своей гостевой
 // сессии, callHandlers.joinGuest), call.leave, call.signal, call.media и
-// call.chat.send (AllowGuest); показ экрана, typing и прочее — forbidden от
-// хаба. Чужой call_id и адресат из другой комнаты отклоняет сигнализация (по
-// месту соединения). Токен гостя и его соединение гасит сигнализация при его
-// выходе и конце звонка (через Hub.CloseGuestPeer/CloseGuestCall).
-//
-// Команды личного вызова (call.invite, call.accept, call.decline,
-// call.cancel) регистрирует этап личного вызова рядом, в этом же файле.
+// call.chat.send (AllowGuest); показ экрана, личный вызов, typing и прочее —
+// forbidden от хаба. Чужой call_id и адресат из другой комнаты отклоняет
+// сигнализация (по месту соединения). Токен гостя и его соединение гасит
+// сигнализация при его выходе и конце звонка (через
+// Hub.CloseGuestPeer/CloseGuestCall).
 func RegisterCalls(h *Hub, svc CallService) {
 	if h.started.Load() {
 		panic("ws: RegisterCalls after the hub started serving")
@@ -64,21 +67,29 @@ func RegisterCalls(h *Hub, svc CallService) {
 	h.Handle(dto.TypeCallScreenStart, ch.screenStart)
 	h.Handle(dto.TypeCallScreenStop, ch.screenStop)
 	h.Handle(dto.TypeCallChatSend, ch.chatSend, AllowGuest())
+	h.Handle(dto.TypeCallInvite, ch.invite)
+	h.Handle(dto.TypeCallAccept, ch.accept)
+	h.Handle(dto.TypeCallDecline, ch.decline)
+	h.Handle(dto.TypeCallCancel, ch.cancel)
 	h.OnDisconnect(func(ctx context.Context, c Client) {
 		svc.ConnectionLost(ctx, call.ConnID(c.ConnID))
 	})
 }
 
-// callReady — ReadyProvider: идущие звонки в чатах пользователя. Входящие
-// вызовы (ringing) заполнит этап личного вызова.
+// callReady — ReadyProvider: идущие звонки в чатах пользователя и звонящие
+// ему вызовы (ready.ringing).
 type callReady struct{ svc CallService }
 
 func (r callReady) UserReady(ctx context.Context, userID int64) ([]call.Summary, []dto.CallRingPayload, error) {
-	calls, err := r.svc.UserReady(ctx, userID)
+	calls, ringing, err := r.svc.UserReady(ctx, userID)
 	if err != nil {
 		return nil, nil, err
 	}
-	return calls, nil, nil
+	var rings []dto.CallRingPayload
+	for _, ev := range ringing {
+		rings = append(rings, converter.Ring(ev))
+	}
+	return calls, rings, nil
 }
 
 // callHandlers — обработчики команд звонка.
@@ -247,4 +258,60 @@ func (ch *callHandlers) chatSend(ctx context.Context, c Client, raw json.RawMess
 		return Ack{}, badRequest("text: %v", err)
 	}
 	return Ack{}, ch.svc.SendChat(ctx, call.ConnID(c.ConnID), id, call.ClientID(p.ClientID), p.Text)
+}
+
+// invite — call.invite {chat_id} → ack {call_id}: личный вызов (в группе —
+// bad_request). Звонящему — call.state (ringing) или, если вызываемый занят,
+// сразу call.ended {busy}.
+func (ch *callHandlers) invite(ctx context.Context, c Client, raw json.RawMessage) (Ack, error) {
+	p, err := DecodePayload[dto.ChatIDPayload](raw)
+	if err != nil {
+		return Ack{}, err
+	}
+	if p.ChatID < 1 {
+		return Ack{}, badRequest("chat_id must be positive")
+	}
+	id, err := ch.svc.Invite(ctx, calluc.InviteRequest{ChatID: p.ChatID, UserID: c.UserID, Conn: call.ConnID(c.ConnID)})
+	if err != nil {
+		return Ack{}, err
+	}
+	ack := dto.UUID(id)
+	return Ack{CallID: &ack}, nil
+}
+
+// accept — call.accept {call_id}: вызов уже принят или закончился —
+// call_ended.
+func (ch *callHandlers) accept(ctx context.Context, c Client, raw json.RawMessage) (Ack, error) {
+	id, err := ch.callID(raw)
+	if err != nil {
+		return Ack{}, err
+	}
+	return Ack{}, ch.svc.Accept(ctx, calluc.AcceptRequest{CallID: id, UserID: c.UserID, Conn: call.ConnID(c.ConnID)})
+}
+
+// decline — call.decline {call_id} (только вызываемый).
+func (ch *callHandlers) decline(ctx context.Context, c Client, raw json.RawMessage) (Ack, error) {
+	id, err := ch.callID(raw)
+	if err != nil {
+		return Ack{}, err
+	}
+	return Ack{}, ch.svc.Decline(ctx, call.ConnID(c.ConnID), c.UserID, id)
+}
+
+// cancel — call.cancel {call_id} (только звонящий).
+func (ch *callHandlers) cancel(ctx context.Context, c Client, raw json.RawMessage) (Ack, error) {
+	id, err := ch.callID(raw)
+	if err != nil {
+		return Ack{}, err
+	}
+	return Ack{}, ch.svc.Cancel(ctx, c.UserID, id)
+}
+
+// callID — call_id из нагрузки {call_id}.
+func (ch *callHandlers) callID(raw json.RawMessage) (call.ID, error) {
+	p, err := DecodePayload[dto.CallIDPayload](raw)
+	if err != nil {
+		return call.ID{}, err
+	}
+	return callIDOf(p.CallID)
 }

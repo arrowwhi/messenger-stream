@@ -19,8 +19,8 @@ import (
 // что укладывается в шаблон контракта ^[A-Za-z0-9_-]{16,64}$.
 const peerIDBytes = 16
 
-// Deps — зависимости сервиса. Now и Random можно не задавать: по умолчанию
-// time.Now и crypto/rand.Reader.
+// Deps — зависимости сервиса. Now, Random и RingTimeout можно не задавать:
+// по умолчанию time.Now, crypto/rand.Reader и call.RingTimeout.
 type Deps struct {
 	Rooms   call.Store
 	Chats   call.ChatReader
@@ -30,6 +30,9 @@ type Deps struct {
 	Now func() time.Time
 	// Random — источник случайных байт для call_id (UUID v4) и peer_id.
 	Random io.Reader
+	// RingTimeout — сколько звонит личный вызов до no_answer (в тестах —
+	// короче).
+	RingTimeout time.Duration
 }
 
 // Service — сценарии состояния звонков: вход и выход, гости, микрофон, показ
@@ -42,6 +45,7 @@ type Service struct {
 	users   call.UserReader
 	now     func() time.Time
 	random  io.Reader
+	ring    time.Duration
 }
 
 // NewService собирает сервис.
@@ -56,12 +60,16 @@ func NewService(d Deps) (*Service, error) {
 		users:   d.Users,
 		now:     d.Now,
 		random:  d.Random,
+		ring:    d.RingTimeout,
 	}
 	if s.now == nil {
 		s.now = time.Now
 	}
 	if s.random == nil {
 		s.random = rand.Reader
+	}
+	if s.ring <= 0 {
+		s.ring = call.RingTimeout
 	}
 	return s, nil
 }

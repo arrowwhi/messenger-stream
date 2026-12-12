@@ -45,6 +45,11 @@ func (s *Signaling) dropGuests(ctx context.Context, events []call.Event) {
 				s.guestGone(ctx, ev.Peer.ID)
 			}
 		case call.CallEnded:
+			if ev.Kind == call.KindDirect {
+				// В личном звонке и вызове гостей нет (ссылка — только у
+				// группы): гасить и закрывать нечего.
+				continue
+			}
 			if s.guestTok != nil {
 				s.guestTok.RevokeCall(ev.CallID)
 			}
