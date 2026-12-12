@@ -29,6 +29,9 @@ type APIDeps struct {
 	// Chats — сценарии переписки (usecase chat.Service); nil — операции
 	// чатов отвечают 501.
 	Chats handler.ChatService
+	// Calls — идущие звонки для поля Chat.call (usecase call.Service); nil —
+	// call всегда null.
+	Calls handler.CallSummaries
 	// Guests — проверка токена гостя для GuestOperations
 	// (middleware.GuestAuth); nil — гостевой вход выключен, гость получает 401.
 	Guests middleware.GuestAuthenticator
@@ -71,7 +74,7 @@ func registerAPI(r chi.Router, d *APIDeps) {
 		// С nil-сервисом группа отвечает 501 сама: nil-указатель на группу
 		// оставлять нельзя — её метод на первом уровне перекрывает заглушку.
 		ICE:        handler.NewICE(d.ICE),
-		Chats:      handler.NewChats(d.Chats),
+		Chats:      handler.NewChats(d.Chats, d.Calls),
 		GuestLinks: handler.NewGuestLinks(d.GuestLinks),
 		Guests:     handler.NewGuests(d.GuestAccess),
 	}

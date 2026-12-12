@@ -90,6 +90,28 @@ func (r *ChatMemberRepo) IDs(ctx context.Context, chatID int64) ([]int64, error)
 	return ids, nil
 }
 
+// ChatIDs возвращает id чатов, где состоит пользователь, по возрастанию
+// (индекс chat_members_user_id_idx). Нет чатов — пустой список без ошибки.
+func (r *ChatMemberRepo) ChatIDs(ctx context.Context, userID int64) ([]int64, error) {
+	sql, args, err := infrapg.Builder().
+		Select(chatColChatID).From("chat_members").
+		Where(sq.Eq{chatColUserID: userID}).
+		OrderBy(chatColChatID).
+		ToSql()
+	if err != nil {
+		return nil, fmt.Errorf("build user chat ids query: %w", err)
+	}
+	rows, err := r.pool.Query(infrapg.WithQueryName(ctx, "chat.user_chat_ids"), sql, args...)
+	if err != nil {
+		return nil, fmt.Errorf("query user chat ids: %w", err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return nil, fmt.Errorf("scan user chat ids: %w", err)
+	}
+	return ids, nil
+}
+
 // Get возвращает участие пользователя в чате.
 func (r *ChatMemberRepo) Get(ctx context.Context, chatID, userID int64) (chat.Member, error) {
 	var m chat.Member

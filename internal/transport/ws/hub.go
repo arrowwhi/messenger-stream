@@ -28,6 +28,8 @@ const (
 	DefaultStrikeLimit      = 20
 	DefaultStrikeWindow     = 10 * time.Second
 	DefaultTypingInterval   = time.Second
+	DefaultSignalRateLimit  = 50
+	DefaultSignalRateBurst  = 200
 	DefaultMaxConns         = 512
 	DefaultMaxConnsPerUser  = 8
 	DefaultMaxPendingGuests = 32
@@ -67,6 +69,11 @@ type HubConfig struct {
 	// StrikeLimit отказов по частоте за StrikeWindow — закрытие 4429.
 	StrikeLimit  int
 	StrikeWindow time.Duration
+	// SignalRateLimit и SignalRateBurst — свой token bucket call.signal на
+	// соединение (RegisterCalls): установка mesh-соединений шлёт пачку SDP и
+	// ICE-кандидатов, которая не должна упираться в общий лимит.
+	SignalRateLimit float64
+	SignalRateBurst int
 	// TypingInterval — typing рассылается не чаще раза в этот срок на пару
 	// (соединение, чат); чаще — ack без рассылки.
 	TypingInterval time.Duration
@@ -106,6 +113,8 @@ func (c HubConfig) withDefaults() HubConfig {
 	setDefault(&c.StrikeLimit, DefaultStrikeLimit)
 	setDefault(&c.StrikeWindow, DefaultStrikeWindow)
 	setDefault(&c.TypingInterval, DefaultTypingInterval)
+	setDefault(&c.SignalRateLimit, DefaultSignalRateLimit)
+	setDefault(&c.SignalRateBurst, DefaultSignalRateBurst)
 	setDefault(&c.MaxConns, DefaultMaxConns)
 	setDefault(&c.MaxConnsPerUser, DefaultMaxConnsPerUser)
 	setDefault(&c.MaxPendingGuests, DefaultMaxPendingGuests)
@@ -139,12 +148,18 @@ type Deps struct {
 	Sessions SessionChecker
 	// Cookies выставляет продлённую cookie сессии в ответе на апгрейд.
 	Cookies middleware.Cookies
+	// PublicURL — внешний адрес сервиса (PUBLIC_URL) для полной гостевой
+	// ссылки в call.state; пусто — ссылка относительная.
+	PublicURL string
 }
 
 // handlerEntry — зарегистрированный обработчик команды.
 type handlerEntry struct {
 	fn         HandlerFunc
 	allowGuest bool
+	// rate и burst > 0 — свой лимит частоты команды вместо общего.
+	rate  float64
+	burst int
 }
 
 // Hub — WebSocket-хаб: принимает соединения /ws и /ws/guest, держит реестр
@@ -240,7 +255,7 @@ func NewHub(deps Deps, cfg HubConfig) (*Hub, error) {
 
 		closedSessions: make(map[int64]time.Time),
 		pongFrame:      pong,
-		event:          converter.Event,
+		event:          converter.Events{PublicURL: deps.PublicURL}.Event,
 	}
 	h.Handle(dto.TypePing, h.handlePing, AllowGuest())
 	h.Handle(dto.TypeTyping, h.handleTyping)
@@ -253,6 +268,18 @@ type HandleOption func(*handlerEntry)
 // AllowGuest разрешает команду гостю (по умолчанию гостю — forbidden).
 func AllowGuest() HandleOption {
 	return func(e *handlerEntry) { e.allowGuest = true }
+}
+
+// OwnRateLimit — у команды свой token bucket на соединение (rate в секунду,
+// всплеск burst) вместо общего лимита кадров: её поток не вытесняет
+// остальные команды и не упирается в общий лимит. Отказы считаются в общую
+// серию до 4429. rate или burst ≤ 0 — общий лимит.
+func OwnRateLimit(rate float64, burst int) HandleOption {
+	return func(e *handlerEntry) {
+		if rate > 0 && burst > 0 {
+			e.rate, e.burst = rate, burst
+		}
+	}
 }
 
 // Handle регистрирует обработчик команды t. Вызывается до первого
@@ -316,15 +343,21 @@ func (h *Hub) CloseSession(sessionID int64) {
 }
 
 // Shutdown — хук остановки сервера. Новые подключения после вызова получают
-// 503; всем соединениям уходит кадр закрытия 1001. На рукопожатие закрытия
-// даётся не больше половины оставшегося срока ctx и не больше CloseGrace,
-// затем контексты соединений отменяются (сокеты рвутся), и Shutdown ждёт
-// выхода обработчиков. Если и этого не случилось до конца ctx — ошибка.
+// 503. Срок остановки соединений grace — не больше половины оставшегося
+// срока ctx и не больше CloseGrace. Сначала очередям исходящих даётся
+// best-effort дренаж — до половины grace, пока писатели не отправят уже
+// поставленные кадры (так доходят call.ended и message.new, поставленные
+// хуком сигнализации перед остановкой хаба); медленное соединение дренаж не
+// затягивает дольше этого срока, недоставленное сбрасывается. Затем всем
+// уходит кадр закрытия 1001, на рукопожатие — остаток grace, потом контексты
+// соединений отменяются (сокеты рвутся), и Shutdown ждёт выхода
+// обработчиков. Если и этого не случилось до конца ctx — ошибка.
 func (h *Hub) Shutdown(ctx context.Context) error {
 	grace := h.cfg.CloseGrace
 	if dl, ok := ctx.Deadline(); ok {
 		grace = min(grace, time.Until(dl)/2)
 	}
+	start := time.Now()
 
 	h.shutdownGrace.Store(int64(max(grace, time.Nanosecond)))
 	h.mu.Lock()
@@ -338,8 +371,11 @@ func (h *Hub) Shutdown(ctx context.Context) error {
 	}
 	h.mu.Unlock()
 
+	drainQueues(ctx, all, grace/2)
+	rest := max(grace-time.Since(start), time.Nanosecond)
+	h.shutdownGrace.Store(int64(rest))
 	for _, c := range all {
-		c.closeWith(websocket.StatusGoingAway, reasonShutdown, grace)
+		c.closeWith(websocket.StatusGoingAway, reasonShutdown, rest)
 	}
 
 	done := make(chan struct{})
@@ -355,6 +391,40 @@ func (h *Hub) Shutdown(ctx context.Context) error {
 			c.cancel(errForced)
 		}
 		return fmt.Errorf("ws: connections did not close in time: %w", ctx.Err())
+	}
+}
+
+// drainPoll — шаг проверки очередей при дренаже перед остановкой.
+const drainPoll = 10 * time.Millisecond
+
+// drainQueues ждёт, пока очереди исходящих conns опустеют, но не дольше
+// limit и не после отмены ctx. Одна горутина и один тикер на весь дренаж.
+func drainQueues(ctx context.Context, conns []*conn, limit time.Duration) {
+	if limit <= 0 {
+		return
+	}
+	deadline := time.NewTimer(limit)
+	defer deadline.Stop()
+	tick := time.NewTicker(drainPoll)
+	defer tick.Stop()
+	for {
+		busy := false
+		for _, c := range conns {
+			if c.queueLen() > 0 {
+				busy = true
+				break
+			}
+		}
+		if !busy {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-deadline.C:
+			return
+		case <-tick.C:
+		}
 	}
 }
 
@@ -568,6 +638,22 @@ func (h *Hub) ToConn(ctx context.Context, id realtime.ConnID, e realtime.Event) 
 	if frame, ok := h.encodeEvent(ctx, e); ok {
 		h.sendConns([]realtime.ConnID{id}, frame)
 	}
+}
+
+// OfferConn — кадр одному соединению, только если в его очереди остаётся
+// запас (realtime.Offerer): иначе false, кадр не поставлен. Соединения нет —
+// true (кадр теряется, как в ToConn). Нужен для call.signal: всплеск
+// сигналов одного отправителя не переполняет очередь адресата.
+func (h *Hub) OfferConn(ctx context.Context, id realtime.ConnID, e realtime.Event) bool {
+	c := h.lookup(id)
+	if c == nil {
+		return true
+	}
+	frame, ok := h.encodeEvent(ctx, e)
+	if !ok {
+		return true
+	}
+	return c.offer(frame)
 }
 
 // ToConns — перечисленным соединениям; кадр кодируется один раз.

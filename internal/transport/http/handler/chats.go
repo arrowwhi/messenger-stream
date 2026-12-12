@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 
+	"github.com/arrowwhi/messenger-stream/internal/domain/call"
 	"github.com/arrowwhi/messenger-stream/internal/domain/chat"
 	"github.com/arrowwhi/messenger-stream/internal/transport/http/converter"
 	"github.com/arrowwhi/messenger-stream/internal/transport/http/dto"
@@ -29,16 +30,53 @@ type ChatService interface {
 
 var _ ChatService = (*chatuc.Service)(nil)
 
+// CallSummaries — идущие звонки для поля Chat.call (usecase call.Service):
+// сводки по тем из chatIDs, где идёт звонок. Состояние в памяти, без базы.
+type CallSummaries interface {
+	ActiveCalls(ctx context.Context, chatIDs []int64) []call.Summary
+}
+
 // Chats — операции чатов, участников, истории, отправки, «прочитано» и
 // реакций. Без сервиса (группа не подключена) все они отвечают 501, как
 // заглушка.
 type Chats struct {
-	svc ChatService
+	svc   ChatService
+	calls CallSummaries
 }
 
-// NewChats создаёт группу обработчиков переписки.
-func NewChats(svc ChatService) *Chats {
-	return &Chats{svc: svc}
+// NewChats создаёт группу обработчиков переписки. calls — источник Chat.call;
+// nil — поле всегда null.
+func NewChats(svc ChatService, calls CallSummaries) *Chats {
+	return &Chats{svc: svc, calls: calls}
+}
+
+// callMap — сводки идущих звонков в чатах страницы.
+func (h *Chats) callMap(ctx context.Context, views []chat.View) map[int64]call.Summary {
+	if h.calls == nil || len(views) == 0 {
+		return nil
+	}
+	ids := make([]int64, 0, len(views))
+	for _, v := range views {
+		ids = append(ids, v.Chat.ID)
+	}
+	list := h.calls.ActiveCalls(ctx, ids)
+	if len(list) == 0 {
+		return nil
+	}
+	out := make(map[int64]call.Summary, len(list))
+	for _, s := range list {
+		out[s.ChatID] = s
+	}
+	return out
+}
+
+// chat — чат глазами me со сводкой идущего в нём звонка.
+func (h *Chats) chat(ctx context.Context, v chat.View, me int64) (dto.Chat, error) {
+	var summary *call.Summary
+	if s, ok := h.callMap(ctx, []chat.View{v})[v.Chat.ID]; ok {
+		summary = &s
+	}
+	return converter.Chat(v, summary, me)
 }
 
 // actor — текущий пользователь; без сервиса — 501.
@@ -81,7 +119,7 @@ func (h *Chats) ListChats(ctx context.Context, req dto.ListChatsRequestObject) (
 	if err != nil {
 		return nil, err
 	}
-	list, err := converter.ChatList(page.Items, page.NextCursor, me)
+	list, err := converter.ChatList(page.Items, page.NextCursor, me, h.callMap(ctx, page.Items))
 	if err != nil {
 		return nil, err
 	}
@@ -104,7 +142,7 @@ func (h *Chats) OpenDirectChat(ctx context.Context, req dto.OpenDirectChatReques
 	if err != nil {
 		return nil, err
 	}
-	out, err := converter.Chat(v, nil, me)
+	out, err := h.chat(ctx, v, me)
 	if err != nil {
 		return nil, err
 	}
@@ -130,7 +168,7 @@ func (h *Chats) CreateGroupChat(ctx context.Context, req dto.CreateGroupChatRequ
 	if err != nil {
 		return nil, err
 	}
-	out, err := converter.Chat(v, nil, me)
+	out, err := h.chat(ctx, v, me)
 	if err != nil {
 		return nil, err
 	}
@@ -150,7 +188,7 @@ func (h *Chats) GetChat(ctx context.Context, req dto.GetChatRequestObject) (dto.
 	if err != nil {
 		return nil, err
 	}
-	out, err := converter.Chat(v, nil, me)
+	out, err := h.chat(ctx, v, me)
 	if err != nil {
 		return nil, err
 	}
@@ -173,7 +211,7 @@ func (h *Chats) UpdateChat(ctx context.Context, req dto.UpdateChatRequestObject)
 	if err != nil {
 		return nil, err
 	}
-	out, err := converter.Chat(v, nil, me)
+	out, err := h.chat(ctx, v, me)
 	if err != nil {
 		return nil, err
 	}
@@ -250,7 +288,7 @@ func (h *Chats) TransferOwnership(ctx context.Context, req dto.TransferOwnership
 	if err != nil {
 		return nil, err
 	}
-	out, err := converter.Chat(v, nil, me)
+	out, err := h.chat(ctx, v, me)
 	if err != nil {
 		return nil, err
 	}

@@ -7,10 +7,11 @@ import "context"
 // CallRoster — состав звонков, нужный сценариям переписки: после того как
 // участника удалили из группы или он вышел, его выводят из звонка этой группы.
 //
-// До задачи звонков (Б7) подключена заглушка noCalls; Б7 подставит адаптер к
-// usecase/call.Service.RemoveUser, который ещё и опубликует его Result.Events
-// (call.peer.left, call.summary…). Вызывается после фиксации транзакции и
-// ошибок не возвращает: доставка событий звонка — «не более одного раза».
+// Реализует usecase/call.Signaling.RemoveUser: выводит из комнаты и
+// публикует итог (call.peer.left, call.summary, при закрытии — call.ended и
+// call_ended в чат). Без Deps.Calls — заглушка noCalls. Вызывается после
+// фиксации транзакции и ошибок не возвращает: доставка событий звонка — «не
+// более одного раза».
 type CallRoster interface {
 	RemoveUser(ctx context.Context, chatID, userID int64)
 }

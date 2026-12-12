@@ -3,10 +3,13 @@
 // transport/http/converter; здесь — то, что есть лишь в протоколе WS:
 // доменные события в кадры (Event: события чатов message.new,
 // message.reaction, chat.read, chat.created, chat.updated, chat.removed и
-// call.guest_link), состояние комнаты, чат звонка, вызов, завершение, ready, коды ошибок.
+// звонков call.state, call.peer.*, call.screen, call.chat, call.signal,
+// call.summary, call.ended, call.guest_link), состояние комнаты, чат звонка,
+// вызов, завершение, ready, коды ошибок.
 package converter
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -164,6 +167,16 @@ var ErrBadRequest = errors.New("bad request")
 // ErrUnknownEvent — у события нет кадра в протоколе (нет ветки в Event).
 var ErrUnknownEvent = errors.New("unknown realtime event")
 
+// Event переводит доменное событие в тип и нагрузку кадра без адреса
+// сервиса (Events{}.Event): ссылка гостя в call.state — относительная.
+func Event(e realtime.Event) (dto.Type, any, error) { return Events{}.Event(e) }
+
+// Events — перевод событий в кадры с настройками сервиса. PublicURL —
+// PUBLIC_URL для полного адреса гостевой ссылки в call.state.
+type Events struct {
+	PublicURL string
+}
+
 // Event переводит доменное событие в тип и нагрузку кадра. Ветки добавляют
 // задачи, объявляющие события (чат, звонки); событие без ветки —
 // ErrUnknownEvent: хаб пишет его в лог и кадр не отправляет.
@@ -171,9 +184,13 @@ var ErrUnknownEvent = errors.New("unknown realtime event")
 // События переписки (domain/chat/events.go): message.new одинаково для всех
 // получателей (у нового сообщения нет реакций, mine не нужен);
 // message.reaction, chat.created и chat.updated уже несут получателя
-// (ViewerID) — для его mine и last_message. Сводка звонка в Chat — null до
-// этапа звонков.
-func Event(e realtime.Event) (dto.Type, any, error) {
+// (ViewerID) — для его mine и last_message. Сводка звонка в Chat событий —
+// null (идущий звонок клиент узнаёт из call.summary и ready.calls).
+//
+// События звонков (domain/call/events.go, realtime.go): кому их слать,
+// решает сигнализация (usecase call.Signaling); call.state уже вычислен для
+// получателя (StateView: self, гостю — без ссылки).
+func (c Events) Event(e realtime.Event) (dto.Type, any, error) {
 	switch ev := e.(type) {
 	case chat.MessageNew:
 		msg, err := httpconv.Message(ev.Message, 0)
@@ -188,19 +205,37 @@ func Event(e realtime.Event) (dto.Type, any, error) {
 			ChatID: ev.ChatID, UserID: ev.UserID, LastReadMessageID: ev.LastReadMessageID,
 		}, nil
 	case chat.ChatCreated:
-		c, err := httpconv.Chat(ev.View, nil, ev.ViewerID)
+		v, err := httpconv.Chat(ev.View, nil, ev.ViewerID)
 		if err != nil {
 			return "", nil, err
 		}
-		return dto.TypeChatCreated, dto.ChatPayload{Chat: c}, nil
+		return dto.TypeChatCreated, dto.ChatPayload{Chat: v}, nil
 	case chat.ChatUpdated:
-		c, err := httpconv.Chat(ev.View, nil, ev.ViewerID)
+		v, err := httpconv.Chat(ev.View, nil, ev.ViewerID)
 		if err != nil {
 			return "", nil, err
 		}
-		return dto.TypeChatUpdated, dto.ChatPayload{Chat: c}, nil
+		return dto.TypeChatUpdated, dto.ChatPayload{Chat: v}, nil
 	case chat.ChatRemoved:
 		return dto.TypeChatRemoved, dto.ChatRemovedPayload{ChatID: ev.ChatID}, nil
+	case call.StateView:
+		return dto.TypeCallState, CallStateView(ev, c.PublicURL), nil
+	case call.PeerJoined:
+		return dto.TypeCallPeerJoined, dto.CallPeerPayload{CallID: dto.UUID(ev.CallID), Peer: httpconv.CallPeer(ev.Peer)}, nil
+	case call.PeerUpdated:
+		return dto.TypeCallPeerUpdated, dto.CallPeerPayload{CallID: dto.UUID(ev.CallID), Peer: httpconv.CallPeer(ev.Peer)}, nil
+	case call.PeerLeft:
+		return dto.TypeCallPeerLeft, CallPeerLeft(ev.CallID, ev.Peer.ID, ev.Reason), nil
+	case call.ScreenChanged:
+		return dto.TypeCallScreen, CallScreen(ev.CallID, ev.PeerID), nil
+	case call.ChatMessageAdded:
+		return dto.TypeCallChat, dto.CallChatPayload{CallID: dto.UUID(ev.CallID), Message: CallChatMessage(ev.Message)}, nil
+	case call.CallEnded:
+		return dto.TypeCallEnded, CallEndedEvent(ev), nil
+	case call.SummaryChanged:
+		return dto.TypeCallSummary, CallSummary(ev.ChatID, ev.Summary), nil
+	case call.Signal:
+		return dto.TypeCallSignal, CallSignal(ev), nil
 	case call.GuestLinkChanged:
 		return dto.TypeCallGuestLink, CallGuestLink(ev), nil
 	case nil:
@@ -208,6 +243,39 @@ func Event(e realtime.Event) (dto.Type, any, error) {
 	default:
 		return "", nil, fmt.Errorf("%w: %T", ErrUnknownEvent, e)
 	}
+}
+
+// CallStateView — call.state по снимку комнаты глазами получателя v.Self.
+// Гостю гостевая ссылка не показывается; publicURL — для её полного адреса.
+func CallStateView(v call.StateView, publicURL string) dto.CallState {
+	r := v.Room
+	out := dto.CallState{
+		CallID:     dto.UUID(r.ID),
+		ChatID:     r.ChatID,
+		Kind:       httpconv.CallKind(r.Kind),
+		State:      dto.CallStateActive,
+		StartedAt:  r.StartedAt,
+		Capacity:   call.Capacity,
+		SelfPeerID: string(v.Self),
+		Peers:      httpconv.CallPeers(r.Peers),
+		Chat:       CallChatMessages(v.Chat),
+	}
+	if r.State == call.StateRinging {
+		out.State = dto.CallStateRinging
+	}
+	if r.Title != "" {
+		title := r.Title
+		out.Title = &title
+	}
+	if r.ScreenPeerID != "" {
+		id := string(r.ScreenPeerID)
+		out.ScreenPeerID = &id
+	}
+	if r.GuestLink != nil && !v.ForGuest {
+		link := httpconv.GuestLink(*r.GuestLink, publicURL)
+		out.GuestLink = &link
+	}
+	return out
 }
 
 // CallGuestLink — call.guest_link; Link = nil — ссылку отозвали.
@@ -218,6 +286,36 @@ func CallGuestLink(ev call.GuestLinkChanged) dto.CallGuestLinkPayload {
 		out.Link = &link
 	}
 	return out
+}
+
+// CallEndedEvent — call.ended по событию закрытия комнаты. Длительность —
+// только у состоявшегося разговора (hangup, ended).
+func CallEndedEvent(ev call.CallEnded) dto.CallEndedPayload {
+	out := dto.CallEndedPayload{
+		CallID: dto.UUID(ev.CallID),
+		ChatID: ev.ChatID,
+		Reason: dto.CallEndReason(ev.Reason),
+	}
+	if ev.HasConversation() {
+		sec := int(ev.Duration / time.Second)
+		out.DurationSec = &sec
+	}
+	return out
+}
+
+// CallSignal — call.signal адресату; данные пересылаются как есть (пустые —
+// null).
+func CallSignal(ev call.Signal) dto.CallSignalPayload {
+	data := json.RawMessage(ev.Data)
+	if len(data) == 0 {
+		data = json.RawMessage("null")
+	}
+	return dto.CallSignalPayload{
+		CallID:     dto.UUID(ev.CallID),
+		FromPeerID: string(ev.From),
+		Kind:       dto.SignalKind(ev.Kind),
+		Data:       data,
+	}
 }
 
 // ErrorCode переводит доменную ошибку команды в код ошибки протокола.
@@ -240,6 +338,21 @@ func ErrorCode(err error) dto.ErrorCode {
 		return dto.ErrForbidden
 	case errors.Is(err, call.ErrNotInCall):
 		return dto.ErrNotInCall
+	case errors.Is(err, call.ErrCallNotFound), errors.Is(err, call.ErrPeerNotFound):
+		return dto.ErrNotFound
+	case errors.Is(err, call.ErrChatForbidden):
+		return dto.ErrForbidden
+	case errors.Is(err, call.ErrCallNotActive):
+		// В чате звонит неотвеченный личный вызов: обычным входом в него не попасть.
+		return dto.ErrBusy
+	case errors.Is(err, call.ErrUnavailable):
+		// Сервер останавливается и уже закрыл все звонки (call.ended {ended}).
+		return dto.ErrCallEnded
+	case errors.Is(err, call.ErrPeerOverloaded):
+		// Очередь адресата call.signal близка к пределу: отправитель шлёт
+		// быстрее, чем адресат принимает. Без штрафа (strikes) — это не
+		// превышение собственного лимита команд.
+		return dto.ErrRateLimited
 	}
 	return dto.ErrInternal
 }

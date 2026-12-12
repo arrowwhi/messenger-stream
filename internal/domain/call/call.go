@@ -40,6 +40,13 @@ var (
 	// ErrCallNotActive — разговор ещё не начался (неотвеченный личный вызов):
 	// войти в такую комнату обычным входом нельзя.
 	ErrCallNotActive = errors.New("call is not active")
+	// ErrPeerNotFound — адресата call.signal нет в комнате отправителя.
+	ErrPeerNotFound = errors.New("peer not found in the call")
+	// ErrUnavailable — звонки недоступны: сервер останавливается.
+	ErrUnavailable = errors.New("calls are unavailable: server is shutting down")
+	// ErrPeerOverloaded — очередь адресата call.signal близка к пределу:
+	// сигнал не поставлен, отправителю стоит повторить позже.
+	ErrPeerOverloaded = errors.New("peer is overloaded")
 )
 
 // ID — идентификатор звонка (UUID).

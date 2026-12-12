@@ -140,6 +140,28 @@ func (ScreenChanged) callEvent()    {}
 func (ChatMessageAdded) callEvent() {}
 func (CallEnded) callEvent()        {}
 
+// События, у которых есть кадр протокола, — ещё и realtime.Event (маркер
+// RealtimeEvent): сигнализация (usecase call) публикует их как есть.
+// CallStarted кадра не имеет — участники чата узнают о звонке из call.summary.
+
+// RealtimeEvent — маркер realtime.Event: call.peer.joined.
+func (PeerJoined) RealtimeEvent() {}
+
+// RealtimeEvent — маркер realtime.Event: call.peer.left.
+func (PeerLeft) RealtimeEvent() {}
+
+// RealtimeEvent — маркер realtime.Event: call.peer.updated.
+func (PeerUpdated) RealtimeEvent() {}
+
+// RealtimeEvent — маркер realtime.Event: call.screen.
+func (ScreenChanged) RealtimeEvent() {}
+
+// RealtimeEvent — маркер realtime.Event: call.chat.
+func (ChatMessageAdded) RealtimeEvent() {}
+
+// RealtimeEvent — маркер realtime.Event: call.ended.
+func (CallEnded) RealtimeEvent() {}
+
 // JoinInput — вход пользователя в комнату чата. Kind и Title нужны, только
 // если комната создаётся; NewCallID — её идентификатор. Peer — новое место
 // (ID, UserID, Name, ConnID, состояние микрофона); JoinedAt ставит хранилище.

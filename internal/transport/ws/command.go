@@ -97,28 +97,34 @@ func parseFrame(data []byte) (f inFrame, id string, err error) {
 
 // dispatch обрабатывает один кадр клиента: лимит частоты, разбор, права,
 // обработчик, ack или error. Соединение из-за кривого кадра не закрывается.
+//
+// Лимит частоты — общий token bucket соединения; команда,
+// зарегистрированная с OwnRateLimit (call.signal), расходует только свой
+// bucket. Отказы обоих считаются вместе (StrikeLimit → 4429).
 func (h *Hub) dispatch(c *conn, typ websocket.MessageType, data []byte) {
 	now := time.Now()
-	if !c.bucket.allow(now) {
+	var (
+		f   inFrame
+		id  string
+		err = errBinaryFrame
+	)
+	if typ == websocket.MessageText {
+		f, id, err = parseFrame(data)
+	}
+	entry, known := h.handlers[f.Type]
+	bucket := &c.bucket
+	if err == nil && known && entry.rate > 0 {
+		bucket = c.ownBucket(f.Type, entry)
+	}
+	if !bucket.allow(now) {
 		if c.strikes.add(now) {
 			c.closeWith(dto.CloseRateLimited, reasonRateLimited, h.closeGrace())
 			return
 		}
-		_, id, _ := parseFrame(data)
 		c.sendError(id, dto.ErrRateLimited)
 		return
 	}
-	if typ != websocket.MessageText {
-		c.sendError("", dto.ErrBadRequest)
-		return
-	}
-	f, id, err := parseFrame(data)
-	if err != nil {
-		c.sendError(id, dto.ErrBadRequest)
-		return
-	}
-	entry, ok := h.handlers[f.Type]
-	if !ok {
+	if err != nil || !known {
 		c.sendError(id, dto.ErrBadRequest)
 		return
 	}
@@ -141,6 +147,23 @@ func (h *Hub) dispatch(c *conn, typ websocket.MessageType, data []byte) {
 	if id != "" {
 		c.send(dto.TypeAck, dto.AckPayload{ID: id, CallID: ack.CallID})
 	}
+}
+
+// errBinaryFrame — бинарный кадр: протокол только текстовый.
+var errBinaryFrame = errors.New("binary frame")
+
+// ownBucket — свой bucket команды t (заводится при первом использовании);
+// вызывается только из горутины чтения.
+func (c *conn) ownBucket(t dto.Type, e handlerEntry) *tokenBucket {
+	if b, ok := c.buckets[t]; ok {
+		return b
+	}
+	if c.buckets == nil {
+		c.buckets = make(map[dto.Type]*tokenBucket)
+	}
+	b := newTokenBucket(e.rate, e.burst)
+	c.buckets[t] = &b
+	return &b
 }
 
 // handlePing — встроенная команда ping: ответ pong (и ack, если есть id).

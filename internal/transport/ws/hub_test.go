@@ -561,3 +561,95 @@ func TestHub_ClosedSessionsBounded(t *testing.T) {
 		t.Errorf("%d closed sessions remembered, want at most %d", n, maxClosedSessions)
 	}
 }
+
+// Shutdown сначала даёт очередям дойти до клиента и только потом шлёт 1001:
+// кадры, поставленные в очередь перед остановкой, не теряются.
+func TestHub_ShutdownDrainsQueues(t *testing.T) {
+	ctx := testCtx(t)
+	env := startHub(t, HubConfig{
+		QueueFrames: 1 << 20, QueueBytes: 1 << 30, CloseGrace: 4 * time.Second, WriteTimeout: 5 * time.Second,
+	}, Deps{})
+	c := env.connectUser(ctx, t, "tok", 1, 10) // пока не читает
+	sc := env.hub.lookup(env.hub.connIDs(1)[0])
+
+	frame, err := dto.Encode(dto.TypeChatRemoved, map[string]any{"chat_id": 1, "pad": strings.Repeat("x", 16<<10)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Буферы сокета заполняются, писатель встаёт, в очереди копятся кадры.
+	sent := 0
+	for sc.queueLen() < 5 {
+		if sent > 20000 {
+			t.Fatal("queue does not grow")
+		}
+		env.hub.sendUsers([]int64{1}, frame)
+		sent++
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- env.hub.Shutdown(ctx) }()
+
+	got := 0
+	for {
+		_, data, err := c.Read(ctx)
+		if err != nil {
+			if code := websocket.CloseStatus(err); code != websocket.StatusGoingAway {
+				t.Fatalf("read: %v, want close 1001", err)
+			}
+			break
+		}
+		if strings.Contains(string(data), `"chat.removed"`) {
+			got++
+		}
+	}
+	if got != sent {
+		t.Errorf("received %d of %d queued frames before 1001", got, sent)
+	}
+	if err := <-done; err != nil {
+		t.Errorf("Shutdown: %v", err)
+	}
+}
+
+// offer оставляет запас в очереди: всплеск кадров, который пришёл бы через
+// offer, получает отказ, а очередь и соединение остаются целы.
+func TestConn_OfferKeepsHeadroom(t *testing.T) {
+	tests := []struct {
+		name     string
+		cfg      HubConfig
+		frame    int
+		accepted int
+	}{
+		{"frames", HubConfig{QueueFrames: 8, QueueBytes: 1 << 30}, 10, 6},
+		{"bytes", HubConfig{QueueFrames: 1 << 20, QueueBytes: 400}, 100, 3},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &conn{hub: &Hub{cfg: tc.cfg}, wake: make(chan struct{}, 1)}
+			frame := make([]byte, tc.frame)
+			n := 0
+			for c.offer(frame) {
+				n++
+				if n > 1000 {
+					t.Fatal("offer never refuses")
+				}
+			}
+			if n != tc.accepted {
+				t.Errorf("accepted %d frames, want %d", n, tc.accepted)
+			}
+			if c.isClosing() {
+				t.Error("refused offer must not close the connection")
+			}
+			// Запас остаётся для обычных кадров.
+			c.enqueue(frame)
+			if c.isClosing() || c.queueLen() != n+1 {
+				t.Errorf("enqueue after refusal: closing %v, len %d", c.isClosing(), c.queueLen())
+			}
+		})
+	}
+
+	// Одиночный кадр больше запаса в пустую очередь проходит.
+	c := &conn{hub: &Hub{cfg: HubConfig{QueueFrames: 8, QueueBytes: 100}}, wake: make(chan struct{}, 1)}
+	if !c.offer(make([]byte, 1000)) {
+		t.Error("a large frame into an empty queue must be accepted")
+	}
+}
