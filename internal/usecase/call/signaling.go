@@ -3,8 +3,8 @@ package call
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/arrowwhi/messenger-stream/internal/domain/call"
@@ -55,14 +55,25 @@ type SignalingDeps struct {
 //   - call.peer.updated, call.screen, call.chat — всем в комнате;
 //   - call.ended — местам из CallEnded.Remaining (в личном звонке — и тому,
 //     чей уход его закрыл);
-//   - call.summary — участникам чата, один раз на комнату после её событий,
-//     если состав изменился или звонок закончился;
+//   - call.summary — участникам чата, если состав комнаты изменился или
+//     звонок закончился;
 //   - call.state — только вошедшему соединению.
 //
 // Получатели — соединения (ConnID) мест; удерживаемые после обрыва места без
 // соединения пропускаются. События идут в порядке Result.Events: при входе в
 // другой звонок события прежней комнаты — первыми. Результат публикуется и
 // тогда, когда операция вернула ошибку вместе с событиями (JoinGuest).
+//
+// Порядок. Операция над хранилищем и постановка кадров комнат (call.*,
+// call.state) в очереди соединений выполняются под одной блокировкой mu —
+// атомарно относительно других операций. Поэтому вошедший получает
+// call.state раньше любых call.peer.* о тех, кто вошёл после него, а события
+// одной комнаты приходят всем в одном порядке. Под mu нет обращений к базе:
+// чтения для входа (чат, участие, профиль) — до неё; участники чата для
+// call.summary и запись call_ended — после. Сводку call.summary берём не из
+// результата операции, а из хранилища в момент отправки, и отправляем её
+// тоже под mu: какая бы операция ни отправила сводку последней, в ней
+// актуальное состояние чата — устаревшая сводка не может прийти последней.
 //
 // Закрытие комнаты (CallEnded) с состоявшимся разговором записывается в чат
 // системным call_ended (автор — LastUserID) через порт CallRecorder; ошибка
@@ -73,6 +84,7 @@ type SignalingDeps struct {
 type Signaling struct {
 	calls     *Service
 	events    realtime.Publisher
+	offer     realtime.Offerer // nil — publisher без отказа (call.signal через ToConn)
 	members   call.MemberLister
 	userChats call.UserChatLister
 	records   call.CallRecorder
@@ -80,8 +92,13 @@ type Signaling struct {
 	sweepInterval  time.Duration
 	shutdownBudget time.Duration
 
+	// mu упорядочивает операции над комнатами вместе с постановкой их кадров
+	// в очереди (см. «Порядок»). Под ней — только память и неблокирующая
+	// постановка в очереди.
+	mu sync.Mutex
 	// closing — идёт остановка: новые входы отклоняются (ErrUnavailable).
-	closing  atomic.Bool
+	// Под mu.
+	closing  bool
 	stopOnce sync.Once
 	stop     chan struct{}
 }
@@ -101,6 +118,7 @@ func NewSignaling(d SignalingDeps) (*Signaling, error) {
 		shutdownBudget: d.ShutdownBudget,
 		stop:           make(chan struct{}),
 	}
+	s.offer, _ = d.Events.(realtime.Offerer)
 	if s.sweepInterval <= 0 {
 		s.sweepInterval = DefaultSweepInterval
 	}
@@ -116,11 +134,13 @@ func NewSignaling(d SignalingDeps) (*Signaling, error) {
 // call.state (с гостевой ссылкой), остальным — события входа. Возвращает
 // call_id для ack.
 func (s *Signaling) Join(ctx context.Context, req JoinRequest) (call.ID, error) {
-	if s.closing.Load() {
-		return call.ID{}, call.ErrUnavailable
+	in, err := s.calls.prepareJoin(ctx, req)
+	if err != nil {
+		return call.ID{}, err
 	}
-	res, err := s.calls.Join(ctx, req)
-	return s.joined(ctx, res, req.Conn, false, err)
+	return s.joined(ctx, req.Conn, false, func() (call.JoinResult, error) {
+		return s.calls.joinPrepared(in)
+	})
 }
 
 // JoinGuest — call.join гостя по данным гостевой сессии (подключит этап
@@ -128,58 +148,73 @@ func (s *Signaling) Join(ctx context.Context, req JoinRequest) (call.ID, error) 
 // вернуть ErrCallNotFound вместе с событиями закрытия прежней комнаты
 // соединения — они рассылаются, ошибка возвращается.
 func (s *Signaling) JoinGuest(ctx context.Context, req GuestJoinRequest) (call.ID, error) {
-	if s.closing.Load() {
-		return call.ID{}, call.ErrUnavailable
-	}
-	res, err := s.calls.JoinGuest(ctx, req)
-	return s.joined(ctx, res, req.Conn, true, err)
+	return s.joined(ctx, req.Conn, true, func() (call.JoinResult, error) {
+		return s.calls.JoinGuest(ctx, req)
+	})
 }
 
-// joined рассылает итог входа: события (и при ошибке), затем call.state.
-func (s *Signaling) joined(ctx context.Context, res call.JoinResult, conn call.ConnID, guest bool, err error) (call.ID, error) {
+// joined выполняет вход op и рассылает итог: под mu — события (и при
+// ошибке), затем call.state вошедшему; после — сводки и записи в чаты. Во
+// время остановки — ErrUnavailable (проверка под той же mu, что и вход:
+// войти в уже закрытые Shutdown комнаты нельзя).
+func (s *Signaling) joined(
+	ctx context.Context, conn call.ConnID, guest bool, op func() (call.JoinResult, error),
+) (call.ID, error) {
 	pctx, cancel := detached(ctx)
 	defer cancel()
-	s.publish(pctx, res.Result, conn)
+	var p pending
+	s.mu.Lock()
+	if s.closing {
+		s.mu.Unlock()
+		return call.ID{}, call.ErrUnavailable
+	}
+	res, err := op()
+	s.publishFrames(pctx, res.Result, conn, &p)
+	if err == nil && res.Room != nil {
+		s.events.ToConn(pctx, realtime.ConnID(conn), call.StateView{
+			Room: *res.Room, Self: res.Self.ID, Chat: res.Chat, ForGuest: guest,
+		})
+	}
+	s.mu.Unlock()
+	s.settle(pctx, &p)
+
 	if err != nil {
 		return call.ID{}, err
 	}
 	if res.Room == nil {
 		return call.ID{}, call.ErrCallNotFound
 	}
-	s.events.ToConn(pctx, realtime.ConnID(conn), call.StateView{
-		Room: *res.Room, Self: res.Self.ID, Chat: res.Chat, ForGuest: guest,
-	})
 	return res.Room.ID, nil
 }
 
 // Leave — call.leave.
 func (s *Signaling) Leave(ctx context.Context, conn call.ConnID, callID call.ID) error {
-	res, err := s.calls.Leave(ctx, conn, callID)
-	return s.finish(ctx, res, err)
+	return s.apply(ctx, func() (call.Result, error) { return s.calls.Leave(ctx, conn, callID) })
 }
 
 // SetMedia — call.media.
 func (s *Signaling) SetMedia(ctx context.Context, conn call.ConnID, callID call.ID, muted, micAvailable bool) error {
-	res, err := s.calls.SetMedia(ctx, conn, callID, muted, micAvailable)
-	return s.finish(ctx, res, err)
+	return s.apply(ctx, func() (call.Result, error) {
+		return s.calls.SetMedia(ctx, conn, callID, muted, micAvailable)
+	})
 }
 
 // StartScreen — call.screen.start.
 func (s *Signaling) StartScreen(ctx context.Context, conn call.ConnID, callID call.ID) error {
-	res, err := s.calls.StartScreen(ctx, conn, callID)
-	return s.finish(ctx, res, err)
+	return s.apply(ctx, func() (call.Result, error) { return s.calls.StartScreen(ctx, conn, callID) })
 }
 
 // StopScreen — call.screen.stop.
 func (s *Signaling) StopScreen(ctx context.Context, conn call.ConnID, callID call.ID) error {
-	res, err := s.calls.StopScreen(ctx, conn, callID)
-	return s.finish(ctx, res, err)
+	return s.apply(ctx, func() (call.Result, error) { return s.calls.StopScreen(ctx, conn, callID) })
 }
 
 // SendChat — call.chat.send. Повтор client_id — без рассылки (только ack).
 func (s *Signaling) SendChat(ctx context.Context, conn call.ConnID, callID call.ID, clientID call.ClientID, text string) error {
-	res, err := s.calls.SendChat(ctx, conn, callID, clientID, text)
-	return s.finish(ctx, res.Result, err)
+	return s.apply(ctx, func() (call.Result, error) {
+		res, err := s.calls.SendChat(ctx, conn, callID, clientID, text)
+		return res.Result, err
+	})
 }
 
 // Signal — call.signal: пересылка данных WebRTC от места соединения conn
@@ -188,6 +223,14 @@ func (s *Signaling) SendChat(ctx context.Context, conn call.ConnID, callID call.
 // комнате нет — ErrPeerNotFound. Адресат переподключается (у места нет
 // соединения) — сигнал теряется без ошибки: вернувшись, адресат войдёт
 // заново и согласует соединения с нуля.
+//
+// Если publisher умеет отказывать (realtime.Offerer), а очередь адресата
+// близка к пределу, сигнал не ставится и отправитель получает
+// ErrPeerOverloaded: перегрузку от всплеска сигналов несёт отправитель, а не
+// соединение адресата (иначе его закрыло бы переполнение очереди).
+//
+// Блокировка mu не нужна: сигнал адресуется месту, которое отправитель уже
+// знает из своих кадров комнаты, а они ставятся в очереди под mu.
 func (s *Signaling) Signal(
 	ctx context.Context, conn call.ConnID, callID call.ID, to call.PeerID, kind call.SignalKind, data []byte,
 ) error {
@@ -209,29 +252,28 @@ func (s *Signaling) Signal(
 	if target.ConnID == "" {
 		return nil
 	}
-	s.events.ToConn(ctx, realtime.ConnID(target.ConnID), call.Signal{
-		CallID: callID, From: seat.Peer.ID, Kind: kind, Data: data,
-	})
+	ev := call.Signal{CallID: callID, From: seat.Peer.ID, Kind: kind, Data: data}
+	if s.offer != nil {
+		if !s.offer.OfferConn(ctx, realtime.ConnID(target.ConnID), ev) {
+			return call.ErrPeerOverloaded
+		}
+		return nil
+	}
+	s.events.ToConn(ctx, realtime.ConnID(target.ConnID), ev)
 	return nil
 }
 
 // ConnectionLost — соединение закрылось: место удерживается ReconnectGrace,
 // участникам — call.peer.updated {reconnecting: true}.
 func (s *Signaling) ConnectionLost(ctx context.Context, conn call.ConnID) {
-	res := s.calls.ConnectionLost(ctx, conn)
-	pctx, cancel := detached(ctx)
-	defer cancel()
-	s.publish(pctx, res, "")
+	_ = s.apply(ctx, func() (call.Result, error) { return s.calls.ConnectionLost(ctx, conn), nil })
 }
 
 // RemoveUser выводит пользователя из звонка чата (удалён из группы или
 // вышел) и рассылает итог: call.peer.left {left}, call.summary, при закрытии —
 // call.ended и call_ended в чат. Реализует usecase/chat.CallRoster.
 func (s *Signaling) RemoveUser(ctx context.Context, chatID, userID int64) {
-	res := s.calls.RemoveUser(ctx, chatID, userID)
-	pctx, cancel := detached(ctx)
-	defer cancel()
-	s.publish(pctx, res, "")
+	_ = s.apply(ctx, func() (call.Result, error) { return s.calls.RemoveUser(ctx, chatID, userID), nil })
 }
 
 // UserReady — идущие звонки в чатах пользователя (ready.calls).
@@ -269,15 +311,15 @@ func (s *Signaling) Run(ctx context.Context) {
 // ReconnectGrace (call.peer.left {lost}, снятие экрана, закрытие комнаты), и
 // рассылает итог. Сюда же этап личного вызова добавит таймаут звонка.
 func (s *Signaling) Sweep(ctx context.Context) {
-	results := s.calls.ExpireLost(ctx)
-	if len(results) == 0 {
-		return
-	}
 	pctx, cancel := detached(ctx)
 	defer cancel()
-	for _, res := range results {
-		s.publish(pctx, res, "")
+	var p pending
+	s.mu.Lock()
+	for _, res := range s.calls.ExpireLost(pctx) {
+		s.publishFrames(pctx, res, "", &p)
 	}
+	s.mu.Unlock()
+	s.settle(pctx, &p)
 }
 
 // Shutdown — хук остановки сервера (до остановки хаба): останавливает Run,
@@ -285,57 +327,97 @@ func (s *Signaling) Sweep(ctx context.Context) {
 // {ended}, участникам чатов call.summary {call: null}, в чаты — call_ended.
 // Комнаты живут только в памяти и с процессом исчезли бы молча; так история
 // чата остаётся полной, а клиенты видят конец звонка (рестарт сервера —
-// причина ended по контракту). Всё — best-effort в пределах
-// min(ShutdownBudget, трети оставшегося срока ctx): остановку не задерживает,
-// не успевшие записи теряются (ошибки — в лог). Повторный вызов ничего не
-// делает.
+// причина ended по контракту). Флаг остановки ставится под mu вместе с
+// закрытием комнат: вход, начатый раньше, успевает до CloseAll и закрывается
+// вместе со всеми, начатый позже — получает ErrUnavailable. Кадры ставятся
+// в очереди сразу; хаб при своей остановке даёт очередям короткий дренаж.
+// Сводки и записи — best-effort в пределах min(ShutdownBudget, трети
+// оставшегося срока ctx): остановку не задерживают, не успевшие теряются
+// (ошибки — в лог). Повторный вызов ничего не делает.
 func (s *Signaling) Shutdown(ctx context.Context) error {
-	if !s.closing.CompareAndSwap(false, true) {
+	s.mu.Lock()
+	if s.closing {
+		s.mu.Unlock()
 		return nil
 	}
+	s.closing = true
 	s.stopOnce.Do(func() { close(s.stop) })
 
 	budget := s.shutdownBudget
 	if dl, ok := ctx.Deadline(); ok {
 		budget = min(budget, time.Until(dl)/3)
 	}
-	if budget <= 0 {
-		return nil
-	}
-	pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), budget)
+	pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), max(budget, 0))
 	defer cancel()
 	results := s.calls.CloseAll(pctx)
+	var p pending
+	for _, res := range results {
+		s.publishFrames(pctx, res, "", &p)
+	}
+	s.mu.Unlock()
+
 	if len(results) > 0 {
 		logger.Info(pctx).Int("rooms", len(results)).Msg("closing calls on shutdown")
 	}
-	// Сначала кадры (их успеют отправить писатели соединений, пока идут
-	// записи в базу), затем записи в чаты.
-	var ended []call.CallEnded
-	for _, res := range results {
-		s.publishFrames(pctx, res, "", func(ev call.CallEnded) { ended = append(ended, ev) })
-	}
-	for _, ev := range ended {
-		s.record(pctx, ev)
+	if budget > 0 {
+		s.settle(pctx, &p)
 	}
 	return nil
 }
 
 // --- рассылка ---
 
-// finish рассылает результат операции и возвращает её ошибку: события
-// публикуются, даже если операция вернула ошибку вместе с ними.
-func (s *Signaling) finish(ctx context.Context, res call.Result, err error) error {
+// pending — то, что операция оставляет на после mu: чаты, которым нужна
+// call.summary, и закрытые звонки для записи в чат.
+type pending struct {
+	chats []int64
+	ended []call.CallEnded
+}
+
+// addChat отмечает чат для call.summary (без повторов).
+func (p *pending) addChat(chatID int64) {
+	if !slices.Contains(p.chats, chatID) {
+		p.chats = append(p.chats, chatID)
+	}
+}
+
+// apply выполняет операцию над одной комнатой op под mu вместе с рассылкой
+// её кадров, затем — сводки и записи. Возвращает ошибку операции: события
+// публикуются, даже если она вернула ошибку вместе с ними.
+func (s *Signaling) apply(ctx context.Context, op func() (call.Result, error)) error {
 	pctx, cancel := detached(ctx)
 	defer cancel()
-	s.publish(pctx, res, "")
+	var p pending
+	s.mu.Lock()
+	res, err := op()
+	s.publishFrames(pctx, res, "", &p)
+	s.mu.Unlock()
+	s.settle(pctx, &p)
 	return err
 }
 
-// publish рассылает события результата и записывает итоги закрытых звонков
-// в чаты. joiner — соединение, которое этой операцией вошло в комнату
-// res.Room: события этой комнаты ему не нужны (он получит call.state).
-func (s *Signaling) publish(ctx context.Context, res call.Result, joiner call.ConnID) {
-	s.publishFrames(ctx, res, joiner, func(ev call.CallEnded) { s.record(ctx, ev) })
+// settle — часть рассылки после mu: call.summary участникам отмеченных чатов
+// (список участников — из базы, вне mu; сама сводка — из хранилища под mu в
+// момент отправки), затем запись закрытых звонков в чаты.
+func (s *Signaling) settle(ctx context.Context, p *pending) {
+	for _, chatID := range p.chats {
+		ids, err := s.members.IDs(ctx, chatID)
+		if err != nil {
+			logger.Warn(ctx).Err(err).Int64("chat_id", chatID).Msg("call summary recipients failed")
+			continue
+		}
+		s.mu.Lock()
+		ev := call.SummaryChanged{ChatID: chatID}
+		if snap, ok := s.calls.snapshotByChat(chatID); ok {
+			sum := snap.Summary()
+			ev.Summary = &sum
+		}
+		s.events.ToUsers(ctx, ids, ev)
+		s.mu.Unlock()
+	}
+	for _, ev := range p.ended {
+		s.record(ctx, ev)
+	}
 }
 
 // roomGroup — события одной комнаты внутри Result.
@@ -348,9 +430,11 @@ type roomGroup struct {
 	ended   bool
 }
 
-// publishFrames рассылает кадры событий res по порядку; onEnded вызывается
-// для каждого CallEnded сразу после кадров call.ended.
-func (s *Signaling) publishFrames(ctx context.Context, res call.Result, joiner call.ConnID, onEnded func(call.CallEnded)) {
+// publishFrames ставит в очереди кадры событий res по порядку (вызывается
+// под mu). joiner — соединение, которое этой операцией вошло в комнату
+// res.Room: события этой комнаты ему не нужны (он получит call.state).
+// Чаты для call.summary и закрытые звонки откладываются в p.
+func (s *Signaling) publishFrames(ctx context.Context, res call.Result, joiner call.ConnID, p *pending) {
 	if len(res.Events) == 0 {
 		return
 	}
@@ -358,7 +442,7 @@ func (s *Signaling) publishFrames(ctx context.Context, res call.Result, joiner c
 	for _, e := range res.Events {
 		callID, chatID := eventRoom(e)
 		if g == nil || g.callID != callID {
-			s.flushSummary(ctx, res, g)
+			g.flush(p)
 			g = &roomGroup{callID: callID, chatID: chatID}
 		}
 		if g.chatID == 0 {
@@ -399,10 +483,10 @@ func (s *Signaling) publishFrames(ctx context.Context, res call.Result, joiner c
 				}
 			}
 			s.toConns(ctx, conns, ev)
-			onEnded(ev)
+			p.ended = append(p.ended, ev)
 		}
 	}
-	s.flushSummary(ctx, res, g)
+	g.flush(p)
 }
 
 // roomConns — соединения мест комнаты группы g на момент рассылки: снимок
@@ -426,31 +510,13 @@ func (s *Signaling) roomConns(ctx context.Context, res call.Result, g *roomGroup
 	return g.conns
 }
 
-// flushSummary — call.summary участникам чата комнаты g, если её состав
-// изменился или звонок закончился.
-func (s *Signaling) flushSummary(ctx context.Context, res call.Result, g *roomGroup) {
+// flush отмечает чат комнаты g для call.summary, если её состав изменился
+// или звонок закончился.
+func (g *roomGroup) flush(p *pending) {
 	if g == nil || (!g.changed && !g.ended) || g.chatID == 0 {
 		return
 	}
-	ev := call.SummaryChanged{ChatID: g.chatID}
-	if !g.ended {
-		switch {
-		case res.Room != nil && res.Room.ID == g.callID:
-			sum := res.Room.Summary()
-			ev.Summary = &sum
-		default:
-			if snap, err := s.calls.Snapshot(ctx, g.callID); err == nil {
-				sum := snap.Summary()
-				ev.Summary = &sum
-			}
-		}
-	}
-	ids, err := s.members.IDs(ctx, g.chatID)
-	if err != nil {
-		logger.Warn(ctx).Err(err).Int64("chat_id", g.chatID).Msg("call summary recipients failed")
-		return
-	}
-	s.events.ToUsers(ctx, ids, ev)
+	p.addChat(g.chatID)
 }
 
 // record пишет состоявшийся звонок в чат (call_ended). Ошибка — в лог.

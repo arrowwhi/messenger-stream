@@ -343,15 +343,21 @@ func (h *Hub) CloseSession(sessionID int64) {
 }
 
 // Shutdown — хук остановки сервера. Новые подключения после вызова получают
-// 503; всем соединениям уходит кадр закрытия 1001. На рукопожатие закрытия
-// даётся не больше половины оставшегося срока ctx и не больше CloseGrace,
-// затем контексты соединений отменяются (сокеты рвутся), и Shutdown ждёт
-// выхода обработчиков. Если и этого не случилось до конца ctx — ошибка.
+// 503. Срок остановки соединений grace — не больше половины оставшегося
+// срока ctx и не больше CloseGrace. Сначала очередям исходящих даётся
+// best-effort дренаж — до половины grace, пока писатели не отправят уже
+// поставленные кадры (так доходят call.ended и message.new, поставленные
+// хуком сигнализации перед остановкой хаба); медленное соединение дренаж не
+// затягивает дольше этого срока, недоставленное сбрасывается. Затем всем
+// уходит кадр закрытия 1001, на рукопожатие — остаток grace, потом контексты
+// соединений отменяются (сокеты рвутся), и Shutdown ждёт выхода
+// обработчиков. Если и этого не случилось до конца ctx — ошибка.
 func (h *Hub) Shutdown(ctx context.Context) error {
 	grace := h.cfg.CloseGrace
 	if dl, ok := ctx.Deadline(); ok {
 		grace = min(grace, time.Until(dl)/2)
 	}
+	start := time.Now()
 
 	h.shutdownGrace.Store(int64(max(grace, time.Nanosecond)))
 	h.mu.Lock()
@@ -365,8 +371,11 @@ func (h *Hub) Shutdown(ctx context.Context) error {
 	}
 	h.mu.Unlock()
 
+	drainQueues(ctx, all, grace/2)
+	rest := max(grace-time.Since(start), time.Nanosecond)
+	h.shutdownGrace.Store(int64(rest))
 	for _, c := range all {
-		c.closeWith(websocket.StatusGoingAway, reasonShutdown, grace)
+		c.closeWith(websocket.StatusGoingAway, reasonShutdown, rest)
 	}
 
 	done := make(chan struct{})
@@ -382,6 +391,40 @@ func (h *Hub) Shutdown(ctx context.Context) error {
 			c.cancel(errForced)
 		}
 		return fmt.Errorf("ws: connections did not close in time: %w", ctx.Err())
+	}
+}
+
+// drainPoll — шаг проверки очередей при дренаже перед остановкой.
+const drainPoll = 10 * time.Millisecond
+
+// drainQueues ждёт, пока очереди исходящих conns опустеют, но не дольше
+// limit и не после отмены ctx. Одна горутина и один тикер на весь дренаж.
+func drainQueues(ctx context.Context, conns []*conn, limit time.Duration) {
+	if limit <= 0 {
+		return
+	}
+	deadline := time.NewTimer(limit)
+	defer deadline.Stop()
+	tick := time.NewTicker(drainPoll)
+	defer tick.Stop()
+	for {
+		busy := false
+		for _, c := range conns {
+			if c.queueLen() > 0 {
+				busy = true
+				break
+			}
+		}
+		if !busy {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-deadline.C:
+			return
+		case <-tick.C:
+		}
 	}
 }
 
@@ -595,6 +638,22 @@ func (h *Hub) ToConn(ctx context.Context, id realtime.ConnID, e realtime.Event) 
 	if frame, ok := h.encodeEvent(ctx, e); ok {
 		h.sendConns([]realtime.ConnID{id}, frame)
 	}
+}
+
+// OfferConn — кадр одному соединению, только если в его очереди остаётся
+// запас (realtime.Offerer): иначе false, кадр не поставлен. Соединения нет —
+// true (кадр теряется, как в ToConn). Нужен для call.signal: всплеск
+// сигналов одного отправителя не переполняет очередь адресата.
+func (h *Hub) OfferConn(ctx context.Context, id realtime.ConnID, e realtime.Event) bool {
+	c := h.lookup(id)
+	if c == nil {
+		return true
+	}
+	frame, ok := h.encodeEvent(ctx, e)
+	if !ok {
+		return true
+	}
+	return c.offer(frame)
 }
 
 // ToConns — перечисленным соединениям; кадр кодируется один раз.

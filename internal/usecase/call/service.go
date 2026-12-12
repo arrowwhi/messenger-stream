@@ -87,24 +87,35 @@ type GuestJoinRequest struct {
 // peer_id; микрофон по умолчанию включён и доступен (клиент сразу присылает
 // call.media со своим состоянием).
 func (s *Service) Join(ctx context.Context, req JoinRequest) (call.JoinResult, error) {
-	c, err := s.chats.Get(ctx, req.ChatID)
+	in, err := s.prepareJoin(ctx, req)
 	if err != nil {
 		return call.JoinResult{}, err
 	}
+	return s.rooms.Join(in)
+}
+
+// prepareJoin — часть Join до хранилища: проверки и чтения из базы, новые
+// peer_id и call_id. Сигнализация выполняет её вне своей блокировки, а
+// rooms.Join — под ней.
+func (s *Service) prepareJoin(ctx context.Context, req JoinRequest) (call.JoinInput, error) {
+	c, err := s.chats.Get(ctx, req.ChatID)
+	if err != nil {
+		return call.JoinInput{}, err
+	}
 	if _, err := s.members.Get(ctx, req.ChatID, req.UserID); err != nil {
-		return call.JoinResult{}, err
+		return call.JoinInput{}, err
 	}
 	u, err := s.users.ByID(ctx, req.UserID)
 	if err != nil {
-		return call.JoinResult{}, err
+		return call.JoinInput{}, err
 	}
 	peerID, err := s.newPeerID()
 	if err != nil {
-		return call.JoinResult{}, err
+		return call.JoinInput{}, err
 	}
 	callID, err := s.newCallID()
 	if err != nil {
-		return call.JoinResult{}, err
+		return call.JoinInput{}, err
 	}
 	in := call.JoinInput{
 		ChatID: req.ChatID,
@@ -119,6 +130,11 @@ func (s *Service) Join(ctx context.Context, req JoinRequest) (call.JoinResult, e
 		in.Kind = call.KindGroup
 		in.Title = c.Title
 	}
+	return in, nil
+}
+
+// joinPrepared — вторая часть Join: только хранилище.
+func (s *Service) joinPrepared(in call.JoinInput) (call.JoinResult, error) {
 	return s.rooms.Join(in)
 }
 
@@ -174,6 +190,11 @@ func (s *Service) RemoveUser(_ context.Context, chatID, userID int64) call.Resul
 // CloseAll закрывает все комнаты с причиной ended (остановка сервера).
 func (s *Service) CloseAll(_ context.Context) []call.Result {
 	return s.rooms.CloseAll(call.EndEnded, s.now())
+}
+
+// snapshotByChat — копия комнаты чата.
+func (s *Service) snapshotByChat(chatID int64) (call.Snapshot, bool) {
+	return s.rooms.SnapshotByChat(chatID)
 }
 
 // Snapshot — копия комнаты; нет — call.ErrCallNotFound.

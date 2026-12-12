@@ -100,6 +100,40 @@ func (c *conn) enqueue(frame []byte) {
 	}
 }
 
+// offer ставит кадр в очередь, только если после этого в ней остаётся
+// запас — четверть QueueFrames и QueueBytes — для других кадров; иначе
+// false. Как и в enqueue, одиночный кадр в пустую очередь проходит всегда.
+// Закрывающееся соединение — true (кадр теряется).
+func (c *conn) offer(frame []byte) bool {
+	c.mu.Lock()
+	if c.closing {
+		c.mu.Unlock()
+		return true
+	}
+	cfg := &c.hub.cfg
+	maxFrames, maxBytes := cfg.QueueFrames-cfg.QueueFrames/4, cfg.QueueBytes-cfg.QueueBytes/4
+	if len(c.queue) >= maxFrames || (len(c.queue) > 0 && c.queued+len(frame) > maxBytes) {
+		c.mu.Unlock()
+		return false
+	}
+	c.queue = append(c.queue, frame)
+	c.queued += len(frame)
+	c.mu.Unlock()
+
+	select {
+	case c.wake <- struct{}{}:
+	default:
+	}
+	return true
+}
+
+// queueLen — сколько кадров ждут отправки.
+func (c *conn) queueLen() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.queue)
+}
+
 // send кодирует кадр и ставит его в очередь.
 func (c *conn) send(t dto.Type, payload any) {
 	frame, err := dto.Encode(t, payload)

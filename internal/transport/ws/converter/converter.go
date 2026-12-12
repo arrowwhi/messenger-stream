@@ -333,6 +333,14 @@ func ErrorCode(err error) dto.ErrorCode {
 	case errors.Is(err, call.ErrCallNotActive):
 		// В чате звонит неотвеченный личный вызов: обычным входом в него не попасть.
 		return dto.ErrBusy
+	case errors.Is(err, call.ErrUnavailable):
+		// Сервер останавливается и уже закрыл все звонки (call.ended {ended}).
+		return dto.ErrCallEnded
+	case errors.Is(err, call.ErrPeerOverloaded):
+		// Очередь адресата call.signal близка к пределу: отправитель шлёт
+		// быстрее, чем адресат принимает. Без штрафа (strikes) — это не
+		// превышение собственного лимита команд.
+		return dto.ErrRateLimited
 	}
 	return dto.ErrInternal
 }

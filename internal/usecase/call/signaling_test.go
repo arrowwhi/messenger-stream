@@ -257,24 +257,24 @@ func TestNewSignaling(t *testing.T) {
 func TestSignalingJoinAndLeave(t *testing.T) {
 	e := newSigEnv(t, nil)
 
-	// Первый вход создаёт комнату: остальных нет, сводка участникам чата,
-	// call.state — только вошедшему.
+	// Первый вход создаёт комнату: остальных нет, call.state — только
+	// вошедшему, после него сводка участникам чата.
 	id, p1 := e.join(t, 10, 1, "c1")
 	log := e.pub.take()
-	wantSent(t, log, members+": SummaryChanged{1}", "c1: StateView")
-	st := log[1].event.(call.StateView)
+	wantSent(t, log, "c1: StateView", members+": SummaryChanged{1}")
+	st := log[0].event.(call.StateView)
 	if st.Room.ID != id || st.Self != p1 || st.ForGuest || st.Room.Title != "Группа 10" || len(st.Chat) != 0 {
 		t.Errorf("call.state = %+v", st)
 	}
 
 	_, p2 := e.join(t, 10, 2, "c2")
-	wantSent(t, e.pub.take(), "c1: PeerJoined", members+": SummaryChanged{2}", "c2: StateView")
+	wantSent(t, e.pub.take(), "c1: PeerJoined", "c2: StateView", members+": SummaryChanged{2}")
 
 	// Та же Анна с другой вкладки: старой вкладке и Борису — replaced, затем
 	// peer.joined Борису; новой вкладке — только call.state.
 	_, p1b := e.join(t, 10, 1, "c3")
 	log = e.pub.take()
-	wantSent(t, log, "c1,c2: PeerLeft{replaced}", "c2: PeerJoined", members+": SummaryChanged{2}", "c3: StateView")
+	wantSent(t, log, "c1,c2: PeerLeft{replaced}", "c2: PeerJoined", "c3: StateView", members+": SummaryChanged{2}")
 	if left := log[0].event.(call.PeerLeft); left.Peer.ID != p1 {
 		t.Errorf("replaced peer = %s, want %s", left.Peer.ID, p1)
 	}
@@ -318,15 +318,15 @@ func TestSignalingJoinOtherRoomPreviousFirst(t *testing.T) {
 	idB, _ := e.join(t, 11, 1, "c1")
 	log := e.pub.take()
 	wantSent(t, log,
-		"c1,c2: PeerLeft{left}", members+": SummaryChanged{1}",
-		members+": SummaryChanged{1}", "c1: StateView")
-	if log[0].event.(call.PeerLeft).CallID != idA || log[3].event.(call.StateView).Room.ID != idB {
+		"c1,c2: PeerLeft{left}", "c1: StateView",
+		members+": SummaryChanged{1}", members+": SummaryChanged{1}")
+	if log[0].event.(call.PeerLeft).CallID != idA || log[1].event.(call.StateView).Room.ID != idB {
 		t.Errorf("rooms mixed up: %+v", log)
 	}
-	if s := log[1].event.(call.SummaryChanged); s.ChatID != 10 || s.Summary.CallID != idA {
+	if s := log[2].event.(call.SummaryChanged); s.ChatID != 10 || s.Summary.CallID != idA {
 		t.Errorf("first summary = %+v", s)
 	}
-	if s := log[2].event.(call.SummaryChanged); s.ChatID != 11 {
+	if s := log[3].event.(call.SummaryChanged); s.ChatID != 11 {
 		t.Errorf("second summary = %+v", s)
 	}
 }
@@ -605,6 +605,7 @@ func TestSignalingPublishesOnError(t *testing.T) {
 		call.PeerLeft{CallID: prev, ChatID: 10, Peer: user, Reason: call.LeftByUser},
 		call.CallEnded{CallID: prev, ChatID: 10, Kind: call.KindGroup, Reason: call.EndEnded, Duration: 5 * time.Second, LastUserID: 1, Remaining: []call.Peer{guest}},
 	}}}, call.ErrCallNotFound)
+	rooms.EXPECT().SnapshotByChat(int64(10)).Return(call.Snapshot{}, false)
 
 	_, err := e.sig.JoinGuest(ctxTest, calluc.GuestJoinRequest{CallID: call.ID{8}, PeerID: "p", Name: "Гость", Conn: "g1"})
 	if !errors.Is(err, call.ErrCallNotFound) {
@@ -628,6 +629,7 @@ func TestSignalingDirectHangupBothSides(t *testing.T) {
 		call.PeerLeft{CallID: id, ChatID: 20, Peer: me, Reason: call.LeftByUser},
 		call.CallEnded{CallID: id, ChatID: 20, Kind: call.KindDirect, Reason: call.EndHangup, Duration: time.Minute, LastUserID: 1, Remaining: []call.Peer{peer}},
 	}}, nil)
+	rooms.EXPECT().SnapshotByChat(int64(20)).Return(call.Snapshot{}, false)
 	if err := e.sig.Leave(ctxTest, "c1", id); err != nil {
 		t.Fatal(err)
 	}

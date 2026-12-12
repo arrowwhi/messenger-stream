@@ -194,7 +194,8 @@ func TestCalls_ErrorCodes(t *testing.T) {
 		{call.ErrGuestScreen, dto.ErrForbidden},
 		{call.ErrChatForbidden, dto.ErrForbidden},
 		{call.ErrCallNotActive, dto.ErrBusy},
-		{call.ErrUnavailable, dto.ErrInternal},
+		{call.ErrUnavailable, dto.ErrCallEnded},
+		{call.ErrPeerOverloaded, dto.ErrRateLimited},
 		{errors.New("boom"), dto.ErrInternal},
 	} {
 		calls.setErr(tc.err)
