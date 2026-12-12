@@ -4,8 +4,8 @@
 // доменные события в кадры (Event: события чатов message.new,
 // message.reaction, chat.read, chat.created, chat.updated, chat.removed и
 // звонков call.state, call.peer.*, call.screen, call.chat, call.signal,
-// call.summary, call.ended), состояние комнаты, чат звонка, вызов,
-// завершение, ready, коды ошибок.
+// call.summary, call.ended, call.guest_link), состояние комнаты, чат звонка,
+// вызов, завершение, ready, коды ошибок.
 package converter
 
 import (
@@ -236,6 +236,8 @@ func (c Events) Event(e realtime.Event) (dto.Type, any, error) {
 		return dto.TypeCallSummary, CallSummary(ev.ChatID, ev.Summary), nil
 	case call.Signal:
 		return dto.TypeCallSignal, CallSignal(ev), nil
+	case call.GuestLinkChanged:
+		return dto.TypeCallGuestLink, CallGuestLink(ev), nil
 	case nil:
 		return "", nil, fmt.Errorf("%w: nil", ErrUnknownEvent)
 	default:
@@ -272,6 +274,16 @@ func CallStateView(v call.StateView, publicURL string) dto.CallState {
 	if r.GuestLink != nil && !v.ForGuest {
 		link := httpconv.GuestLink(*r.GuestLink, publicURL)
 		out.GuestLink = &link
+	}
+	return out
+}
+
+// CallGuestLink — call.guest_link; Link = nil — ссылку отозвали.
+func CallGuestLink(ev call.GuestLinkChanged) dto.CallGuestLinkPayload {
+	out := dto.CallGuestLinkPayload{CallID: dto.UUID(ev.CallID)}
+	if ev.Link != nil {
+		link := httpconv.GuestLink(*ev.Link, ev.BaseURL)
+		out.Link = &link
 	}
 	return out
 }

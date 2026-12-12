@@ -1,9 +1,125 @@
+/* Экраны гостя без звонка (проверка, ошибка, итог): по центру окна */
 .page {
   display: flex;
   flex: 1;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: var(--space-4);
   padding: var(--space-6) var(--layout-page-padding);
+}
+
+/* Вход (F2) — как A1: карточка 400 по центру; на мобильном без карточки, сверху */
+.entry {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-6) var(--layout-page-padding);
+}
+
+@media (max-width: 767px) {
+  .entry {
+    align-items: flex-start;
+    background: var(--bg-surface);
+  }
+}
+
+.waiting {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-6);
+}
+
+.spinner {
+  color: var(--accent-solid);
+}
+
+.waitingText {
+  color: var(--text-secondary);
+}
+
+/* Кто в звонке */
+.call {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: calc(-1 * var(--space-2));
+  text-align: center;
+}
+
+.callTitle {
+  font: var(--text-title-m);
+  overflow-wrap: anywhere;
+}
+
+.stack {
+  display: flex;
+  align-items: center;
+  padding: var(--space-1) 0;
+}
+
+/* Аватары внахлёст; обводка цветом фона отделяет соседей */
+.stackAvatar,
+.stackMore {
+  box-shadow: 0 0 0 2px var(--bg-surface);
+}
+
+.stackAvatar + .stackAvatar,
+.stackAvatar + .stackMore {
+  margin-left: calc(-1 * var(--space-2));
+}
+
+.stackMore {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--radius-full);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font: var(--text-small-accent);
+}
+
+.callMeta {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  font: var(--text-body-accent);
+}
+
+.callNames {
+  color: var(--text-secondary);
+  font: var(--text-small);
+  overflow-wrap: anywhere;
+}
+
+.callPlaces {
+  color: var(--text-secondary);
+  font: var(--text-small);
+}
+
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.note {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  margin-top: calc(-1 * var(--space-2));
+  color: var(--text-secondary);
+  font: var(--text-small);
+}
+
+.noteIcon {
+  flex: none;
+  margin-top: 1px;
+}
+
+.submit {
+  margin-top: var(--space-2);
 }

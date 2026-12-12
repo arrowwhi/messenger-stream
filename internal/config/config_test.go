@@ -410,3 +410,19 @@ func TestLoad_RateLimit(t *testing.T) {
 		t.Fatal("too large hops and max keys accepted")
 	}
 }
+
+func TestHTTP_BaseURL(t *testing.T) {
+	for _, tc := range []struct {
+		h    HTTP
+		want string
+	}{
+		{HTTP{Port: "8080", PublicURL: "https://stream.example.com/"}, "https://stream.example.com"},
+		{HTTP{Port: "8080", PublicURL: "https://stream.example.com"}, "https://stream.example.com"},
+		// dev без PUBLIC_URL — всё равно абсолютный адрес.
+		{HTTP{Port: "9090"}, "http://localhost:9090"},
+	} {
+		if got := tc.h.BaseURL(); got != tc.want {
+			t.Errorf("BaseURL(%+v) = %q, want %q", tc.h, got, tc.want)
+		}
+	}
+}

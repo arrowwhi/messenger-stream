@@ -1,9 +1,10 @@
 // Package app собирает зависимости вручную и запускает сервис.
 //
 // Порядок: конфиг → логгер → пул PostgreSQL → миграции → проверки здоровья →
-// репозитории и usecase (auth) с фоновой чисткой сессий → хаб WebSocket →
-// usecase chat и call (события публикует хаб; команды звонков и общий таймер
-// уборки) → лимиты частоты → HTTP-сервер и маршруты.
+// репозитории и usecase (auth) с фоновой чисткой сессий → комнаты звонков и
+// гостевые токены в памяти (с фоновой уборкой токенов) → хаб WebSocket →
+// usecase chat, call и guest (события публикует хаб; команды звонков и общий
+// таймер уборки) → лимиты частоты → HTTP-сервер и маршруты.
 // Остановка: сервер инфраструктуры ловит SIGINT/SIGTERM, дожидается текущих
 // запросов, затем хуками закрывает комнаты звонков (call.ended, call_ended в
 // чаты, не дольше 3 с), WebSocket-соединения и уборку лимитов (всё в пределах
@@ -36,6 +37,7 @@ import (
 	"github.com/arrowwhi/messenger-stream/internal/usecase/auth"
 	calluc "github.com/arrowwhi/messenger-stream/internal/usecase/call"
 	chatuc "github.com/arrowwhi/messenger-stream/internal/usecase/chat"
+	"github.com/arrowwhi/messenger-stream/internal/usecase/guest"
 	"github.com/arrowwhi/messenger-stream/internal/usecase/ice"
 	"github.com/arrowwhi/messenger-stream/web"
 )
@@ -109,6 +111,15 @@ func Run(ctx context.Context, envFile string) error {
 		background.Wait()
 	}()
 
+	// --- звонки: комнаты и гостевые токены в памяти процесса ---
+	callStore := memory.NewCallStore()
+	guestTokens := memory.NewGuestTokenStore()
+	guestSessions, err := guest.NewSessions(guest.SessionsDeps{Rooms: callStore, Tokens: guestTokens})
+	if err != nil {
+		return err
+	}
+	background.Go(func() { runGuestCleanup(bgCtx, guestSessions, guestCleanupInterval) })
+
 	// --- websocket: хаб ---
 	// Захваченные соединения http.Server при остановке не закрывает — это
 	// делает хук остановки hub.Shutdown.
@@ -116,9 +127,10 @@ func Run(ctx context.Context, envFile string) error {
 	hub, err := ws.NewHub(ws.Deps{
 		Auth:      authSvc,
 		Members:   postgres.NewChatMemberRepo(pool),
+		Guests:    ws.GuestAuth(guestSessions),
 		Sessions:  authSvc,
 		Cookies:   cookies,
-		PublicURL: cfg.HTTP.PublicURL,
+		PublicURL: cfg.HTTP.BaseURL(),
 	}, ws.HubConfig{})
 	if err != nil {
 		return err
@@ -136,7 +148,7 @@ func Run(ctx context.Context, envFile string) error {
 	if err != nil {
 		return err
 	}
-	callSvc, signaling, err := newCallService(pool, hub, chatSvc)
+	callSvc, signaling, err := newCallService(pool, callStore, hub, chatSvc)
 	if err != nil {
 		return err
 	}
@@ -145,6 +157,19 @@ func Run(ctx context.Context, envFile string) error {
 	// Общий таймер звонков (освобождение мест после обрыва) — одна горутина;
 	// останавливается хуком signaling.Shutdown или вместе с фоновыми задачами.
 	background.Go(func() { signaling.Run(bgCtx) })
+
+	// --- гости: ссылки и сессии; call.guest_link публикует хаб ---
+	guestSvc, err := guest.NewService(guest.Deps{
+		Rooms:     callStore,
+		Tokens:    guestTokens,
+		Chats:     postgres.NewChatRepo(pool),
+		Members:   postgres.NewChatMemberRepo(pool),
+		Events:    hub,
+		PublicURL: cfg.HTTP.BaseURL(),
+	})
+	if err != nil {
+		return fmt.Errorf("build guest service: %w", err)
+	}
 
 	// --- лимиты частоты ---
 	limits, err := newRateLimits(ctx, cfg.RateLimit)
@@ -183,6 +208,9 @@ func Run(ctx context.Context, envFile string) error {
 			ICE:           iceSvc,
 			Chats:         chatSvc,
 			Calls:         callSvc,
+			Guests:        middleware.GuestAuth(guestSessions),
+			GuestLinks:    guestSvc,
+			GuestAccess:   guestSvc,
 			PublicOrigin:  cfg.HTTP.PublicOrigin,
 			SecureCookies: cookies.Secure,
 			WSSessions:    hub,
@@ -310,6 +338,32 @@ func runSessionCleanup(ctx context.Context, c sessionCleaner, interval time.Dura
 	}
 }
 
+// guestCleanupInterval — как часто убирать токены гостей закрытых комнат. Погасший токен и так не проходит проверку; уборка лишь
+// освобождает память.
+const guestCleanupInterval = time.Minute
+
+// guestCleaner — то, что умеет убирать погасшие токены гостей (guest.Sessions).
+type guestCleaner interface {
+	Cleanup(ctx context.Context) int
+}
+
+// runGuestCleanup убирает погасшие токены гостей раз в interval, пока ctx не
+// отменён.
+func runGuestCleanup(ctx context.Context, c guestCleaner, interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if n := c.Cleanup(ctx); n > 0 {
+				logger.Debug(ctx).Int("deleted", n).Msg("guest tokens cleaned up")
+			}
+		}
+	}
+}
+
 // errUnavailable — обезличенная причина для /ready: отчёт виден снаружи, а
 // текст ошибки драйвера может содержать хост, порт и имя пользователя базы.
 var errUnavailable = errors.New("unavailable")
@@ -344,15 +398,15 @@ func newChatService(pool *postgres.Pool, events realtime.Publisher, calls chatuc
 	return svc, nil
 }
 
-// newCallService собирает звонки: комнаты в памяти (repository/memory),
-// сценарии поверх них и сигнализацию, которая рассылает события через хаб и
+// newCallService собирает звонки: общее на процесс хранилище комнат rooms
+// (его же делят гостевые сценарии), сценарии поверх него и сигнализацию, которая рассылает события через хаб и
 // пишет call_ended в чат через records.
 func newCallService(
-	pool *postgres.Pool, events realtime.Publisher, records call.CallRecorder,
+	pool *postgres.Pool, rooms call.Store, events realtime.Publisher, records call.CallRecorder,
 ) (*calluc.Service, *calluc.Signaling, error) {
 	members := postgres.NewChatMemberRepo(pool)
 	svc, err := calluc.NewService(calluc.Deps{
-		Rooms:   memory.NewCallStore(),
+		Rooms:   rooms,
 		Chats:   postgres.NewChatRepo(pool),
 		Members: members,
 		Users:   postgres.NewUserRepo(pool),

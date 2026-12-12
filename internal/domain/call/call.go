@@ -135,12 +135,14 @@ type GuestLink struct {
 	CreatedAt time.Time
 }
 
-// GuestSession — сессия гостя на один звонок. Сам токен — у гостя; здесь его SHA-256.
+// GuestSession — сессия гостя на один звонок: действует, пока идёт звонок.
+// Сам токен — у гостя; здесь его SHA-256.
 type GuestSession struct {
 	TokenHash [32]byte
 	PeerID    PeerID
 	Name      string
 	CallID    ID
+	CreatedAt time.Time
 }
 
 // NormalizeGuestName обрезает крайние пробелы в имени гостя.

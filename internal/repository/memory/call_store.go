@@ -28,6 +28,9 @@ type CallStore struct {
 	byConn map[call.ConnID]seatKey
 	// byUser — места пользователей (включая удерживаемые); гостей здесь нет.
 	byUser map[int64]seatKey
+	// byLink — комнаты по токену действующей гостевой ссылки
+	// (call_store_guest.go); создаётся при первой ссылке.
+	byLink map[string]call.ID
 }
 
 var _ call.Store = (*CallStore)(nil)
@@ -529,6 +532,7 @@ func (s *CallStore) closeRoom(events []call.Event, r *call.Room, lastUserID int6
 		s.unindex(r.ID, p)
 	}
 	delete(s.rooms, r.ID)
+	s.dropGuestLink(r)
 	if s.byChat[r.ChatID] == r.ID {
 		delete(s.byChat, r.ChatID)
 	}

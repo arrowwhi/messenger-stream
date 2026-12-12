@@ -28,6 +28,8 @@ type API struct {
 	*Users
 	*ICE
 	*Chats
+	*GuestLinks
+	*Guests
 
 	fallback
 }
