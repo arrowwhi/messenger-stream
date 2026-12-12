@@ -900,7 +900,10 @@ type SetReactionRequest struct {
 
 // SystemCallEnded Звонок состоялся и закончился. Одно событие и для личного («Звонок · 12 мин»),
 // и для группового («Звонок завершён · 34 мин») — вид выбирает клиент по типу чата.
-// Автор — кто завершил (в личном — положивший трубку, в группе — вышедший последним).
+// Автор — тот, чей уход или потеря связи закрыли звонок (в личном — положивший
+// трубку или не вернувшийся после обрыва, в группе — последний вышедший или
+// не вернувшийся пользователь); при остановке сервера — один из пользователей,
+// остававшихся в звонке.
 type SystemCallEnded struct {
 	// DurationSec Длительность разговора в секундах (с перехода в active).
 	DurationSec int                  `json:"duration_sec"`
@@ -917,18 +920,24 @@ type SystemCallEndedEvent string
 type SystemCallMissed struct {
 	Event SystemCallMissedEvent `json:"event"`
 
-	// Reason `no_answer` — не ответили за 45 с; `declined` — отклонили;
-	// `cancelled` — звонивший отменил; `busy` — у вызываемого уже был другой
-	// неотвеченный вызов.
+	// Reason `no_answer` — не ответили за 45 с (и вызов, оборванный остановкой
+	// сервера); `declined` — отклонили; `cancelled` — звонивший отменил
+	// (`call.cancel`, `call.leave`), вошёл в другой звонок или оборвался и не
+	// вернулся за 30 с, а также вызов приняли, пока звонивший был без связи,
+	// и он так и не вернулся (разговора не было); `busy` — у вызываемого уже
+	// был другой неотвеченный вызов.
 	Reason SystemCallMissedReason `json:"reason"`
 }
 
 // SystemCallMissedEvent defines model for SystemCallMissed.Event.
 type SystemCallMissedEvent string
 
-// SystemCallMissedReason `no_answer` — не ответили за 45 с; `declined` — отклонили;
-// `cancelled` — звонивший отменил; `busy` — у вызываемого уже был другой
-// неотвеченный вызов.
+// SystemCallMissedReason `no_answer` — не ответили за 45 с (и вызов, оборванный остановкой
+// сервера); `declined` — отклонили; `cancelled` — звонивший отменил
+// (`call.cancel`, `call.leave`), вошёл в другой звонок или оборвался и не
+// вернулся за 30 с, а также вызов приняли, пока звонивший был без связи,
+// и он так и не вернулся (разговора не было); `busy` — у вызываемого уже
+// был другой неотвеченный вызов.
 type SystemCallMissedReason string
 
 // SystemEvent Содержимое системного сообщения (`Message.kind = system`). Текст собирает
