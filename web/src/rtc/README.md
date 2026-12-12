@@ -65,6 +65,9 @@ const engine = createCallEngine({ signaling: callChannel })
   (структурное переиспользование), подписчики зовутся только при реальных изменениях.
   `channel` — `Pick<CallChannel, 'on' | 'onReady' | 'request'>`; тесты — `createCallController.test.ts`
   (подставной канал `testing.ts`, без сети).
+  Движок получает канал через `gateSignaling(callChannel)` и адаптер с `signalingGate`: так
+  `call.state` отменённого вызова (в том числе пришедший раньше `ack`) до движка не доходит —
+  он не подхватывает звонок и не просит микрофон.
 - **Слой** `app/call/CallLayer.tsx` — отдельный чанк, грузится только при `VITE_CALLS_ENABLED=1`
   (`app/call/CallShell.tsx`, условие сворачивается Rollup'ом: при `0` чанка нет). На сессию: движок +
   адаптер, разбор при выходе из аккаунта. Отдаёт каркасу слоты `callStage` / `callBar` через лёгкий

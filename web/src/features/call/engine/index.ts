@@ -8,3 +8,4 @@ export {
   type ChatInfo,
   type GuestLinkApi,
 } from './createCallController'
+export { gateSignaling, type SignalingGate } from './signalingGate'

@@ -1,7 +1,7 @@
 // Адаптер движка: снимок и его стабильность, вход/выход/повторный вход и обрыв на подставной
 // комнате (настоящий движок), личный вызов и входящие на управляемом канале, чат звонка.
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createCallEngine, type CallEngine } from '@/rtc'
 import { connectToRoom } from '@/rtc/dev/memory'
 import { MockRoom, type RoomConn, type RoomServerFrame } from '@/rtc/dev/room'
@@ -11,6 +11,7 @@ import {
   type CallControllerChannel,
   type CallControllerHandle,
 } from './createCallController'
+import { gateSignaling } from './signalingGate'
 import {
   FakeChannel,
   callState,
@@ -224,15 +225,19 @@ describe('групповой звонок', () => {
 type InitialRinging = Parameters<typeof createCallController>[0]['initialRinging']
 
 /** `ready: false` — первый ready прошёл до создания адаптера (как при ленивой загрузке). */
-function directSetup(opts: { initialRinging?: InitialRinging; ready?: boolean } = {}) {
+function directSetup(
+  opts: { initialRinging?: InitialRinging; ready?: boolean; gate?: boolean } = {},
+) {
   const channel = new FakeChannel()
-  const engine = engineOn(channel.asSignaling())
+  const gate = opts.gate ? gateSignaling(channel.asSignaling()) : null
+  const engine = engineOn(gate ? gate.signaling : channel.asSignaling())
   const controller = createCallController({
     engine,
     channel: channel.asAdapterChannel(),
     guestLinks: null,
     resolveChat: (id) => (id === 7 ? { title: 'Олег Ким', kind: 'direct' } : null),
     initialRinging: opts.initialRinging,
+    signalingGate: gate ?? undefined,
   })
   cleanup.push(() => controller.dispose())
   if (opts.ready !== false) channel.ready()
@@ -321,6 +326,52 @@ describe('личный исходящий вызов', () => {
     channel.ack('call.invite', 'c9')
     await settle(1)
     expect(channel.last('call.cancel')?.payload).toEqual({ call_id: 'c9' })
+  })
+
+  it('отмена до ack, затем ack и call.state: движок не входит, микрофон не просим', async () => {
+    const mic = vi.spyOn(fakeDevices, 'getUserMedia')
+    cleanup.push(() => mic.mockRestore())
+    const { channel, engine, controller, phases } = directSetup({ gate: true })
+    controller.actions.invite(7)
+    controller.actions.cancelInvite()
+    channel.ack('call.invite', 'c9')
+    await settle(1)
+    channel.emit('call.state', callState({ call_id: 'c9' }))
+    await settle()
+    expect(engine.store.getState().phase).toBe('idle')
+    expect(mic).not.toHaveBeenCalled()
+    expect(controller.getSnapshot()).toMatchObject({ phase: 'ended', endReason: 'cancelled' })
+    expect(phases).toEqual(['idle', 'ringing', 'ended'])
+    expect(channel.requests.filter((r) => r.type === 'call.cancel')).toHaveLength(1)
+  })
+
+  it('отмена до ack, call.state раньше ack: отмена по call.state, без повтора по ack', async () => {
+    const mic = vi.spyOn(fakeDevices, 'getUserMedia')
+    cleanup.push(() => mic.mockRestore())
+    const { channel, engine, controller } = directSetup({ gate: true })
+    controller.actions.invite(7)
+    controller.actions.cancelInvite()
+    channel.emit('call.state', callState({ call_id: 'c9' }))
+    expect(channel.last('call.cancel')?.payload).toEqual({ call_id: 'c9' })
+    channel.ack('call.invite', 'c9')
+    await settle()
+    expect(engine.store.getState().phase).toBe('idle')
+    expect(mic).not.toHaveBeenCalled()
+    expect(controller.getSnapshot()).toMatchObject({ phase: 'ended', endReason: 'cancelled' })
+    expect(channel.requests.filter((r) => r.type === 'call.cancel')).toHaveLength(1)
+  })
+
+  it('отмена до ack без фильтра канала: звонок не показывается, движок выходит', async () => {
+    const { channel, controller, phases } = directSetup()
+    controller.actions.invite(7)
+    controller.actions.cancelInvite()
+    channel.ack('call.invite', 'c9')
+    await settle(1)
+    channel.emit('call.state', callState({ call_id: 'c9' }))
+    await settle()
+    expect(controller.getSnapshot()).toMatchObject({ phase: 'ended', endReason: 'cancelled' })
+    expect(phases).toEqual(['idle', 'ringing', 'ended'])
+    expect(channel.last('call.leave')?.payload).toEqual({ call_id: 'c9' })
   })
 
   it('ошибка call.invite: тост и снова idle', async () => {
@@ -448,6 +499,23 @@ describe('входящий вызов', () => {
     controller.incoming!.decline('r1')
     expect(channel.last('call.decline')?.payload).toEqual({ call_id: 'r1' })
     expect(controller.incoming!.getSnapshot()).toBeNull()
+  })
+
+  it('ответ на вызов сообщается буферу ранних вызовов (accept и decline)', () => {
+    const channel = new FakeChannel()
+    const answered: string[] = []
+    const controller = createCallController({
+      engine: engineOn(channel.asSignaling()),
+      channel: channel.asAdapterChannel(),
+      guestLinks: null,
+      onRingAnswered: (id) => answered.push(id),
+    })
+    cleanup.push(() => controller.dispose())
+    channel.emit('call.ring', ring('r1', 7))
+    channel.emit('call.ring', ring('r2', 8))
+    controller.incoming!.decline('r1')
+    controller.incoming!.accept('r2')
+    expect(answered).toEqual(['r1', 'r2'])
   })
 })
 

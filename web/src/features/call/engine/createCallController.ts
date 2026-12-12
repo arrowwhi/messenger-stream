@@ -35,6 +35,7 @@ import {
   serverEndReason,
 } from './mapping'
 import { reuse } from './reuse'
+import type { SignalingGate } from './signalingGate'
 
 /**
  * Что адаптеру нужно от канала: `callChannel` из `@/ws` (и для пользователя, и для гостя —
@@ -72,6 +73,14 @@ export interface CallControllerDeps {
   initialRinging?: { ringing: CallRingPayload[]; serverOffsetMs: number }
   /** Часы (тесты); по умолчанию Date.now. */
   now?(): number
+  /** Входящий принят или отклонён этой вкладкой (буфер ранних вызовов его забывает). */
+  onRingAnswered?(callId: string): void
+  /**
+   * Фильтр канала движка (`gateSignaling`): адаптер отсекает им `call.state` отменённых
+   * вызовов, чтобы движок не подхватывал их и не просил микрофон. Без него снимок всё равно
+   * не показывает такой звонок, а движок из него выходит.
+   */
+  signalingGate?: Pick<SignalingGate, 'setFilter'>
 }
 
 export interface CallControllerHandle extends CallController {
@@ -83,6 +92,8 @@ export interface CallControllerHandle extends CallController {
 
 /** Сколько ждать call.state после принятого входящего, мс. */
 const ACCEPT_TIMEOUT_MS = 15_000
+/** Сколько отменённых call_id помнить. */
+const CANCELLED_LIMIT = 20
 /** Чат звонка хранит последние сообщения (PROTOCOL.md §9). */
 const CHAT_LIMIT = 200
 
@@ -160,6 +171,10 @@ class Adapter implements CallControllerHandle {
    * а движок ещё в `idle / ended / failed`. Пока так, движок показывается как `idle`.
    */
   private engineStale = false
+  /** Отменённые личные вызовы: их call.state не показываем и движку не отдаём. */
+  private cancelled = new Set<string>()
+  /** Вызов в этом чате отменён до ack: его call_id ещё неизвестен. */
+  private cancelPendingChat: number | null = null
 
   // Чат звонка и гостевая ссылка — по `call_id`.
   private roomCallId: string | null = null
@@ -185,6 +200,7 @@ class Adapter implements CallControllerHandle {
     this.ch = deps.channel
     this.snap = this.build()
 
+    deps.signalingGate?.setFilter((st) => this.isCancelledState(st))
     const ch = this.ch
     this.unsubs.push(
       this.engine.store.subscribe((st, prev) => this.onEngineState(st, prev)),
@@ -251,6 +267,7 @@ class Adapter implements CallControllerHandle {
     if (this.disposed) return
     this.disposed = true
     for (const off of this.unsubs.splice(0)) off()
+    this.deps.signalingGate?.setFilter(null)
     for (const t of this.ringTimers.values()) clearTimeout(t)
     this.ringTimers.clear()
     if (this.accepting) clearTimeout(this.accepting.timer)
@@ -325,10 +342,13 @@ class Adapter implements CallControllerHandle {
     this.changed()
     this.ch.request('call.invite', { chat_id: chatId }).then(
       (ack) => {
+        if (attempt.cancelled && this.cancelPendingChat === attempt.chatId) {
+          this.cancelPendingChat = null
+        }
         if (!ack.call_id) return
         if (attempt.cancelled) {
           // Отменили, пока ждали ack: вызов уже создан — отменяем его на сервере.
-          this.sendCancel(ack.call_id)
+          this.markCancelled(ack.call_id)
           return
         }
         if (this.outgoing === attempt && attempt.callId === null) {
@@ -337,6 +357,9 @@ class Adapter implements CallControllerHandle {
         }
       },
       (err: unknown) => {
+        if (attempt.cancelled && this.cancelPendingChat === attempt.chatId) {
+          this.cancelPendingChat = null
+        }
         if (this.outgoing !== attempt) return
         this.outgoing = null
         this.changed()
@@ -357,8 +380,41 @@ class Adapter implements CallControllerHandle {
     attempt.cancelled = true
     this.outgoing = null
     this.localEnd = { reason: 'cancelled', callId: attempt.callId }
-    if (attempt.callId) this.sendCancel(attempt.callId)
+    if (attempt.callId) this.markCancelled(attempt.callId)
+    else this.cancelPendingChat = attempt.chatId
     this.changed()
+  }
+
+  /** Вызов отменён: запомнить call_id, привязать к нему итог и отменить на сервере (раз). */
+  private markCancelled(callId: string): void {
+    if (this.cancelled.has(callId)) return
+    this.cancelled.add(callId)
+    if (this.cancelled.size > CANCELLED_LIMIT) {
+      this.cancelled.delete(this.cancelled.values().next().value!)
+    }
+    if (this.localEnd?.reason === 'cancelled' && this.localEnd.callId === null) {
+      this.localEnd = { reason: 'cancelled', callId }
+    }
+    this.sendCancel(callId)
+  }
+
+  /**
+   * `call.state` отменённого вызова. Пока ack не пришёл, call_id неизвестен — тогда это
+   * ещё звонящий `call.state` того чата, где отменили.
+   */
+  private isCancelledState(st: CallState): boolean {
+    return (
+      this.cancelled.has(st.call_id) ||
+      (this.cancelPendingChat === st.chat_id && st.state === 'ringing')
+    )
+  }
+
+  /** Движок всё же оказался в отменённом звонке (без фильтра канала) — выходим. */
+  private leaveCancelledEngineCall(): void {
+    const st = this.engine.store.getState()
+    if (st.callId !== null && this.cancelled.has(st.callId) && ENGINE_BUSY.has(st.phase)) {
+      void this.engine.leave().catch(noop)
+    }
   }
 
   private sendCancel(callId: string): void {
@@ -377,6 +433,7 @@ class Adapter implements CallControllerHandle {
     const view = this.ringing.get(callId)
     if (!view) return
     this.removeRing(callId)
+    this.deps.onRingAnswered?.(callId)
     this.clearAttempt()
     const st = this.engine.store.getState()
     if (!ENGINE_BUSY.has(st.phase)) this.engineStale = true
@@ -407,6 +464,7 @@ class Adapter implements CallControllerHandle {
   private decline(callId: string): void {
     if (!this.ringing.has(callId)) return
     this.removeRing(callId)
+    this.deps.onRingAnswered?.(callId)
     this.ch.request('call.decline', { call_id: callId }).catch(noop)
   }
 
@@ -414,6 +472,7 @@ class Adapter implements CallControllerHandle {
   private clearAttempt(): void {
     this.localEnd = null
     this.engineStale = false
+    this.cancelPendingChat = null
     if (this.outgoing) {
       this.outgoing.cancelled = true
       this.outgoing = null
@@ -533,6 +592,16 @@ class Adapter implements CallControllerHandle {
   // =================== кадры канала ===================
 
   private onCallState(st: CallState): void {
+    if (this.isCancelledState(st)) {
+      // Отменённый вызов: call_id узнали раньше ack — отменяем на сервере, звонок не показываем.
+      if (!this.cancelled.has(st.call_id)) {
+        this.cancelPendingChat = null
+        this.markCancelled(st.call_id)
+      }
+      this.leaveCancelledEngineCall()
+      this.changed()
+      return
+    }
     this.chatId = st.chat_id
     this.kindHint = st.kind
     this.stateTitle = st.title
@@ -640,10 +709,26 @@ class Adapter implements CallControllerHandle {
   // =================== движок ===================
 
   private onEngineState(st: CallStoreState, prev: CallStoreState): void {
+    if (st.callId !== null && this.cancelled.has(st.callId)) {
+      // Движок подхватил отменённый вызов: итог «отменён» остаётся, из звонка выходим.
+      if (ENGINE_BUSY.has(st.phase)) this.leaveCancelledEngineCall()
+      this.changed()
+      return
+    }
     if (st.phase !== prev.phase && ENGINE_BUSY.has(st.phase)) {
       // Движок вошёл в звонок (свой вход или подхваченный call.state) — его состояние актуально.
       this.engineStale = false
-      if (this.localEnd && st.callId !== this.localEnd.callId) this.localEnd = null
+    }
+    // Итог без движка уступает другому звонку движка. Пока callId нет (подхваченный
+    // call.state), неизвестно, тот ли это звонок, — ждём его.
+    if (
+      this.localEnd &&
+      ENGINE_BUSY.has(st.phase) &&
+      st.callId !== null &&
+      st.callId !== prev.callId &&
+      st.callId !== this.localEnd.callId
+    ) {
+      this.localEnd = null
     }
     if (this.accepting && st.callId === this.accepting.callId && ENGINE_BUSY.has(st.phase)) {
       clearTimeout(this.accepting.timer)
@@ -734,7 +819,7 @@ class Adapter implements CallControllerHandle {
       phase = 'ringing'
       // Звонящий уже в комнате (call.state ringing): микрофон и устройства — от движка.
       fromEngine = es.callId !== null && es.callId === this.outgoing.callId
-    } else if (this.engineStale) {
+    } else if (this.engineStale || (es.callId !== null && this.cancelled.has(es.callId))) {
       phase = 'idle'
       fromEngine = false
     } else {
