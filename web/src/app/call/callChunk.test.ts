@@ -1,6 +1,8 @@
-// Код звонка (движок, адаптер, экраны, слой звонка) не попадает в основной бандл: от
-// src/main.tsx до него нет ни одного статического импорта — только import() в CallShell
-// под VITE_CALLS_ENABLED (при `0` Vite вырезает его вместе с чанком; проверяется сборкой).
+// Движок звонка, адаптер и слой звонка не попадают в основной бандл: от src/main.tsx до них
+// нет ни одного статического импорта — только import() в CallShell под VITE_CALLS_ENABLED
+// (при `0` Vite вырезает его вместе с чанком; проверяется сборкой). Экраны звонка
+// (widgets/call, features/call/model) статически тянет гостевая страница /g/:token (Ф10),
+// поэтому здесь не проверяются.
 
 import { describe, expect, it } from 'vitest'
 
@@ -14,10 +16,9 @@ const SOURCES = import.meta.glob<string>('/src/**/*.{ts,tsx}', {
 /** Модули звонка, которые должны грузиться только отдельным чанком. */
 const CALL_CODE = [
   /^\/src\/rtc\//,
-  /^\/src\/features\/call\//,
-  /^\/src\/widgets\/call\//,
-  /^\/src\/pages\/call\//,
+  /^\/src\/features\/call\/engine\//,
   /^\/src\/app\/call\/CallLayer\.tsx$/,
+  /^\/src\/app\/call\/CallSurface\.tsx$/,
 ]
 
 function dirOf(path: string): string {

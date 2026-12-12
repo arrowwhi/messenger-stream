@@ -12,6 +12,8 @@ import { useMountedOpen } from '../lib/useMountedOpen'
 export interface MicGateProps {
   /** Куда входим: нужен для «Войти без микрофона». */
   target: CallJoinTarget
+  /** Подпись кнопки отказа от входа: «Отмена» в чате, «Назад» у гостя (F2). */
+  cancelLabel?: string
 }
 
 type GateStatus = Extract<MicStatus, 'pending' | 'denied' | 'missing'>
@@ -27,7 +29,7 @@ const TITLES: Record<GateStatus, string> = {
  * «микрофон не найден». Десктоп — окно 480, мобильный — полноэкранная страница.
  * Кнопки «Проверить ещё раз» и «Войти без микрофона» зовут действия синхронно.
  */
-export function MicGate({ target }: MicGateProps) {
+export function MicGate({ target, cancelLabel = 'Отмена' }: MicGateProps) {
   const phase = useCallSnapshot((s) => s.phase)
   const status = useCallSnapshot((s) => s.mic.status)
   const actions = useCallActions()
@@ -45,7 +47,7 @@ export function MicGate({ target }: MicGateProps) {
 
   const footer = waiting ? (
     <Button variant="secondary" onClick={cancel}>
-      Отмена
+      {cancelLabel}
     </Button>
   ) : isMobile ? (
     <Button variant="primary" onClick={retry}>
@@ -54,7 +56,7 @@ export function MicGate({ target }: MicGateProps) {
   ) : (
     <>
       <Button variant="secondary" onClick={cancel}>
-        Отмена
+        {cancelLabel}
       </Button>
       <Button variant="primary" onClick={retry}>
         Проверить ещё раз
@@ -124,7 +126,7 @@ export function MicGate({ target }: MicGateProps) {
             </Button>
             {isMobile && (
               <Button variant="text" fullWidth onClick={cancel}>
-                Отмена
+                {cancelLabel}
               </Button>
             )}
           </div>
