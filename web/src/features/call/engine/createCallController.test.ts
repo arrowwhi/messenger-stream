@@ -256,8 +256,9 @@ describe('личный исходящий вызов', () => {
       chatId: 7,
     })
     expect(channel.last('call.invite')?.payload).toEqual({ chat_id: 7 })
-    channel.ack('call.invite', 'c1')
+    // Порядок сервера (PROTOCOL.md §1, §4): call.state {ringing}, затем ack {call_id}.
     channel.emit('call.state', callState()) // звонящий в комнате, state: ringing
+    channel.ack('call.invite', 'c1')
     await settle()
     expect(controller.getSnapshot().phase).toBe('ringing')
     expect(controller.getSnapshot().callId).toBe('c1')
@@ -283,14 +284,124 @@ describe('личный исходящий вызов', () => {
     })
   }
 
-  it('busy до call.state (движок звонка не видел)', async () => {
-    const { channel, controller, phases } = directSetup()
+  it('busy: call.ended раньше ack (движок звонка не видел), ack вызов не воскрешает', async () => {
+    const { channel, engine, controller, phases } = directSetup()
     controller.actions.invite(7)
-    channel.ack('call.invite', 'c1')
-    await settle(1)
+    // Порядок сервера (PROTOCOL.md §4): call.ended {busy}, затем ack {call_id}, call.state нет.
     channel.emit('call.ended', { call_id: 'c1', chat_id: 7, reason: 'busy' })
     expect(controller.getSnapshot()).toMatchObject({ phase: 'ended', endReason: 'busy' })
+    channel.ack('call.invite', 'c1')
+    await settle()
+    expect(controller.getSnapshot()).toMatchObject({ phase: 'ended', endReason: 'busy' })
     expect(phases).toEqual(['idle', 'ringing', 'ended'])
+    expect(engine.store.getState().phase).toBe('idle')
+    expect(channel.last('call.cancel')).toBeUndefined()
+    // Следующий вызов — с чистого листа.
+    controller.actions.invite(7)
+    expect(controller.getSnapshot().phase).toBe('ringing')
+  })
+
+  it('до ack: конец входящего из того же чата — не итог своего вызова', async () => {
+    const { channel, controller } = directSetup()
+    channel.emit('call.ring', ring('r1', 7))
+    controller.actions.invite(7)
+    channel.emit('call.ended', { call_id: 'r1', chat_id: 7, reason: 'cancelled' })
+    expect(controller.incoming!.getSnapshot()).toBeNull()
+    expect(controller.getSnapshot().phase).toBe('ringing')
+    channel.emit('call.ended', { call_id: 'c1', chat_id: 7, reason: 'busy' })
+    expect(controller.getSnapshot()).toMatchObject({ phase: 'ended', endReason: 'busy' })
+  })
+
+  it('до ack: конец звонка в другом чате — не итог своего вызова', async () => {
+    const { channel, controller } = directSetup()
+    controller.actions.invite(7)
+    channel.emit('call.ended', { call_id: 'c0', chat_id: 8, reason: 'hangup' })
+    expect(controller.getSnapshot().phase).toBe('ringing')
+  })
+
+  it('отмена до ack, затем call.ended {busy} и ack: отменять на сервере нечего', async () => {
+    const { channel, controller } = directSetup()
+    controller.actions.invite(7)
+    controller.actions.cancelInvite()
+    channel.emit('call.ended', { call_id: 'c9', chat_id: 7, reason: 'busy' })
+    channel.ack('call.invite', 'c9')
+    await settle()
+    expect(controller.getSnapshot()).toMatchObject({ phase: 'ended', endReason: 'cancelled' })
+    expect(channel.last('call.cancel')).toBeUndefined()
+  })
+
+  it('отменил до ack и позвонил снова: busy отменённого не задевает новый вызов', async () => {
+    const { channel, controller } = directSetup()
+    controller.actions.invite(7)
+    controller.actions.cancelInvite()
+    controller.actions.invite(7)
+    // Ответы — по порядку команд: сначала по отменённому, потом по новому.
+    channel.emit('call.ended', { call_id: 'c9', chat_id: 7, reason: 'busy' })
+    channel.requests.filter((r) => r.type === 'call.invite')[0]!.resolve({ id: 'a', call_id: 'c9' })
+    await settle(1)
+    expect(controller.getSnapshot().phase).toBe('ringing')
+    expect(channel.last('call.cancel')).toBeUndefined()
+    channel.emit('call.ended', { call_id: 'c10', chat_id: 7, reason: 'busy' })
+    expect(controller.getSnapshot()).toMatchObject({ phase: 'ended', endReason: 'busy' })
+  })
+
+  describe('обрыв, пока вызов звонит', () => {
+    async function ringingThenDrop() {
+      const ctx = directSetup()
+      ctx.controller.actions.invite(7)
+      ctx.channel.emit('call.state', callState())
+      ctx.channel.ack('call.invite', 'c1')
+      await until(() => ctx.engine.store.getState().callId === 'c1')
+      ctx.channel.drop()
+      // Неотвеченный вызов в ready.calls не попадает (PROTOCOL.md §2 п. 4, §4).
+      ctx.channel.ready({ calls: [] }, true)
+      await settle()
+      return ctx
+    }
+
+    it('возврат call.join {chat_id}: ringing, затем принятие — active', async () => {
+      const { channel, controller, phases } = await ringingThenDrop()
+      expect(channel.last('call.join')?.payload).toEqual({ chat_id: 7 })
+      expect(controller.getSnapshot()).toMatchObject({ phase: 'ringing', callId: 'c1' })
+      channel.emit(
+        'call.state',
+        callState({ self_peer_id: 'pA2', peers: [peer('pA2', 1, 'Анна')] }),
+      )
+      channel.ack('call.join', 'c1')
+      await settle()
+      expect(controller.getSnapshot()).toMatchObject({ phase: 'ringing', callId: 'c1' })
+      channel.emit('call.peer.joined', { call_id: 'c1', peer: peer('pB', 2, 'Олег Ким') })
+      channel.emit(
+        'call.state',
+        callState({
+          state: 'active',
+          self_peer_id: 'pA2',
+          peers: [peer('pA2', 1, 'Анна'), peer('pB', 2, 'Олег Ким')],
+        }),
+      )
+      await until(() => controller.getSnapshot().phase === 'active')
+      expect(phases).toEqual(['idle', 'ringing', 'active'])
+    })
+
+    it('вызов закончился без нас: call.join → not_found — ended', async () => {
+      const { channel, controller } = await ringingThenDrop()
+      channel.last('call.join')!.reject({ code: 'not_found', message: 'нет звонка' })
+      await until(() => controller.getSnapshot().phase === 'ended')
+      expect(controller.getSnapshot().endReason).toBe('ended')
+    })
+
+    it('вызов закончился, в чате уже звонит чужой: call.join → busy — ended', async () => {
+      const { channel, controller } = await ringingThenDrop()
+      channel.last('call.join')!.reject({ code: 'busy', message: 'занято' })
+      await until(() => controller.getSnapshot().phase === 'ended')
+      expect(controller.getSnapshot().endReason).toBe('ended')
+    })
+
+    it('итог пришёл в новом соединении: call.ended {no_answer}', async () => {
+      const { channel, controller } = await ringingThenDrop()
+      channel.emit('call.ended', { call_id: 'c1', chat_id: 7, reason: 'no_answer' })
+      expect(controller.getSnapshot()).toMatchObject({ phase: 'ended', endReason: 'no_answer' })
+    })
   })
 
   it('разговор завершён (hangup) — «Звонок завершён»', async () => {

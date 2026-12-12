@@ -209,7 +209,7 @@ class Adapter implements CallControllerHandle {
       this.engine.store.subscribe((st, prev) => this.onEngineState(st, prev)),
       this.engine.onEvent((e) => this.onEngineEvent(e)),
       ch.on('call.state', (p) => this.onCallState(p)),
-      ch.on('call.ended', (p) => this.onCallEnded(p.call_id, p.reason)),
+      ch.on('call.ended', (p) => this.onCallEnded(p.call_id, p.chat_id, p.reason)),
       ch.on('call.chat', (p) => this.onChat(p.call_id, p.message)),
       ch.on('call.guest_link', (p) => {
         if (p.call_id !== this.roomCallId) return
@@ -391,14 +391,18 @@ class Adapter implements CallControllerHandle {
   /** Вызов отменён: запомнить call_id, привязать к нему итог и отменить на сервере (раз). */
   private markCancelled(callId: string): void {
     if (this.cancelled.has(callId)) return
-    this.cancelled.add(callId)
-    if (this.cancelled.size > CANCELLED_LIMIT) {
-      this.cancelled.delete(this.cancelled.values().next().value!)
-    }
+    this.rememberCancelled(callId)
     if (this.localEnd?.reason === 'cancelled' && this.localEnd.callId === null) {
       this.localEnd = { reason: 'cancelled', callId }
     }
     this.sendCancel(callId)
+  }
+
+  private rememberCancelled(callId: string): void {
+    this.cancelled.add(callId)
+    if (this.cancelled.size > CANCELLED_LIMIT) {
+      this.cancelled.delete(this.cancelled.values().next().value!)
+    }
   }
 
   /**
@@ -643,12 +647,31 @@ class Adapter implements CallControllerHandle {
     this.rebuildChat()
   }
 
-  private onCallEnded(callId: string, reason: ServerEndReason): void {
-    if (this.ringing.has(callId)) {
+  private onCallEnded(callId: string, chatId: number, reason: ServerEndReason): void {
+    const wasRing = this.ringing.has(callId)
+    if (wasRing) {
       // Входящий снят (в т. ч. answered_elsewhere / declined_elsewhere) — карточка тихо исчезает.
       this.removeRing(callId)
     }
-    if (this.outgoing && this.outgoing.callId === callId) {
+    // Ответ на call.invite приходит последним (PROTOCOL.md §1): `call.ended {busy}` — раньше
+    // `ack {call_id}`. Пока call_id вызова неизвестен, свой вызов узнаём по чату (входящий из
+    // того же чата — не он). Сервер отвечает по порядку команд, поэтому раньше — вызов,
+    // отменённый до ack, и только потом текущий.
+    const byChat = !wasRing && !this.cancelled.has(callId)
+    const pending = byChat ? this.pendingCancels.findIndex((p) => p.chatId === chatId) : -1
+    if (pending >= 0) {
+      // Отменённый до ack вызов уже закончился: по ack отменять нечего.
+      this.pendingCancels.splice(pending, 1)
+      this.rememberCancelled(callId)
+      return
+    }
+    const out = this.outgoing
+    if (
+      out &&
+      (out.callId === callId || (byChat && out.callId === null && out.chatId === chatId))
+    ) {
+      // Запоздалый ack этого вызова его не воскрешает: outgoing уже не эта попытка.
+      out.callId = callId
       this.outgoing = null
       this.localEnd = { reason: serverEndReason(reason), callId }
       this.changed()
@@ -669,9 +692,17 @@ class Adapter implements CallControllerHandle {
     for (const id of [...this.ringing.keys()]) if (!ids.has(id)) this.removeRing(id, false)
     for (const r of ready.ringing) this.addRing(r, false)
     this.incomingChanged()
-    // Исходящий вызов закончился, пока не было связи (его нет среди идущих звонков).
+    // Неотвеченный исходящий в ready.calls не попадает никогда (PROTOCOL.md §2, §4): в него
+    // возвращается движок тем же `call.join {chat_id}`, а закончился ли вызов — скажет ответ
+    // (`call.state` или `error`, движок тогда завершает звонок). Сами снимаем вызов, только
+    // если движок не в нём: тогда вернуть его некому.
     const out = this.outgoing
-    if (out?.callId && !ready.calls.some((c) => c.call_id === out.callId)) {
+    const es = this.engine.store.getState()
+    if (
+      out?.callId &&
+      !ready.calls.some((c) => c.call_id === out.callId) &&
+      !(es.callId === out.callId && ENGINE_BUSY.has(es.phase))
+    ) {
       this.outgoing = null
       this.changed()
     }
