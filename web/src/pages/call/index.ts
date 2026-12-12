@@ -2,5 +2,5 @@
 // (app/call/CallLayer.tsx, Ф11) вместе с CallHost (widgets/call) внутри CallProvider —
 // один раз на всё время сессии: тосты и сброс состояния интерфейса. GuestCallPage на
 // /g/:token после входа гостя подключает задача гостя (Ф10).
-export { CallPage, type CallPageProps } from './CallPage'
+export { CallDialogs, CallPage, type CallPageProps } from './CallPage'
 export { GuestCallPage } from './GuestCallPage'
