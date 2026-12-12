@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { S } from '@/api'
-import { chatPreview } from './preview'
+import { chatAriaLabel, chatPreview } from './preview'
 
 // Флаг звонков задаётся при сборке; в тесте переключаем его через изменяемую обёртку.
 const flags = vi.hoisted(() => ({ calls: false }))
@@ -85,5 +85,27 @@ describe('chatPreview: строки звонков и флаг CALLS_ENABLED', (
   it('звонки выключены: пропущенный звонок — обычная системная строка, не kind missed', () => {
     const preview = chatPreview(chat({ last_message: missed }), ctx)
     expect(preview.kind).toBe('system')
+  })
+})
+
+describe('chatAriaLabel: статус собеседника', () => {
+  const direct = chat({ peer: { id: PEER, login: 'anna', name: 'Анна Смирнова' } })
+  const text = { kind: 'text', text: 'Привет' } as const
+
+  it('в сети', () => {
+    expect(chatAriaLabel(direct, text, null, '14:32', 'в сети')).toBe(
+      'Анна Смирнова, в сети, Привет, 14:32',
+    )
+  })
+
+  it('полная фраза «был(а) в сети …»', () => {
+    expect(chatAriaLabel(direct, text, null, '14:32', 'был(а) в сети 5 минут назад')).toBe(
+      'Анна Смирнова, был(а) в сети 5 минут назад, Привет, 14:32',
+    )
+  })
+
+  it('статус неизвестен — без него', () => {
+    expect(chatAriaLabel(direct, text, null, '14:32')).toBe('Анна Смирнова, Привет, 14:32')
+    expect(chatAriaLabel(direct, text, null, '14:32', '')).toBe('Анна Смирнова, Привет, 14:32')
   })
 })

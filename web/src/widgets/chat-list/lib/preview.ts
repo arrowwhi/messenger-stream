@@ -95,18 +95,19 @@ export function chatTime(chat: S['Chat'], now?: Date): string {
 
 /**
  * Подпись строки для экранного диктора, например
- * «Анна Смирнова, 2 непрочитанных, Вы: Тогда до субботы, 14:32, прочитано».
+ * «Анна Смирнова, был(а) в сети 5 минут назад, 2 непрочитанных, Вы: Тогда до субботы,
+ * 14:32, прочитано».
  */
 export function chatAriaLabel(
   chat: S['Chat'],
   preview: ChatPreview,
   status: 'sent' | 'read' | null,
   time: string,
-  /** Собеседник личного чата в сети. */
-  online = false,
+  /** Статус собеседника личного чата: «в сети», «был(а) в сети …» или пусто. */
+  presence = '',
 ): string {
   const parts = [chatTitle(chat)]
-  if (online) parts.push('в сети')
+  if (presence) parts.push(presence)
   if (chat.unread_count > 0) {
     const n = chat.unread_count
     parts.push(`${n} ${plural(n, 'непрочитанное', 'непрочитанных', 'непрочитанных')}`)

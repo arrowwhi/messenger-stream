@@ -374,6 +374,16 @@ export function BaseSection() {
             </Item>
           ))}
         </Row>
+        <Row label="Был(а) в сети: плашка вместо точки (до 7 суток, от 40 px)">
+          {(['сейчас', '5 мин', '59 мин', '3 ч', '2 д'] as const).map((label) => (
+            <Item key={label} label={label}>
+              <Avatar name="Игорь Лебедев" colorKey="u-igor" size={48} lastSeenLabel={label} />
+            </Item>
+          ))}
+          <Item label="40, 5 мин">
+            <Avatar name="Игорь Лебедев" colorKey="u-igor" lastSeenLabel="5 мин" />
+          </Item>
+        </Row>
       </Demo>
 
       <Demo title="Бейдж, метка, спиннер">
