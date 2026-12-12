@@ -1,6 +1,10 @@
 package call
 
-import "time"
+import (
+	"time"
+
+	"github.com/arrowwhi/messenger-stream/internal/domain/user"
+)
 
 // Snapshot — копия комнаты после операции, без чата. Ничего не делит с
 // комнатой в хранилище: её можно читать без блокировок.
@@ -17,6 +21,10 @@ type Snapshot struct {
 	ScreenPeerID PeerID
 	// GuestLink — копия ссылки; nil — ссылки нет.
 	GuestLink *GuestLink
+	// CallerID, CalleeID, RingExpiresAt — личный вызов (см. Room).
+	CallerID      int64
+	CalleeID      int64
+	RingExpiresAt time.Time
 }
 
 // Summary — сводка звонка для участников чата.
@@ -122,6 +130,13 @@ type ChatMessageAdded struct {
 // CallEnded — комната закрыта и удалена. LastUserID — пользователь, чей уход
 // закрыл комнату (автор системного call_ended в чате); Remaining — места,
 // которые ещё были в комнате (им нужен call.ended).
+//
+// Личный вызов: CallerID и CalleeID — звонящий и вызываемый; Missed — вызов
+// не состоялся (комната закрылась в ringing): в чат пишется call_missed с
+// автором-звонящим, а не call_ended, сводки call.summary нет (её и не было).
+// У вызываемого места в комнате нет — кадр ему шлют по CalleeID;
+// CalleeConn — соединение вызываемого, которое закрыло вызов (call.decline):
+// ему кадр не нужен, остальным его вкладкам — declined_elsewhere.
 type CallEnded struct {
 	CallID     ID
 	ChatID     int64
@@ -130,6 +145,35 @@ type CallEnded struct {
 	Duration   time.Duration
 	LastUserID int64
 	Remaining  []Peer
+	CallerID   int64
+	CalleeID   int64
+	Missed     bool
+	CalleeConn ConnID
+}
+
+// RingStarted — начался личный вызов (call.invite): всем соединениям
+// вызываемого CalleeID — call.ring от From, истекает в ExpiresAt. Комната с
+// местом звонящего уже создана (ringing); участникам чата о ней не
+// сообщается, пока вызов не принят.
+type RingStarted struct {
+	CallID    ID
+	ChatID    int64
+	CallerID  int64
+	CalleeID  int64
+	From      user.User
+	ExpiresAt time.Time
+}
+
+// CallAccepted — вызов принят с соединения Conn вызываемого CalleeID:
+// комната перешла в active (ему предшествует PeerJoined вызываемого).
+// Звонящему — новый call.state, остальным вкладкам вызываемого —
+// call.ended {answered_elsewhere}.
+type CallAccepted struct {
+	CallID   ID
+	ChatID   int64
+	CallerID int64
+	CalleeID int64
+	Conn     ConnID
 }
 
 func (CallStarted) callEvent()      {}
@@ -139,6 +183,8 @@ func (PeerUpdated) callEvent()      {}
 func (ScreenChanged) callEvent()    {}
 func (ChatMessageAdded) callEvent() {}
 func (CallEnded) callEvent()        {}
+func (RingStarted) callEvent()      {}
+func (CallAccepted) callEvent()     {}
 
 // События, у которых есть кадр протокола, — ещё и realtime.Event (маркер
 // RealtimeEvent): сигнализация (usecase call) публикует их как есть.
@@ -162,6 +208,9 @@ func (ChatMessageAdded) RealtimeEvent() {}
 // RealtimeEvent — маркер realtime.Event: call.ended.
 func (CallEnded) RealtimeEvent() {}
 
+// RealtimeEvent — маркер realtime.Event: call.ring.
+func (RingStarted) RealtimeEvent() {}
+
 // JoinInput — вход пользователя в комнату чата. Kind и Title нужны, только
 // если комната создаётся; NewCallID — её идентификатор. Peer — новое место
 // (ID, UserID, Name, ConnID, состояние микрофона); JoinedAt ставит хранилище.
@@ -172,4 +221,18 @@ type JoinInput struct {
 	Peer      Peer
 	Now       time.Time
 	NewCallID ID
+}
+
+// InviteInput — личный вызов (call.invite) в чате ChatID: Peer — место
+// звонящего (как в JoinInput), CalleeID — вызываемый, From — профиль
+// звонящего для call.ring, RingExpiresAt — срок вызова, NewCallID —
+// идентификатор комнаты.
+type InviteInput struct {
+	ChatID        int64
+	CalleeID      int64
+	Peer          Peer
+	From          user.User
+	Now           time.Time
+	RingExpiresAt time.Time
+	NewCallID     ID
 }
