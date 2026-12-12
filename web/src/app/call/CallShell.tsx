@@ -12,6 +12,9 @@ const loadCallLayer =
     ? () => import('./CallLayer').then((m) => m.CallLayer)
     : null
 
+/** Повтор загрузки чанка после ошибки, мс. */
+const RETRY_MS = 15_000
+
 /**
  * Каркас приложения со звонком. Слой звонка (движок, адаптер, экраны) грузится сразу
  * после входа, а не по нажатию: вход в звонок должен остаться синхронным в обработчике
@@ -26,16 +29,36 @@ export function CallShell(props: CallShellProps) {
   const [Layer, setLayer] = useState<ComponentType | null>(null)
 
   useEffect(() => {
-    if (!loadCallLayer) return
+    const load = loadCallLayer
+    if (!load) return
     let active = true
-    loadCallLayer().then(
-      (component) => {
-        if (active) setLayer(() => component)
-      },
-      (err: unknown) => console.error('call layer failed to load', err),
-    )
+    let loading = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const attempt = () => {
+      if (!active || loading) return
+      loading = true
+      clearTimeout(timer)
+      load().then(
+        (component) => {
+          loading = false
+          if (!active) return
+          useCallEntry.setState({ loadFailed: false, retryLoad: null })
+          setLayer(() => component)
+        },
+        (err: unknown) => {
+          loading = false
+          if (!active) return
+          console.error('call layer failed to load', err)
+          useCallEntry.setState({ loadFailed: true, retryLoad: attempt })
+          timer = setTimeout(attempt, RETRY_MS)
+        },
+      )
+    }
+    attempt()
     return () => {
       active = false
+      clearTimeout(timer)
+      useCallEntry.setState({ loadFailed: false, retryLoad: null })
     }
   }, [])
 

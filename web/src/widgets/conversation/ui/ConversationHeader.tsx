@@ -60,12 +60,23 @@ export function ConversationHeader({ chat, meId }: ConversationHeaderProps) {
  */
 function CallButton({ chat }: { chat: S['Chat'] }) {
   const ready = useCallEntry((s) => s.ready)
+  const loadFailed = useCallEntry((s) => s.loadFailed)
+  const retryLoad = useCallEntry((s) => s.retryLoad)
   const busy = useCallEntry((s) => s.busy)
   const callChatId = useCallEntry((s) => s.chatId)
   const start = useCallEntry((s) => s.start)
   const expand = useCallEntry((s) => s.expand)
   const direct = chat.type === 'direct'
 
+  if (!ready && loadFailed) {
+    return (
+      <IconButton
+        icon="phone"
+        label="Звонки не загрузились. Нажмите, чтобы повторить"
+        onClick={() => retryLoad?.()}
+      />
+    )
+  }
   if (busy && callChatId === chat.id) {
     return <IconButton icon="phone" label="Развернуть звонок" onClick={() => expand?.()} />
   }

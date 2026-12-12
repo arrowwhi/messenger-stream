@@ -8,6 +8,12 @@ import { create } from 'zustand'
 export interface CallEntryState {
   /** Слой звонка загружен: кнопка звонка активна. */
   ready: boolean
+  /**
+   * Слой звонка не загрузился (сеть): кнопка активна и по нажатию грузит его снова
+   * (повтор идёт и сам, по таймеру).
+   */
+  loadFailed: boolean
+  retryLoad: (() => void) | null
   /** Чат текущего звонка (вход, вызов, разговор); null — звонка нет. */
   chatId: number | null
   /** Пользователь в звонке или входит в него (кнопка в другом чате неактивна). */
@@ -28,6 +34,8 @@ export interface CallEntryState {
 
 const INITIAL: CallEntryState = {
   ready: false,
+  loadFailed: false,
+  retryLoad: null,
   chatId: null,
   busy: false,
   start: null,
@@ -39,7 +47,11 @@ const INITIAL: CallEntryState = {
 
 export const useCallEntry = create<CallEntryState>()(() => ({ ...INITIAL }))
 
-/** Слой звонка размонтирован (выход из аккаунта): всё к начальному состоянию. */
+/**
+ * Слой звонка размонтирован (выход из аккаунта): всё к начальному состоянию. Состояние
+ * загрузки чанка ведёт CallShell, его не трогаем.
+ */
 export function resetCallEntry(): void {
-  useCallEntry.setState({ ...INITIAL })
+  const { loadFailed, retryLoad } = useCallEntry.getState()
+  useCallEntry.setState({ ...INITIAL, loadFailed, retryLoad })
 }

@@ -30,6 +30,14 @@ export function startRingBuffer(): () => void {
   }
 }
 
+/**
+ * Вызов принят или отклонён этой вкладкой: из буфера его убираем, иначе при новом монтировании
+ * слоя (StrictMode, повторный вход) отвеченный вызов вернулся бы карточкой.
+ */
+export function forgetRinging(callId: string): void {
+  ringing.delete(callId)
+}
+
 /** Что успело прийти: входящие и смещение часов сервера (server_time − Date.now()), мс. */
 export function bufferedRinging(): { ringing: CallRingPayload[]; serverOffsetMs: number } {
   return { ringing: [...ringing.values()], serverOffsetMs }
