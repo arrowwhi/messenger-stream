@@ -1,9 +1,12 @@
 // Тексты системных сообщений (api/schemas/SystemEvent.yaml, DESIGN.md §2.2 «Системное
 // сообщение»). Один источник текстов для превью в списке чатов и для ленты переписки.
 //
-// Действующее лицо — `Message.author_id`. Имена не склоняются (их форма неизвестна), а
-// глагол у чужих имён — с «(а)», как «Вас пригласил(а) Анна» в DESIGN.md A2: род
-// пользователя нигде не хранится. Текущий пользователь — «Вы» / «вас» / «вам».
+// Действующее лицо — `Message.author_id`. Род пользователя нигде не хранится, а форма имени
+// неизвестна, поэтому имена не склоняются и пол не угадывается: имя всегда в именительном
+// падеже и стоит подлежащим («Иван теперь в группе»), после тире («Новый владелец группы —
+// Иван») или после двоеточия («Из группы удалили: Иван»). Глагол прошедшего времени — только
+// при «Вы» («Вы создали группу») или в неопределённо-личной форме («удалили»). В чужих
+// действиях имя действующего лица намеренно опускается. Текущий пользователь — «Вы» / «Вас».
 
 import type { S } from '@/api'
 
@@ -45,26 +48,32 @@ export function systemEventText(message: SystemMessage, ctx: SystemTextContext):
 
   const isMe = (id: number) => ctx.meId !== null && id === ctx.meId
   const name = (id: number) => ctx.nameOf(id) ?? UNKNOWN_NAME
-  /** Объект действия в винительном падеже: «вас» для меня. */
-  const whom = (id: number) => (isMe(id) ? 'вас' : name(id))
   const actorIsMe = isMe(message.author_id)
-  const actor = actorIsMe ? 'Вы' : name(message.author_id)
-  /** Глагол прошедшего времени: «создали» для «Вы», «создал(а)» для остальных. */
-  const verb = (stem: string) => (actorIsMe ? `${stem}и` : `${stem}(а)`)
 
   switch (event.event) {
     case 'group_created':
-      return `${actor} ${verb('создал')} группу`
-    case 'members_added':
-      return `${actor} ${verb('добавил')} ${joinNames(event.user_ids.map(whom))}`
+      return actorIsMe ? 'Вы создали группу' : `Создатель группы — ${name(message.author_id)}`
+    case 'members_added': {
+      if (actorIsMe) return `Вы добавили в группу: ${joinNames(event.user_ids.map(name))}`
+      // «Вы» — первым, остальные в исходном порядке.
+      const others = event.user_ids.filter((id) => !isMe(id)).map(name)
+      const subjects = others.length < event.user_ids.length ? ['Вы', ...others] : others
+      return `${joinNames(subjects)} теперь в группе`
+    }
     case 'member_removed':
-      return `${actor} ${verb('удалил')} ${whom(event.user_id)}`
+      if (actorIsMe) return `Вы удалили из группы: ${name(event.user_id)}`
+      if (isMe(event.user_id)) return 'Вас удалили из группы'
+      return `Из группы удалили: ${name(event.user_id)}`
     case 'member_left':
-      return `${actor} ${verb('покинул')} группу`
+      return actorIsMe ? 'Вы вышли из группы' : `${name(message.author_id)} больше не в группе`
     case 'group_renamed':
-      return `${actor} ${verb('переименовал')} группу в «${event.title}»`
+      return actorIsMe
+        ? `Вы переименовали группу в «${event.title}»`
+        : `Новое название группы — «${event.title}»`
     case 'owner_changed':
-      return `${actor} ${verb('передал')} группу ${isMe(event.user_id) ? 'вам' : name(event.user_id)}`
+      if (actorIsMe) return `Вы передали группу. Новый владелец — ${name(event.user_id)}`
+      if (isMe(event.user_id)) return 'Вы теперь владелец группы'
+      return `Новый владелец группы — ${name(event.user_id)}`
     case 'call_ended': {
       const duration = formatCallDuration(event.duration_sec)
       return ctx.chatType === 'group' ? `Звонок завершён · ${duration}` : `Звонок · ${duration}`
