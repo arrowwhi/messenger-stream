@@ -31,7 +31,12 @@ export function GuestFlowView({ token, deps }: GuestFlowViewProps) {
     case 'checking':
       return <Waiting label="Проверяем ссылку" />
     case 'connecting':
-      return <Waiting label="Подключаемся к звонку" />
+      // Связи нет, клиент переподключается: ждём (до таймаута модели), но даём уйти.
+      return state.lost ? (
+        <Waiting label="Нет связи, пробуем снова" onBack={() => flow.back()} />
+      ) : (
+        <Waiting label="Подключаемся к звонку" />
+      )
     case 'entry':
       return (
         <div className={styles.entry}>
@@ -63,13 +68,18 @@ export function GuestFlowView({ token, deps }: GuestFlowViewProps) {
   }
 }
 
-function Waiting({ label }: { label: string }) {
+function Waiting({ label, onBack }: { label: string; onBack?: () => void }) {
   return (
     <div className={styles.page} aria-busy="true">
       <div className={styles.waiting}>
         <Logo size="l" />
         <Spinner size={32} label={label} className={styles.spinner} />
         <p className={styles.waitingText}>{label}…</p>
+        {onBack && (
+          <Button variant="secondary" iconLeft="arrowLeft" onClick={onBack}>
+            Назад
+          </Button>
+        )}
       </div>
     </div>
   )

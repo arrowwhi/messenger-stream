@@ -3,6 +3,7 @@
 
 export { createGuestCallController, guestCallSnapshot } from './controller'
 export {
+  CONNECT_TIMEOUT_MS,
   DEFAULT_RETRY_AFTER_S,
   GuestFlow,
   type GuestCallInput,

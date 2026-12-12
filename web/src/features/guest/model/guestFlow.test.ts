@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '@/api'
-import { GuestFlow } from './guestFlow'
+import { CONNECT_TIMEOUT_MS, GuestFlow } from './guestFlow'
 import { PREVIEW, SESSION, fakeDeps, flush, type FakeDeps } from './testing'
 import type { GuestFlowState } from './types'
 
@@ -34,7 +34,16 @@ afterEach(() => {
   flow?.stop()
   flow = null
   vi.restoreAllMocks()
+  vi.useRealTimers()
 })
+
+/** Проверка → форма → сессия: модель ждёт `ready` на `/ws/guest`. */
+async function submitAndWait(f: GuestFlow, name = 'Катя') {
+  f.start()
+  await flush()
+  f.submit(name)
+  await flush()
+}
 
 describe('GuestFlow: проверка ссылки', () => {
   it('рабочая ссылка — форма входа с превью', async () => {
@@ -285,6 +294,92 @@ describe('GuestFlow: звонок и его конец', () => {
     await enterCall(flow, deps)
     deps.ws.setStatus({ kind: 'reconnecting', attempt: 1, nextAt: null })
     expect(kind(flow)).toBe('call')
+  })
+})
+
+describe('GuestFlow: нет связи до ready', () => {
+  it.each([
+    ['reconnecting', { kind: 'reconnecting', attempt: 1, nextAt: null }],
+    ['offline', { kind: 'offline' }],
+  ] as const)(
+    '%s — «нет связи», по таймауту ошибка, «Повторить» со старым токеном',
+    async (_, lost) => {
+      vi.useFakeTimers()
+      const { deps, flow } = setup()
+      await submitAndWait(flow)
+      expect(flow.getState()).toEqual({ kind: 'connecting', lost: false })
+
+      deps.ws.setStatus(lost)
+      expect(flow.getState()).toEqual({ kind: 'connecting', lost: true })
+      vi.advanceTimersByTime(CONNECT_TIMEOUT_MS - 1)
+      expect(kind(flow)).toBe('connecting')
+      vi.advanceTimersByTime(1)
+      expect(flow.getState()).toEqual({ kind: 'error', error: 'network', retryAt: null })
+      expect(deps.ws.disconnect).toHaveBeenCalled()
+      expect(deps.controllers[0]!.dispose).toHaveBeenCalled()
+      expect(deps.memory.has(KEY)).toBe(true)
+
+      flow.retry()
+      expect(flow.getState()).toEqual({ kind: 'connecting', lost: false })
+      expect(deps.ws.connectGuest).toHaveBeenCalledTimes(2)
+      expect(deps.ws.connectGuest).toHaveBeenLastCalledWith(SESSION.guest_token)
+      expect(deps.createSession).toHaveBeenCalledTimes(1)
+      await flush()
+      deps.ws.setStatus({ kind: 'open' })
+      expect(kind(flow)).toBe('call')
+    },
+  )
+
+  it('связь вернулась — снова «подключаемся», потом звонок', async () => {
+    const { deps, flow } = setup()
+    await submitAndWait(flow)
+    deps.ws.setStatus({ kind: 'reconnecting', attempt: 2, nextAt: 5 })
+    expect(flow.getState()).toEqual({ kind: 'connecting', lost: true })
+    deps.ws.setStatus({ kind: 'connecting' })
+    expect(flow.getState()).toEqual({ kind: 'connecting', lost: false })
+    deps.ws.setStatus({ kind: 'open' })
+    expect(kind(flow)).toBe('call')
+  })
+
+  it('«Назад» без связи — соединение закрыто, сессия забыта, форма с тем же именем', async () => {
+    const { deps, flow } = setup()
+    await submitAndWait(flow, 'Катя')
+    deps.ws.setStatus({ kind: 'offline' })
+    flow.back()
+    expect(deps.ws.disconnect).toHaveBeenCalled()
+    expect(deps.controllers[0]!.dispose).toHaveBeenCalled()
+    expect(deps.memory.has(KEY)).toBe(false)
+    await flush()
+    expect(flow.getState()).toMatchObject({ kind: 'entry', name: 'Катя' })
+  })
+
+  it('после входа в звонок таймаут не срабатывает', async () => {
+    vi.useFakeTimers()
+    const { deps, flow } = setup()
+    await enterCall(flow, deps)
+    vi.advanceTimersByTime(CONNECT_TIMEOUT_MS * 2)
+    expect(kind(flow)).toBe('call')
+  })
+
+  it('сбой контроллера — «Повторить» возвращает в ту же сессию, а не к форме', async () => {
+    const { deps, flow } = setup()
+    const create = deps.createController
+    deps.createController = vi.fn<typeof create>().mockRejectedValueOnce(new Error('chunk'))
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    await submitAndWait(flow)
+    expect(flow.getState()).toEqual({ kind: 'error', error: 'failed', retryAt: null })
+    expect(deps.memory.has(KEY)).toBe(true)
+
+    vi.mocked(deps.createController).mockImplementation(create)
+    deps.preview.mockClear()
+    flow.retry()
+    expect(kind(flow)).toBe('connecting')
+    expect(deps.ws.connectGuest).toHaveBeenLastCalledWith(SESSION.guest_token)
+    await flush()
+    deps.ws.setStatus({ kind: 'open' })
+    expect(kind(flow)).toBe('call')
+    expect(deps.preview).not.toHaveBeenCalled()
+    expect(deps.createSession).toHaveBeenCalledTimes(1)
   })
 })
 

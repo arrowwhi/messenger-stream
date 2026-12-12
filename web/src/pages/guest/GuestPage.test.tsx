@@ -165,6 +165,21 @@ describe('GuestPage: звонок', () => {
     expect(deps.memory.size).toBe(0)
   })
 
+  it('нет связи до ready — «Назад» возвращает к форме, по таймауту «Повторить»', async () => {
+    const user = userEvent.setup()
+    const deps = setup()
+    await user.type(await screen.findByLabelText('Ваше имя'), 'Катя{Enter}')
+    await screen.findByRole('status', { name: 'Подключаемся к звонку' })
+    expect(screen.queryByRole('button', { name: 'Назад' })).toBeNull()
+    act(() => deps.ws.setStatus({ kind: 'reconnecting', attempt: 1, nextAt: null }))
+    await screen.findByRole('status', { name: 'Нет связи, пробуем снова' })
+    await user.click(screen.getByRole('button', { name: 'Назад' }))
+    const field = await screen.findByLabelText('Ваше имя')
+    expect((field as HTMLInputElement).value).toBe('Катя')
+    expect(deps.ws.disconnect).toHaveBeenCalled()
+    expect(deps.memory.size).toBe(0)
+  })
+
   it('вытеснен другой вкладкой (4409) — понятное сообщение и возврат', async () => {
     const user = userEvent.setup()
     const deps = setup((d) => withMockController(d, 10))
