@@ -69,7 +69,6 @@ Vite проксирует `/api`, `/ws`, `/healthz` и `/ready` на `:8080`, п
 | `make mocks` | перегенерировать моки портов для unit-тестов (`go generate`) |
 | `make gen` / `make gen-check` | перегенерировать код из `api/` (Go и TypeScript) / проверить, что он актуален (CI) |
 | `make api-lint` | линт спецификаций (Redocly, AsyncAPI CLI) |
-| `make e2e` | сквозные тесты Playwright на локальном стенде (нужен Docker; только вручную) |
 | `make help` | список всех целей |
 | `make e2e` | сквозные тесты Playwright с нуля: сборки, стенд в Docker, прогон, уборка (только вручную, [`e2e/README.md`](e2e/README.md)) |
 | `make e2e-stand` / `make e2e-clean` | поднять / убрать стенд e2e отдельно |
