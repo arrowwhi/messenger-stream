@@ -31,11 +31,15 @@ export type CallClientFrame =
   | ClientCallScreenStart
   | ClientCallScreenStop
 
-/** Эфемерные кадры (`send`, без ответа). */
+/** Эфемерные кадры (`send`, без ответа). Движок шлёт так только `call.media`. */
 export type CallSendFrame = ClientCallSignal | ClientCallMedia
 
-/** Команды с ответом (`request`). */
-export type CallRequestType = 'call.join' | 'call.leave' | 'call.screen.start' | 'call.screen.stop'
+/**
+ * Команды с ответом (`request`). `call.signal` тоже идёт командой с `id` (PROTOCOL §6):
+ * отказ `rate_limited` движок повторяет (`signalQueue.ts`).
+ */
+export type CallRequestType =
+  'call.join' | 'call.leave' | 'call.signal' | 'call.screen.start' | 'call.screen.stop'
 
 export type CallClientPayload<T extends CallClientFrame['type']> = Extract<
   CallClientFrame,
@@ -82,11 +86,7 @@ export interface SignalingChannel {
    * подписка идёт через типизированный `listen()`.
    */
   on(type: CallServerType, handler: AnyPayloadHandler): () => void
-  /**
-   * Эфемерный кадр без очереди: `false` — соединения нет, кадр не ушёл. Потерянные
-   * описания и кандидаты движок восполняет сам: после возврата канала он входит заново и
-   * шлёт новый offer по каждому соединению (в SDP — все собранные кандидаты).
-   */
+  /** Эфемерный кадр без очереди (`call.media`): `false` — соединения нет, кадр не ушёл. */
   send(frame: CallSendFrame): boolean
   /**
    * Команда с `id` и ожиданием `ack`. Ошибка сервера — reject объектом с полями
@@ -94,6 +94,11 @@ export interface SignalingChannel {
    */
   request(type: 'call.join', payload: CallClientPayload<'call.join'>): Promise<AckPayload>
   request(type: 'call.leave', payload: CallClientPayload<'call.leave'>): Promise<AckPayload>
+  /**
+   * Сигнал WebRTC. Потерянные при обрыве описания и кандидаты движок восполняет сам: после
+   * возврата канала он входит заново и шлёт новый offer по каждому соединению.
+   */
+  request(type: 'call.signal', payload: CallClientPayload<'call.signal'>): Promise<AckPayload>
   request(
     type: 'call.screen.start',
     payload: CallClientPayload<'call.screen.start'>,

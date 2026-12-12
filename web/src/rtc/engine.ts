@@ -17,6 +17,7 @@ import {
 } from './media'
 import { REPLACEMENT_HOLD_MS, ReplacementBook } from './negotiation'
 import { type LinkCounters, PeerLink, newCounters } from './peerLink'
+import { SignalQueue } from './signalQueue'
 import { type SignalingChannel, isOpenStatus, listen, signalingErrorCode } from './signaling'
 import {
   SpeakingDetector,
@@ -66,7 +67,12 @@ export interface CallEngineDeps {
 export interface CallEngineDebug {
   readonly counters: LinkCounters & {
     joins: number
+    /** Сигналы, не доставленные серверу (обрыв, ошибка): восполняются новым offer. */
     signalsUnsent: number
+    /** Повторы `call.signal` после `rate_limited`. */
+    signalRetries: number
+    /** Повторы исчерпаны: очередь адресата сброшена, ему отправлен новый offer. */
+    signalGiveUps: number
     ticks: number
     tickMs: number
     statsMs: number
@@ -185,6 +191,7 @@ class Engine implements CallEngine {
   private readonly counters: CallEngineDebug['counters']
   private readonly listeners = new Set<(e: CallEngineEvent) => void>()
   private readonly unsubs: (() => void)[] = []
+  private readonly signals: SignalQueue
 
   private target: JoinTarget | null = null
   /** Цель последнего входа — для `rejoin()` из `ended` (сам `target` обнуляется при завершении). */
@@ -238,10 +245,34 @@ class Engine implements CallEngine {
       ...newCounters(),
       joins: 0,
       signalsUnsent: 0,
+      signalRetries: 0,
+      signalGiveUps: 0,
       ticks: 0,
       tickMs: 0,
       statsMs: 0,
     }
+    this.signals = new SignalQueue({
+      send: (sg) =>
+        this.sig.request('call.signal', {
+          call_id: sg.callId,
+          to_peer_id: sg.to,
+          kind: sg.kind,
+          data: sg.data,
+        }),
+      onRetry: () => this.counters.signalRetries++,
+      // Не дошло (обрыв, ошибка): после возврата канала движок входит заново и шлёт новый
+      // offer по каждому соединению — он и восполнит потерянные описания и кандидаты.
+      onDropped: (sg, code) => {
+        this.counters.signalsUnsent++
+        this.log(`signal ${sg.kind} to ${sg.to} not delivered: ${code ?? 'no connection'}`)
+      },
+      // Адресат так и не принял сигнал: что-то из согласования потеряно — предлагаем заново.
+      onGiveUp: (to) => {
+        this.counters.signalGiveUps++
+        this.links.get(to)?.reoffer()
+      },
+      log: (m) => this.log(m),
+    })
     this.store.setState({ output: { supported: supportsSinkId(), devices: [], selectedId: null } })
 
     const s = this.sig
@@ -659,6 +690,9 @@ class Engine implements CallEngine {
     const newSelf = st.self_peer_id !== this.selfPeerId
     this.rejoinPending = false
     if (newSelf && this.selfPeerId) this.previousSelfIds.add(this.selfPeerId)
+    // Сигналы, поставленные от прежнего места, сервер уже не примет; соединения
+    // пересогласуются от нового `peer_id`.
+    if (newSelf) this.signals.reset()
     this.callId = st.call_id
     this.selfPeerId = st.self_peer_id
     this.selfInfo = st.peers.find((p) => p.peer_id === st.self_peer_id) ?? null
@@ -854,6 +888,7 @@ class Engine implements CallEngine {
       if (link) {
         this.log(`reassigning connection ${matched} -> ${from}`)
         this.links.delete(matched)
+        this.signals.drop(matched)
         link.rekey(from)
         this.links.set(from, link)
         const old = this.peers.get(matched)
@@ -934,13 +969,7 @@ class Engine implements CallEngine {
       iceServers: servers,
       sendSignal: (to, kind, data) => {
         if (!this.callId) return
-        const sent = this.sig.send({
-          type: 'call.signal',
-          payload: { call_id: this.callId, to_peer_id: to, kind, data },
-        })
-        // Не ушло (обрыв): после возврата канала движок входит заново и шлёт новый offer
-        // по каждому соединению — он и восполнит потерянные описания и кандидаты.
-        if (!sent) this.counters.signalsUnsent++
+        this.signals.enqueue({ callId: this.callId, to, kind, data })
       },
       localTracks: () => ({ audio: this.micTrack, video: this.screenTrack }),
       onRemoteAudio: (l, stream) => {
@@ -967,6 +996,7 @@ class Engine implements CallEngine {
     const link = this.links.get(key)
     if (!link) return
     this.links.delete(key)
+    this.signals.drop(key)
     link.close()
   }
 
@@ -1358,6 +1388,7 @@ class Engine implements CallEngine {
     this.screenResuming = false
     this.stopTimer()
     this.closeAllLinks()
+    this.signals.reset()
     for (const t of this.replacementTimers.values()) clearTimeout(t)
     this.replacementTimers.clear()
     this.replacements.clear()
