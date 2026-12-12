@@ -1,6 +1,9 @@
 package call
 
-import "errors"
+import (
+	"context"
+	"errors"
+)
 
 // Гостевой доступ к звонку (api/PROTOCOL.md §5.4, §8). Ссылка живёт в
 // комнате (Room.GuestLink) и гаснет вместе с ней; сессии гостей хранятся
@@ -59,6 +62,40 @@ type GuestTokenStore interface {
 	RevokeCall(callID ID) int
 	// CallIDs — звонки, у которых есть сессии (для уборки закрытых комнат).
 	CallIDs() []ID
+}
+
+// Порты гостей для сигнализации звонков (usecase call.Signaling).
+
+// GuestRevoker гасит токены гостей (GuestTokenStore): гость сам вышел из
+// звонка (RevokePeer) или звонок закончился (RevokeCall). HasPeer — у места
+// есть действующая сессия: соединение, прошедшее guest.auth до гашения
+// токена, не должно войти в комнату после него.
+type GuestRevoker interface {
+	HasPeer(peer PeerID) bool
+	RevokePeer(peer PeerID) bool
+	RevokeCall(callID ID) int
+}
+
+// GuestConns закрывает соединения гостей (хаб WebSocket) так же, как при
+// погасшем токене (4401): после кадров, уже поставленных в их очереди, и
+// после ответа на команду, которую соединение выполняет в этот момент.
+// Новые кадры этим соединениям после вызова не ставятся. Методы не
+// блокируются и не обращаются к сети.
+type GuestConns interface {
+	// CloseGuestPeer — соединение гостя с местом peer.
+	CloseGuestPeer(ctx context.Context, peer PeerID)
+	// CloseGuestCall — соединения всех гостей звонка callID (и вошедших в
+	// комнату, и ещё не вошедших).
+	CloseGuestCall(ctx context.Context, callID ID)
+}
+
+// GuestLinkPublisher рассылает текущую гостевую ссылку комнаты callID
+// пользователям в звонке (call.guest_link {link | null}); baseURL — внешний
+// адрес сервиса для полного адреса ссылки. Реализует сигнализация звонков:
+// рассылка идёт под той же блокировкой, что и вход в комнату, поэтому
+// последний кадр со ссылкой у каждого пользователя в звонке — актуальный.
+type GuestLinkPublisher interface {
+	PublishGuestLink(ctx context.Context, callID ID, baseURL string)
 }
 
 // GuestLinkChanged — гостевую ссылку комнаты создали или отозвали (Link nil):

@@ -9,17 +9,14 @@ import (
 	"fmt"
 	"io"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/arrowwhi/messenger-stream/internal/domain/call"
 	"github.com/arrowwhi/messenger-stream/internal/domain/chat"
-	"github.com/arrowwhi/messenger-stream/internal/domain/realtime"
 	"github.com/arrowwhi/messenger-stream/internal/domain/user"
 )
 
-//go:generate go run go.uber.org/mock/mockgen@v0.6.0 -destination=mocks/ports.go -package=mocks github.com/arrowwhi/messenger-stream/internal/domain/call GuestRooms,GuestTokenStore,ChatReader,MemberReader
-//go:generate go run go.uber.org/mock/mockgen@v0.6.0 -destination=mocks/realtime.go -package=mocks github.com/arrowwhi/messenger-stream/internal/domain/realtime Publisher
+//go:generate go run go.uber.org/mock/mockgen@v0.6.0 -destination=mocks/ports.go -package=mocks github.com/arrowwhi/messenger-stream/internal/domain/call GuestRooms,GuestTokenStore,ChatReader,MemberReader,GuestLinkPublisher
 
 const (
 	// linkTokenBytes — случайных байт в токене ссылки: 18 байт дают 24
@@ -74,8 +71,9 @@ type Deps struct {
 	Tokens  call.GuestTokenStore
 	Chats   call.ChatReader
 	Members call.MemberReader
-	// Events — рассылка call.guest_link (хаб WebSocket).
-	Events realtime.Publisher
+	// Links — рассылка call.guest_link (сигнализация звонков: под той же
+	// блокировкой, что и вход в комнату).
+	Links call.GuestLinkPublisher
 	// PublicURL — абсолютный внешний адрес сервиса (http(s)://…) для полного
 	// адреса ссылки; обязателен (config.HTTP.BaseURL).
 	PublicURL string
@@ -89,23 +87,16 @@ type Service struct {
 	tokens    call.GuestTokenStore
 	chats     call.ChatReader
 	members   call.MemberReader
-	events    realtime.Publisher
+	links     call.GuestLinkPublisher
 	publicURL string
 	now       func() time.Time
 	random    io.Reader
-
-	// publishMu упорядочивает рассылку call.guest_link: «перечитать снимок и
-	// поставить кадр в очереди» выполняется целиком, поэтому последний
-	// поставленный кадр всегда соответствует текущей ссылке комнаты. Под ним
-	// нет ввода-вывода: хранилище — память, Publisher только ставит кадр в
-	// очереди соединений и не блокируется.
-	publishMu sync.Mutex
 }
 
 // NewService собирает сервис.
 func NewService(d Deps) (*Service, error) {
-	if d.Rooms == nil || d.Tokens == nil || d.Chats == nil || d.Members == nil || d.Events == nil {
-		return nil, errors.New("guest: rooms, tokens, chats, members and events are required")
+	if d.Rooms == nil || d.Tokens == nil || d.Chats == nil || d.Members == nil || d.Links == nil {
+		return nil, errors.New("guest: rooms, tokens, chats, members and links are required")
 	}
 	if !strings.HasPrefix(d.PublicURL, "http://") && !strings.HasPrefix(d.PublicURL, "https://") {
 		return nil, errors.New("guest: public url must be an absolute http(s) url")
@@ -115,7 +106,7 @@ func NewService(d Deps) (*Service, error) {
 		tokens:    d.Tokens,
 		chats:     d.Chats,
 		members:   d.Members,
-		events:    d.Events,
+		links:     d.Links,
 		publicURL: strings.TrimRight(d.PublicURL, "/"),
 		now:       d.Now,
 		random:    d.Random,
@@ -253,29 +244,13 @@ func (s *Service) roomByLink(token string) (call.Snapshot, error) {
 	return snap, nil
 }
 
-// publishLink рассылает текущую ссылку комнаты callID соединениям
-// пользователей в звонке; гостям ссылка не видна. Снимок перечитывается под
-// publishMu: при одновременных создании и отзыве кадры могут прийти в любом
-// порядке, но последний из них несёт актуальную ссылку (или null). Комната
-// закрылась — рассылать нечего (её конец сообщит call.ended).
+// publishLink рассылает текущую ссылку комнаты callID пользователям в
+// звонке (гостям ссылка не видна). Снимок перечитывает и кадр ставит
+// сигнализация под блокировкой входа (call.GuestLinkPublisher): последний
+// кадр у каждого пользователя в звонке несёт актуальную ссылку (или null),
+// даже если он вошёл одновременно с созданием или отзывом.
 func (s *Service) publishLink(ctx context.Context, callID call.ID) {
-	s.publishMu.Lock()
-	defer s.publishMu.Unlock()
-
-	snap, ok := s.rooms.Snapshot(callID)
-	if !ok {
-		return
-	}
-	conns := make([]realtime.ConnID, 0, len(snap.Peers))
-	for _, p := range snap.Peers {
-		if !p.IsGuest && p.ConnID != "" {
-			conns = append(conns, realtime.ConnID(p.ConnID))
-		}
-	}
-	if len(conns) == 0 {
-		return
-	}
-	s.events.ToConns(ctx, conns, call.GuestLinkChanged{CallID: snap.ID, Link: snap.GuestLink, BaseURL: s.publicURL})
+	s.links.PublishGuestLink(ctx, callID, s.publicURL)
 }
 
 func (s *Service) link(token string) Link {
@@ -298,8 +273,9 @@ type SessionsDeps struct {
 }
 
 // Sessions — проверка и жизнь токенов гостей. Отделена от Service, потому
-// что нужна хабу WebSocket при его создании, а Service рассылает события
-// через уже созданный хаб.
+// что нужна хабу WebSocket при его создании, а Service рассылает
+// call.guest_link через сигнализацию звонков (Deps.Links), которая сама
+// собирается поверх уже созданного хаба.
 type Sessions struct {
 	rooms  call.GuestRooms
 	tokens call.GuestTokenStore

@@ -8,7 +8,6 @@ import (
 	"regexp"
 
 	"github.com/arrowwhi/messenger-stream/internal/domain/call"
-	"github.com/arrowwhi/messenger-stream/internal/domain/user"
 	"github.com/arrowwhi/messenger-stream/internal/transport/ws/converter"
 	"github.com/arrowwhi/messenger-stream/internal/transport/ws/dto"
 	calluc "github.com/arrowwhi/messenger-stream/internal/usecase/call"
@@ -23,6 +22,7 @@ import (
 // тесты пакета подставляют свою реализацию без mockgen.
 type CallService interface {
 	Join(ctx context.Context, req calluc.JoinRequest) (call.ID, error)
+	JoinGuest(ctx context.Context, req calluc.GuestJoinRequest) (call.ID, error)
 	Leave(ctx context.Context, conn call.ConnID, callID call.ID) error
 	Signal(ctx context.Context, conn call.ConnID, callID call.ID, to call.PeerID, kind call.SignalKind, data []byte) error
 	SetMedia(ctx context.Context, conn call.ConnID, callID call.ID, muted, micAvailable bool) error
@@ -47,10 +47,13 @@ var _ CallService = (*calluc.Signaling)(nil)
 // (место удерживается, участникам reconnecting); ready пользователя — идущие
 // звонки в его чатах и звонящие ему вызовы.
 //
-// Гостю по PROTOCOL §8 доступны call.join, call.leave, call.signal,
-// call.media и call.chat.send (AllowGuest). Вход гостя — точка расширения
-// этапа гостей: ветка guest в handleJoin (см. callHandlers.joinGuest).
-// Команды личного вызова гостю недоступны.
+// Гостю по PROTOCOL §8 доступны call.join {} (вход в комнату своей гостевой
+// сессии, callHandlers.joinGuest), call.leave, call.signal, call.media и
+// call.chat.send (AllowGuest); показ экрана, личный вызов, typing и прочее —
+// forbidden от хаба. Чужой call_id и адресат из другой комнаты отклоняет
+// сигнализация (по месту соединения). Токен гостя и его соединение гасит
+// сигнализация при его выходе и конце звонка (через
+// Hub.CloseGuestPeer/CloseGuestCall).
 func RegisterCalls(h *Hub, svc CallService) {
 	if h.started.Load() {
 		panic("ws: RegisterCalls after the hub started serving")
@@ -108,7 +111,8 @@ func callIDOf(id dto.UUID) (call.ID, error) {
 	return call.ID(id), nil
 }
 
-// join — call.join. Пользователь: {chat_id} → ack {call_id}, call.state.
+// join — call.join. Пользователь: {chat_id} → ack {call_id}, call.state;
+// гость — {} (joinGuest).
 func (ch *callHandlers) join(ctx context.Context, c Client, raw json.RawMessage) (Ack, error) {
 	p, err := DecodePayload[dto.CallJoinPayload](raw)
 	if err != nil {
@@ -128,13 +132,24 @@ func (ch *callHandlers) join(ctx context.Context, c Client, raw json.RawMessage)
 	return Ack{CallID: &ack}, nil
 }
 
-// joinGuest — точка расширения этапа гостей: вход гостя в комнату из его
-// гостевой сессии (c.Guest.Call.CallID, c.Guest.Peer) через
-// Signaling.JoinGuest с пустой нагрузкой ({}; chat_id гостю — bad_request).
-// До этапа гостей гость не может подключиться (GuestAuthenticator —
-// заглушка), поэтому ветка лишь отвечает unauthorized.
-func (ch *callHandlers) joinGuest(context.Context, Client, dto.CallJoinPayload) (Ack, error) {
-	return Ack{}, fmt.Errorf("%w: guest join is not available yet", user.ErrUnauthorized)
+// joinGuest — call.join {} гостя: вход в комнату его гостевой сессии
+// (звонок, peer_id и имя — из guest.auth, c.Guest) → ack {call_id} и
+// call.state без гостевой ссылки. chat_id гостю — bad_request. Мест нет —
+// room_full; звонка уже нет — not_found, токен гаснет и соединение
+// закрывается 4401 после ответа.
+func (ch *callHandlers) joinGuest(ctx context.Context, c Client, p dto.CallJoinPayload) (Ack, error) {
+	if p.ChatID != nil {
+		return Ack{}, badRequest("guest call.join takes no chat_id")
+	}
+	g := c.Guest
+	id, err := ch.svc.JoinGuest(ctx, calluc.GuestJoinRequest{
+		CallID: g.Call.CallID, PeerID: g.Peer.ID, Name: g.Peer.Name, Conn: call.ConnID(c.ConnID),
+	})
+	if err != nil {
+		return Ack{}, err
+	}
+	ack := dto.UUID(id)
+	return Ack{CallID: &ack}, nil
 }
 
 // leave — call.leave {call_id}.

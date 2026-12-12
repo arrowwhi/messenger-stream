@@ -23,6 +23,12 @@
 // коротком бюджете. Signaling реализует usecase/chat.CallRoster (RemoveUser)
 // и источник ready.calls и ready.ringing.
 //
+// Гости (signaling_guest.go): вход гостя (JoinGuest), гашение его токена и
+// закрытие соединения при call.leave, гашение всех токенов звонка и
+// закрытие соединений его гостей при конце звонка (порты GuestRevoker и
+// GuestConns), рассылка гостевой ссылки (PublishGuestLink) под той же
+// блокировкой, что и вход.
+//
 // Личный вызов (service_direct.go, signaling_direct.go): call.invite создаёт
 // комнату в ringing с местом звонящего и звонит всем соединениям
 // вызываемого; call.accept (первая вкладка) переводит её в active,
@@ -30,5 +36,6 @@
 // (no_answer). Пока вызов не принят, сводки call.summary нет; несостоявшийся
 // вызов пишется в чат как call_missed {reason} от звонящего. «Занят»: у
 // пользователя не больше одного неотвеченного вызова.
+//
 // Адреса STUN/TURN выдаёт usecase/ice.
 package call

@@ -155,7 +155,7 @@ func Run(ctx context.Context, envFile string) error {
 	if err != nil {
 		return err
 	}
-	callSvc, signaling, err := newCallService(pool, callStore, hub, chatSvc)
+	callSvc, signaling, err := newCallService(pool, callStore, hub, chatSvc, guestTokens)
 	if err != nil {
 		return err
 	}
@@ -165,13 +165,14 @@ func Run(ctx context.Context, envFile string) error {
 	// останавливается хуком signaling.Shutdown или вместе с фоновыми задачами.
 	background.Go(func() { signaling.Run(bgCtx) })
 
-	// --- гости: ссылки и сессии; call.guest_link публикует хаб ---
+	// --- гости: ссылки и сессии; call.guest_link рассылает сигнализация (под
+	// блокировкой входа в комнату) ---
 	guestSvc, err := guest.NewService(guest.Deps{
 		Rooms:     callStore,
 		Tokens:    guestTokens,
 		Chats:     postgres.NewChatRepo(pool),
 		Members:   postgres.NewChatMemberRepo(pool),
-		Events:    hub,
+		Links:     signaling,
 		PublicURL: cfg.HTTP.BaseURL(),
 	})
 	if err != nil {
@@ -430,10 +431,11 @@ func newChatService(pool *postgres.Pool, events realtime.Publisher, calls chatuc
 }
 
 // newCallService собирает звонки: общее на процесс хранилище комнат rooms
-// (его же делят гостевые сценарии), сценарии поверх него и сигнализацию, которая рассылает события через хаб и
-// пишет call_ended в чат через records.
+// (его же делят гостевые сценарии), сценарии поверх него и сигнализацию, которая рассылает события через хаб,
+// пишет call_ended в чат через records и гасит токены гостей guestTokens при их выходе и конце звонка
+// (соединения гостей закрывает хаб).
 func newCallService(
-	pool *postgres.Pool, rooms call.Store, events realtime.Publisher, records call.CallRecorder,
+	pool *postgres.Pool, rooms call.Store, hub *ws.Hub, records call.CallRecorder, guestTokens call.GuestRevoker,
 ) (*calluc.Service, *calluc.Signaling, error) {
 	members := postgres.NewChatMemberRepo(pool)
 	svc, err := calluc.NewService(calluc.Deps{
@@ -446,11 +448,13 @@ func newCallService(
 		return nil, nil, fmt.Errorf("build call service: %w", err)
 	}
 	signaling, err := calluc.NewSignaling(calluc.SignalingDeps{
-		Calls:     svc,
-		Events:    events,
-		Members:   members,
-		UserChats: members,
-		Records:   records,
+		Calls:       svc,
+		Events:      hub,
+		Members:     members,
+		UserChats:   members,
+		Records:     records,
+		GuestTokens: guestTokens,
+		GuestConns:  hub,
 	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("build call signaling: %w", err)
