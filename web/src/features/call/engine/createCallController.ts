@@ -173,8 +173,11 @@ class Adapter implements CallControllerHandle {
   private engineStale = false
   /** Отменённые личные вызовы: их call.state не показываем и движку не отдаём. */
   private cancelled = new Set<string>()
-  /** Вызов в этом чате отменён до ack: его call_id ещё неизвестен. */
-  private cancelPendingChat: number | null = null
+  /**
+   * Вызовы, отменённые до ack: их call_id ещё неизвестен. Запись живёт до первого из
+   * ответов (ack или call.state этого вызова) — новая попытка её не снимает.
+   */
+  private pendingCancels: { chatId: number; attempt: object }[] = []
 
   // Чат звонка и гостевая ссылка — по `call_id`.
   private roomCallId: string | null = null
@@ -342,9 +345,7 @@ class Adapter implements CallControllerHandle {
     this.changed()
     this.ch.request('call.invite', { chat_id: chatId }).then(
       (ack) => {
-        if (attempt.cancelled && this.cancelPendingChat === attempt.chatId) {
-          this.cancelPendingChat = null
-        }
+        this.dropPendingCancel(attempt)
         if (!ack.call_id) return
         if (attempt.cancelled) {
           // Отменили, пока ждали ack: вызов уже создан — отменяем его на сервере.
@@ -357,9 +358,7 @@ class Adapter implements CallControllerHandle {
         }
       },
       (err: unknown) => {
-        if (attempt.cancelled && this.cancelPendingChat === attempt.chatId) {
-          this.cancelPendingChat = null
-        }
+        this.dropPendingCancel(attempt)
         if (this.outgoing !== attempt) return
         this.outgoing = null
         this.changed()
@@ -381,8 +380,12 @@ class Adapter implements CallControllerHandle {
     this.outgoing = null
     this.localEnd = { reason: 'cancelled', callId: attempt.callId }
     if (attempt.callId) this.markCancelled(attempt.callId)
-    else this.cancelPendingChat = attempt.chatId
+    else this.pendingCancels.push({ chatId: attempt.chatId, attempt })
     this.changed()
+  }
+
+  private dropPendingCancel(attempt: object): void {
+    this.pendingCancels = this.pendingCancels.filter((p) => p.attempt !== attempt)
   }
 
   /** Вызов отменён: запомнить call_id, привязать к нему итог и отменить на сервере (раз). */
@@ -405,7 +408,7 @@ class Adapter implements CallControllerHandle {
   private isCancelledState(st: CallState): boolean {
     return (
       this.cancelled.has(st.call_id) ||
-      (this.cancelPendingChat === st.chat_id && st.state === 'ringing')
+      (st.state === 'ringing' && this.pendingCancels.some((p) => p.chatId === st.chat_id))
     )
   }
 
@@ -425,7 +428,12 @@ class Adapter implements CallControllerHandle {
         void this.engine.leave().catch(noop)
       }
     }
-    this.ch.request('call.cancel', { call_id: callId }).then(done, done)
+    this.ch.request('call.cancel', { call_id: callId }).then(done, () => {
+      // Отменить не вышло (вызов уже принят — гонка с call.accept): call.state этого звонка
+      // до движка не доходит, поэтому место звонящего освобождаем явно.
+      this.ch.request('call.leave', { call_id: callId }).catch(noop)
+      done()
+    })
   }
 
   /** Принять входящий синхронно из нажатия; поверх текущего звонка — сервер его закроет. */
@@ -472,7 +480,6 @@ class Adapter implements CallControllerHandle {
   private clearAttempt(): void {
     this.localEnd = null
     this.engineStale = false
-    this.cancelPendingChat = null
     if (this.outgoing) {
       this.outgoing.cancelled = true
       this.outgoing = null
@@ -595,7 +602,9 @@ class Adapter implements CallControllerHandle {
     if (this.isCancelledState(st)) {
       // Отменённый вызов: call_id узнали раньше ack — отменяем на сервере, звонок не показываем.
       if (!this.cancelled.has(st.call_id)) {
-        this.cancelPendingChat = null
+        // Самый ранний отменённый вызов этого чата — сервер отвечает по порядку команд.
+        const i = this.pendingCancels.findIndex((p) => p.chatId === st.chat_id)
+        if (i >= 0) this.pendingCancels.splice(i, 1)
         this.markCancelled(st.call_id)
       }
       this.leaveCancelledEngineCall()

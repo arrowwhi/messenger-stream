@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createCallEngine, type CallEngine } from '@/rtc'
 import { connectToRoom } from '@/rtc/dev/memory'
 import { MockRoom, type RoomConn, type RoomServerFrame } from '@/rtc/dev/room'
+import type { CallState } from '@/api/generated/ws'
 import type { CallEvent, CallPhase } from '../model/types'
 import {
   createCallController,
@@ -518,6 +519,111 @@ describe('входящий вызов', () => {
     expect(answered).toEqual(['r1', 'r2'])
   })
 })
+
+describe('отмена против новой попытки и принятия', () => {
+  it('отменил, сразу вошёл в другой звонок: call.state отменённого раньше ack не пропускается', async () => {
+    const { channel, engine, controller } = directSetup({ gate: true })
+    controller.actions.invite(7)
+    controller.actions.cancelInvite()
+    controller.actions.join({ chatId: 8 }) // новая попытка до ответа на call.invite
+    await settle()
+    channel.emit('call.state', callState({ call_id: 'c9' })) // отменённый вызов, раньше ack
+    await settle()
+    expect(engine.store.getState().callId).not.toBe('c9')
+    expect(channel.last('call.cancel')?.payload).toEqual({ call_id: 'c9' })
+    channel.ack('call.invite', 'c9')
+    await settle()
+    expect(channel.requests.filter((r) => r.type === 'call.cancel')).toHaveLength(1)
+    // Вход в группу идёт своим чередом
+    const join = channel.last('call.join')!
+    expect(join.payload).toEqual({ chat_id: 8 })
+    channel.emit(
+      'call.state',
+      callState({ call_id: 'g8', chat_id: 8, kind: 'group', state: 'active', title: 'Группа' }),
+    )
+    join.resolve({ id: 'a-join', call_id: 'g8' })
+    await until(() => controller.getSnapshot().phase === 'active')
+    expect(controller.getSnapshot()).toMatchObject({ callId: 'g8', chatId: 8 })
+  })
+
+  it('call.cancel отклонён (вызов уже принят): место звонящего освобождается call.leave', async () => {
+    const { channel, engine, controller } = directSetup({ gate: true })
+    controller.actions.invite(7)
+    controller.actions.cancelInvite()
+    channel.ack('call.invite', 'c1')
+    await settle(1)
+    channel.last('call.cancel')!.reject({ code: 'call_ended', message: 'уже принят' })
+    // Вызываемый успел принять: call.state звонка до движка не доходит (фильтр).
+    channel.emit('call.state', callState({ state: 'active' }))
+    await settle()
+    expect(engine.store.getState().phase).toBe('idle')
+    expect(channel.last('call.leave')?.payload).toEqual({ call_id: 'c1' })
+    expect(controller.getSnapshot()).toMatchObject({ phase: 'ended', endReason: 'cancelled' })
+  })
+})
+
+for (const order of ['call.state → ack', 'ack → call.state'] as const) {
+  describe(`с фильтром канала, порядок ${order}`, () => {
+    /** Ответ на команду: call.state и ack в заданном порядке. */
+    async function answer(channel: FakeChannel, type: string, st: CallState) {
+      const req = channel.last(type)!
+      if (order === 'call.state → ack') {
+        channel.emit('call.state', st)
+        req.resolve({ id: `a-${type}`, call_id: st.call_id })
+      } else {
+        req.resolve({ id: `a-${type}`, call_id: st.call_id })
+        await settle(1)
+        channel.emit('call.state', st)
+      }
+      await settle()
+    }
+
+    it('личный вызов: ringing, затем active', async () => {
+      const { channel, controller, phases } = directSetup({ gate: true })
+      controller.actions.invite(7)
+      await answer(channel, 'call.invite', callState())
+      expect(controller.getSnapshot()).toMatchObject({ phase: 'ringing', callId: 'c1' })
+      channel.emit('call.peer.joined', { call_id: 'c1', peer: peer('pB', 2, 'Олег Ким') })
+      channel.emit(
+        'call.state',
+        callState({ state: 'active', peers: [peer('pA', 1, 'Анна'), peer('pB', 2, 'Олег Ким')] }),
+      )
+      await until(() => controller.getSnapshot().phase === 'active')
+      expect(phases).toEqual(['idle', 'ringing', 'active'])
+    })
+
+    it('принятие входящего: joining → active', async () => {
+      const { channel, controller, phases } = directSetup({ gate: true })
+      channel.emit('call.ring', ring('r1', 7))
+      controller.incoming!.accept('r1')
+      await answer(
+        channel,
+        'call.accept',
+        callState({
+          call_id: 'r1',
+          state: 'active',
+          self_peer_id: 'pB',
+          peers: [peer('pA', 2, 'Олег Ким'), peer('pB', 1, 'Анна')],
+        }),
+      )
+      await until(() => controller.getSnapshot().phase === 'active')
+      expect(phases).toEqual(['idle', 'joining', 'active'])
+    })
+
+    it('отмена до ответа: движок не входит, call.cancel один', async () => {
+      const mic = vi.spyOn(fakeDevices, 'getUserMedia')
+      cleanup.push(() => mic.mockRestore())
+      const { channel, engine, controller } = directSetup({ gate: true })
+      controller.actions.invite(7)
+      controller.actions.cancelInvite()
+      await answer(channel, 'call.invite', callState({ call_id: 'c9' }))
+      expect(engine.store.getState().phase).toBe('idle')
+      expect(mic).not.toHaveBeenCalled()
+      expect(controller.getSnapshot()).toMatchObject({ phase: 'ended', endReason: 'cancelled' })
+      expect(channel.requests.filter((r) => r.type === 'call.cancel')).toHaveLength(1)
+    })
+  })
+}
 
 describe('чат звонка на управляемом канале', () => {
   it('ошибка отправки — failed; после повторного входа неподтверждённое — failed', async () => {
