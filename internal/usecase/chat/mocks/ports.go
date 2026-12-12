@@ -277,11 +277,12 @@ func (mr *MockMemberStoreMockRecorder) ReadState(ctx, chatID, userID any) *gomoc
 }
 
 // Remove mocks base method.
-func (m *MockMemberStore) Remove(ctx context.Context, chatID, userID int64) error {
+func (m *MockMemberStore) Remove(ctx context.Context, chatID, userID int64) (bool, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "Remove", ctx, chatID, userID)
-	ret0, _ := ret[0].(error)
-	return ret0
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
 }
 
 // Remove indicates an expected call of Remove.

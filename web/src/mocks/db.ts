@@ -113,6 +113,20 @@ function requireMessage(messageId: number): S['Message'] {
   return message
 }
 
+/**
+ * Удаляет группу целиком — как каскад от строки `chats` в базе: участники, сообщения
+ * (реакции живут в них) и ключи идемпотентной отправки этих сообщений.
+ */
+function deleteGroup(chatId: number): void {
+  const gone = new Set(chatMessages(chatId).map((m) => m.id))
+  state.chats = state.chats.filter((c) => c.id !== chatId)
+  state.messages = state.messages.filter((m) => m.chat_id !== chatId)
+  for (const [key, id] of state.clientIds) if (gone.has(id)) state.clientIds.delete(key)
+  for (const key of state.joinedAt.keys()) {
+    if (key.startsWith(`${chatId}:`)) state.joinedAt.delete(key)
+  }
+}
+
 function chatMessages(chatId: number): S['Message'][] {
   return state.messages.filter((m) => m.chat_id === chatId)
 }
@@ -609,9 +623,10 @@ export const db = {
   },
 
   /**
-   * `userId === actorId` — выход (`member_left`; владельцу нельзя), иначе удаление
-   * владельцем (`member_removed`). События: `message.created` (оставшимся), `chat.updated`,
-   * `chat.removed` ушедшему.
+   * `userId === actorId` — выход (`member_left`; владельцу нельзя, пока есть другие участники),
+   * иначе удаление владельцем (`member_removed`). События: `message.created` (оставшимся),
+   * `chat.updated`, `chat.removed` ушедшему. Выход владельца, оставшегося одним, удаляет группу
+   * вместе с перепиской и реакциями — без системного сообщения, только `chat.removed`.
    */
   removeMember(chatId: number, actorId: number, userId: number): void {
     const chat = requireChat(chatId)
@@ -619,7 +634,14 @@ export const db = {
     requireMember(chat, actorId)
     requireMember(chat, userId)
     if (userId === actorId) {
-      if (chat.ownerId === actorId) throw new Error('Владелец не может выйти, не передав группу')
+      if (chat.ownerId === actorId) {
+        if (chat.memberIds.length > 1) {
+          throw new Error('Владелец не может выйти, не передав группу')
+        }
+        deleteGroup(chatId)
+        bus.emit('chat.removed', { chatId, userId })
+        return
+      }
     } else {
       requireGroupOwner(chat, actorId)
     }

@@ -77,33 +77,35 @@ func (s *Service) announceAdded(ctx context.Context, out *outbox, chatID, me int
 }
 
 // RemoveMember удаляет участника группы или (userID = me) выходит из неё.
-// Выход владельца — chat.ErrOwnerMustTransfer; удалить другого может только
-// владелец; userID не участник — ErrChatNotFound. Системное member_removed
-// или member_left; удалённому — chat.removed, оставшимся — message.new и
-// chat.updated; затем удалённого выводят из звонка группы.
+// Удалить другого может только владелец; userID не участник —
+// ErrChatNotFound. Выход владельца при других участниках —
+// chat.ErrOwnerMustTransfer; если владелец остался один, его выход удаляет
+// группу вместе с перепиской — без системного сообщения, ему — chat.removed.
+// Иначе системное member_removed или member_left; удалённому — chat.removed,
+// оставшимся — message.new и chat.updated. В конце удалённого выводят из
+// звонка группы.
 func (s *Service) RemoveMember(ctx context.Context, me, chatID, userID int64) error {
 	leaving := userID == me
 	return s.inTx(ctx, func(ctx context.Context, out *outbox) error {
-		c, err := s.lockGroupAsMember(ctx, chatID, me, !leaving)
-		if err != nil {
+		if _, err := s.lockGroupAsMember(ctx, chatID, me, !leaving); err != nil {
 			return err
 		}
 		ev := chat.SystemEvent{Type: chat.EventMemberRemoved, UserID: userID}
 		if leaving {
-			if c.IsOwner(me) {
-				return chat.ErrOwnerMustTransfer
-			}
 			ev = chat.SystemEvent{Type: chat.EventMemberLeft}
 		}
-		if err := s.members.Remove(ctx, chatID, userID); err != nil {
+		groupDeleted, err := s.members.Remove(ctx, chatID, userID)
+		if err != nil {
 			if errors.Is(err, chat.ErrNotMember) {
 				return chat.ErrChatNotFound
 			}
 			return err
 		}
 		out.send([]int64{userID}, chat.ChatRemoved{ChatID: chatID})
-		if err := s.systemChange(ctx, out, chatID, me, ev); err != nil {
-			return err
+		if !groupDeleted {
+			if err := s.systemChange(ctx, out, chatID, me, ev); err != nil {
+				return err
+			}
 		}
 		out.leaveCall(chatID, userID)
 		return nil
