@@ -19,8 +19,11 @@
 //   - call_handlers.go — RegisterCalls: команды звонка (call.join, leave,
 //     signal со своим лимитом частоты, media, screen.start/stop,
 //     chat.send), ConnectionLost при отключении и ready.calls через порт
-//     CallService (usecase call.Signaling); здесь же будут команды личного
-//     вызова;
+//     CallService (usecase call.Signaling); гость входит call.join {} в
+//     звонок своей сессии; здесь же будут команды личного вызова;
+//   - guest_close.go — закрытие соединений гостей с погасшей сессией (порт
+//     call.GuestConns: CloseGuestPeer, CloseGuestCall) кодом 4401 после уже
+//     поставленных кадров и ответа на текущую команду;
 //   - sessions.go — RunSessionCheck: раз в несколько минут сверяет сессии
 //     живых соединений с хранилищем (порт SessionChecker) и закрывает кодом
 //     4401 соединения исчезнувших (сброс пароля другим процессом, истечение);

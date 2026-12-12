@@ -22,8 +22,14 @@
 // все комнаты (call.ended, call_ended в чаты) в коротком бюджете. Signaling
 // реализует usecase/chat.CallRoster (RemoveUser) и источник ready.calls.
 //
-// Дальше (этапы 5–7 PLAN.md): личный вызов с рингтоном, таймаутом и
+// Гости (signaling_guest.go): вход гостя (JoinGuest), гашение его токена и
+// закрытие соединения при call.leave, гашение всех токенов звонка и
+// закрытие соединений его гостей при конце звонка (порты GuestRevoker и
+// GuestConns), рассылка гостевой ссылки (PublishGuestLink) под той же
+// блокировкой, что и вход.
+//
+// Дальше (этап 5 PLAN.md): личный вызов с рингтоном, таймаутом и
 // «пропущенным звонком» (call.invite|accept|decline|cancel, ringing в
-// ready), гостевые ссылки и вход гостя (JoinGuest уже публикует итог).
+// ready).
 // Адреса STUN/TURN выдаёт usecase/ice.
 package call

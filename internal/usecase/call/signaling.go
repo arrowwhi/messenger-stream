@@ -43,6 +43,11 @@ type SignalingDeps struct {
 	SweepInterval time.Duration
 	// ShutdownBudget — потолок времени Shutdown; 0 — DefaultShutdownBudget.
 	ShutdownBudget time.Duration
+	// GuestTokens и GuestConns — гашение токенов и закрытие соединений
+	// гостей при их выходе и конце звонка (signaling_guest.go); nil — не
+	// гасить и не закрывать (тесты без гостей).
+	GuestTokens call.GuestRevoker
+	GuestConns  call.GuestConns
 }
 
 // Signaling — сигнализация звонков поверх Service: выполняет операцию над
@@ -88,6 +93,8 @@ type Signaling struct {
 	members   call.MemberLister
 	userChats call.UserChatLister
 	records   call.CallRecorder
+	guestTok  call.GuestRevoker // nil — без гашения токенов гостей
+	guestConn call.GuestConns   // nil — без закрытия соединений гостей
 
 	sweepInterval  time.Duration
 	shutdownBudget time.Duration
@@ -114,6 +121,8 @@ func NewSignaling(d SignalingDeps) (*Signaling, error) {
 		members:        d.Members,
 		userChats:      d.UserChats,
 		records:        d.Records,
+		guestTok:       d.GuestTokens,
+		guestConn:      d.GuestConns,
 		sweepInterval:  d.SweepInterval,
 		shutdownBudget: d.ShutdownBudget,
 		stop:           make(chan struct{}),
@@ -143,14 +152,19 @@ func (s *Signaling) Join(ctx context.Context, req JoinRequest) (call.ID, error) 
 	})
 }
 
-// JoinGuest — call.join гостя по данным гостевой сессии (подключит этап
-// гостей). Как и Join, но call.state без гостевой ссылки. Хранилище может
-// вернуть ErrCallNotFound вместе с событиями закрытия прежней комнаты
-// соединения — они рассылаются, ошибка возвращается.
+// JoinGuest — call.join гостя по данным гостевой сессии. Как и Join, но
+// call.state без гостевой ссылки. Хранилище может вернуть ErrCallNotFound
+// вместе с событиями закрытия прежней комнаты соединения — они рассылаются,
+// ошибка возвращается. Звонка гостя уже нет — его токен гаснет, а
+// соединение закрывается после ответа на команду (guestGone).
 func (s *Signaling) JoinGuest(ctx context.Context, req GuestJoinRequest) (call.ID, error) {
-	return s.joined(ctx, req.Conn, true, func() (call.JoinResult, error) {
+	id, err := s.joined(ctx, req.Conn, true, func() (call.JoinResult, error) {
 		return s.calls.JoinGuest(ctx, req)
 	})
+	if errors.Is(err, call.ErrCallNotFound) {
+		s.guestGone(ctx, req.PeerID)
+	}
+	return id, err
 }
 
 // joined выполняет вход op и рассылает итог: под mu — события (и при
@@ -487,6 +501,7 @@ func (s *Signaling) publishFrames(ctx context.Context, res call.Result, joiner c
 		}
 	}
 	g.flush(p)
+	s.dropGuests(ctx, res.Events)
 }
 
 // roomConns — соединения мест комнаты группы g на момент рассылки: снимок

@@ -57,6 +57,10 @@ func (f *fakeCalls) Join(_ context.Context, r calluc.JoinRequest) (call.ID, erro
 	return call.ID{0xab}, f.rec("join chat=%d user=%d conn=%t", r.ChatID, r.UserID, r.Conn != "")
 }
 
+func (f *fakeCalls) JoinGuest(_ context.Context, r calluc.GuestJoinRequest) (call.ID, error) {
+	return r.CallID, f.rec("join.guest call=%x peer=%s name=%s conn=%t", r.CallID[:1], r.PeerID, r.Name, r.Conn != "")
+}
+
 func (f *fakeCalls) Leave(_ context.Context, _ call.ConnID, id call.ID) error {
 	return f.rec("leave %s", id)
 }
@@ -204,8 +208,8 @@ func TestCalls_ErrorCodes(t *testing.T) {
 	}
 }
 
-// Гостю доступны join, leave, signal, media, chat.send; показ экрана — нет.
-// Вход гостя до этапа гостей — unauthorized.
+// Гостю доступны join {}, leave, signal, media, chat.send; показ экрана и
+// typing — нет. Вход гостя — в звонок его сессии, chat_id — bad_request.
 func TestCalls_GuestAccess(t *testing.T) {
 	ctx := testCtx(t)
 	guests := NewMockGuestAuthenticator(gomock.NewController(t))
@@ -215,10 +219,27 @@ func TestCalls_GuestAccess(t *testing.T) {
 	send(ctx, t, c, `{"type":"guest.auth","payload":{"guest_token":"tok"}}`)
 	expect(ctx, t, c, dto.TypeReady, nil)
 
+	send(ctx, t, c, `{"type":"call.join","id":"j","payload":{"chat_id":5}}`)
+	expectError(ctx, t, c, "j", dto.ErrBadRequest)
 	send(ctx, t, c, `{"type":"call.join","id":"j","payload":{}}`)
-	expectError(ctx, t, c, "j", dto.ErrUnauthorized)
-	send(ctx, t, c, `{"type":"call.screen.start","id":"s","payload":{"call_id":"`+testCallID+`"}}`)
-	expectError(ctx, t, c, "s", dto.ErrForbidden)
+	ack := expectAck(ctx, t, c, "j")
+	if ack.CallID == nil || call.ID(*ack.CallID) != (call.ID{1}) {
+		t.Errorf("guest join ack call_id = %v", ack.CallID)
+	}
+	if got := calls.last(); got != "join.guest call=01 peer=g1 name=Гость conn=true" {
+		t.Errorf("guest join = %q", got)
+	}
+	for _, frame := range []string{
+		`{"type":"call.screen.start","id":"s","payload":{"call_id":"` + testCallID + `"}}`,
+		`{"type":"call.screen.stop","id":"s","payload":{"call_id":"` + testCallID + `"}}`,
+		`{"type":"typing","id":"s","payload":{"chat_id":5}}`,
+	} {
+		send(ctx, t, c, frame)
+		expectError(ctx, t, c, "s", dto.ErrForbidden)
+	}
+	// Незнакомое и повторный guest.auth — bad_request.
+	send(ctx, t, c, `{"type":"guest.auth","id":"b","payload":{"guest_token":"tok"}}`)
+	expectError(ctx, t, c, "b", dto.ErrBadRequest)
 	for _, frame := range []string{
 		`{"type":"call.leave","id":"ok","payload":{"call_id":"` + testCallID + `"}}`,
 		`{"type":"call.media","id":"ok","payload":{"call_id":"` + testCallID + `","muted":true,"mic_available":true}}`,
@@ -228,7 +249,7 @@ func TestCalls_GuestAccess(t *testing.T) {
 		send(ctx, t, c, frame)
 		expectAck(ctx, t, c, "ok")
 	}
-	if calls.count() != 4 {
+	if calls.count() != 5 {
 		t.Errorf("guest calls = %v", calls.calls)
 	}
 }

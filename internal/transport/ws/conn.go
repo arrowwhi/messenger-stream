@@ -48,6 +48,13 @@ type conn struct {
 	closing   bool
 	closeCode websocket.StatusCode
 	force     *time.Timer // принудительный разрыв после рукопожатия
+	// Закрытие гостя после отправки очереди (guest_close.go): inCommand —
+	// идёт команда; expelPending — закрыть после её ответа; expelling —
+	// новые кадры не ставятся, писатель закроет соединение 4401, отправив
+	// очередь.
+	inCommand    bool
+	expelPending bool
+	expelling    bool
 
 	// Только для горутины чтения.
 	bucket  tokenBucket
@@ -80,7 +87,7 @@ func (h *Hub) newConn(r *http.Request, ws *websocket.Conn) *conn {
 // иначе его нельзя было бы отправить вовсе.
 func (c *conn) enqueue(frame []byte) {
 	c.mu.Lock()
-	if c.closing {
+	if c.closing || c.expelling {
 		c.mu.Unlock()
 		return
 	}
@@ -106,7 +113,7 @@ func (c *conn) enqueue(frame []byte) {
 // Закрывающееся соединение — true (кадр теряется).
 func (c *conn) offer(frame []byte) bool {
 	c.mu.Lock()
-	if c.closing {
+	if c.closing || c.expelling {
 		c.mu.Unlock()
 		return true
 	}
@@ -181,6 +188,10 @@ func (c *conn) writeLoop() {
 				c.cancel(err)
 				return
 			}
+		}
+		if c.expelDue() {
+			c.closeWith(dto.CloseUnauthorized, reasonGuestGone, c.hub.closeGrace())
+			return
 		}
 	}
 }

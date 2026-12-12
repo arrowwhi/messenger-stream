@@ -305,7 +305,11 @@ func (h *Hub) run(c *conn, ready func(ctx context.Context) ([]byte, error)) erro
 		if c.isClosing() {
 			continue // дочитываем до ответа на кадр закрытия
 		}
+		if !c.beginCommand() {
+			continue // гость уходит (expel): команды больше не выполняются
+		}
 		h.dispatch(c, typ, data)
+		c.endCommand()
 	}
 }
 

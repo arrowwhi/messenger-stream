@@ -54,6 +54,7 @@ const (
 	reasonAuthTimeout  = "guest.auth timeout"
 	reasonReplaced     = "replaced by another connection"
 	reasonSession      = "session closed"
+	reasonGuestGone    = "guest session ended"
 	reasonInternal     = "internal error"
 )
 

@@ -54,11 +54,34 @@ func (guestMemberRepo) Get(_ context.Context, chatID, userID int64) (chat.Member
 	return chat.Member{}, chat.ErrChatNotFound
 }
 
-// recordedEvents — опубликованные события по соединениям.
+// recordedEvents — call.GuestLinkPublisher, записывающий рассылку по
+// соединениям пользователей в звонке (как сигнализация звонков: снимок
+// перечитывается в момент рассылки).
 type recordedEvents struct {
+	rooms *memory.CallStore
+	// pubMu — как блокировка сигнализации: «перечитать и поставить» целиком.
+	pubMu  sync.Mutex
 	mu     sync.Mutex
 	frames []string
 	last   realtime.Event
+}
+
+func (r *recordedEvents) PublishGuestLink(_ context.Context, callID dcall.ID, baseURL string) {
+	r.pubMu.Lock()
+	defer r.pubMu.Unlock()
+	snap, ok := r.rooms.Snapshot(callID)
+	if !ok {
+		return
+	}
+	var conns []realtime.ConnID
+	for _, p := range snap.Peers {
+		if !p.IsGuest && p.ConnID != "" {
+			conns = append(conns, realtime.ConnID(p.ConnID))
+		}
+	}
+	if len(conns) > 0 {
+		r.record(conns, dcall.GuestLinkChanged{CallID: snap.ID, Link: snap.GuestLink, BaseURL: baseURL})
+	}
 }
 
 func (r *recordedEvents) record(conns []realtime.ConnID, e realtime.Event) {
@@ -70,15 +93,6 @@ func (r *recordedEvents) record(conns []realtime.ConnID, e realtime.Event) {
 	}
 	r.frames = append(r.frames, fmt.Sprintf("%v:%s", conns, link))
 	r.last = e
-}
-
-func (r *recordedEvents) ToUser(context.Context, int64, realtime.Event)    {}
-func (r *recordedEvents) ToUsers(context.Context, []int64, realtime.Event) {}
-func (r *recordedEvents) ToConn(context.Context, realtime.ConnID, realtime.Event) {
-}
-
-func (r *recordedEvents) ToConns(_ context.Context, conns []realtime.ConnID, e realtime.Event) {
-	r.record(conns, e)
 }
 
 func (r *recordedEvents) take() []string {
@@ -110,9 +124,9 @@ func newGuestEnvURL(t *testing.T, baseURL string) *guestEnv {
 	e := &guestEnv{
 		rooms:  memory.NewCallStore(),
 		tokens: memory.NewGuestTokenStore(),
-		events: &recordedEvents{},
 		clock:  apiNow,
 	}
+	e.events = &recordedEvents{rooms: e.rooms}
 	now := func() time.Time {
 		e.mu.Lock()
 		defer e.mu.Unlock()
@@ -120,7 +134,7 @@ func newGuestEnvURL(t *testing.T, baseURL string) *guestEnv {
 	}
 	svc, err := guest.NewService(guest.Deps{
 		Rooms: e.rooms, Tokens: e.tokens, Chats: guestChatRepo{}, Members: guestMemberRepo{},
-		Events: e.events, PublicURL: baseURL, Now: now,
+		Links: e.events, PublicURL: baseURL, Now: now,
 	})
 	if err != nil {
 		t.Fatal(err)
