@@ -8,15 +8,18 @@ interface UserInfoProps {
   user: S['User']
   /** Метки рядом с именем («Создатель», «Вы»). */
   tags?: ReactNode
+  /** Точка «в сети» у аватара. */
+  online?: boolean
 }
 
-function UserInfo({ user, tags }: UserInfoProps) {
+function UserInfo({ user, tags, online = false }: UserInfoProps) {
   return (
     <>
-      <Avatar name={user.name} colorKey={userColorKey(user.id)} size={40} />
+      <Avatar name={user.name} colorKey={userColorKey(user.id)} size={40} online={online} />
       <span className={styles.text}>
         <span className={styles.nameLine}>
           <span className={styles.name}>{user.name}</span>
+          {online && <span className="visually-hidden">, в сети</span>}
           {tags}
         </span>
         <span className={styles.login}>@{user.login}</span>
@@ -93,13 +96,15 @@ export interface UserStaticRowProps {
   tags?: ReactNode
   /** Действие справа (например, меню «ещё»). */
   action?: ReactNode
+  /** Точка «в сети» у аватара. */
+  online?: boolean
 }
 
 /** Элемент списка пользователей, режим «участник группы». */
-export function UserStaticRow({ user, tags, action }: UserStaticRowProps) {
+export function UserStaticRow({ user, tags, action, online }: UserStaticRowProps) {
   return (
     <div className={styles.row}>
-      <UserInfo user={user} tags={tags} />
+      <UserInfo user={user} tags={tags} online={online} />
       {action && <span className={styles.trailing}>{action}</span>}
     </div>
   )

@@ -1,10 +1,15 @@
+import { useEffect, useMemo } from 'react'
 import { useNavigate } from 'react-router'
 import type { S } from '@/api'
 import { chatColorKey, chatTitle } from '@/entities/chat'
 import { useCallEntry } from '@/features/call-entry'
+import { loadMembers, useChatMembers } from '@/features/chat-members'
 import { CALLS_ENABLED } from '@/shared/config/features'
+import { useMinuteClock } from '@/shared/hooks/useMinuteClock'
+import { formatLastSeen } from '@/shared/lib/formatLastSeen'
+import { realtime, useOnlineCount, usePresence } from '@/shared/realtime'
 import { Avatar, IconButton } from '@/shared/ui'
-import { membersLabel } from '../lib/membersLabel'
+import { groupSubtitle } from '../lib/membersLabel'
 import { useTypingNames } from '../lib/useTypingNames'
 import styles from './ConversationHeader.module.css'
 
@@ -14,8 +19,9 @@ export interface ConversationHeaderProps {
 }
 
 /**
- * Шапка чата (DESIGN.md §2.2): аватар, название, подпись («N участников» или «печатает…»),
- * звонок, «ещё»; на мобильном — «назад».
+ * Шапка чата (DESIGN.md §2.2): аватар, название, подпись, звонок, «ещё»; на мобильном —
+ * «назад». Подпись личного чата: «печатает…» › «в сети» › «был(а) в сети …» › пусто
+ * (статус неизвестен); группы — «печатает…» или «5 участников, 2 в сети».
  */
 export function ConversationHeader({ chat, meId }: ConversationHeaderProps) {
   const navigate = useNavigate()
@@ -39,8 +45,10 @@ export function ConversationHeader({ chat, meId }: ConversationHeaderProps) {
           <p className={styles.subtitle} data-typing="">
             печатает…
           </p>
+        ) : direct ? (
+          <DirectSubtitle peerId={chat.peer?.id} />
         ) : (
-          !direct && <p className={styles.subtitle}>{membersLabel(chat.member_count)}</p>
+          <GroupSubtitle chatId={chat.id} memberCount={chat.member_count} />
         )}
       </div>
       {CALLS_ENABLED && <CallButton chat={chat} />}
@@ -51,6 +59,45 @@ export function ConversationHeader({ chat, meId }: ConversationHeaderProps) {
       />
     </header>
   )
+}
+
+/** Статус собеседника: «в сети», «был(а) в сети …» или ничего, если статус неизвестен. */
+function DirectSubtitle({ peerId }: { peerId: number | undefined }) {
+  const presence = usePresence(peerId)
+  if (presence?.online) return <p className={styles.subtitle}>в сети</p>
+  if (presence?.lastSeenAt) return <LastSeen at={presence.lastSeenAt} />
+  return null
+}
+
+/** «был(а) в сети …»: обновляется раз в минуту, пока подпись на экране. */
+function LastSeen({ at }: { at: string }) {
+  const now = useMinuteClock()
+  return <p className={styles.subtitle}>{formatLastSeen(at, new Date(now))}</p>
+}
+
+/** «5 участников, 2 в сети»: участники — из стора сведений о группе (подгружаются). */
+function GroupSubtitle({ chatId, memberCount }: { chatId: number; memberCount: number }) {
+  const { members, status } = useChatMembers(chatId)
+  useEffect(() => {
+    if (status === 'idle') void loadMembers(chatId)
+  }, [chatId, status])
+  // Ошибка загрузки: повтор при повторном открытии чата и после восстановления связи
+  // (`ready {recovered}`), а не в цикле — иначе при недоступном сервере запросы шли бы подряд.
+  const failed = status === 'error'
+  useEffect(() => {
+    if (failed) void loadMembers(chatId)
+    // Только при открытии чата: смена `failed` сама по себе не повод для повтора.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chatId])
+  useEffect(() => {
+    if (!failed) return
+    return realtime.onReady((_, info) => {
+      if (info.recovered) void loadMembers(chatId)
+    })
+  }, [chatId, failed])
+  const ids = useMemo(() => members?.map((m) => m.user.id) ?? [], [members])
+  const online = useOnlineCount(ids)
+  return <p className={styles.subtitle}>{groupSubtitle(memberCount, online)}</p>
 }
 
 /**

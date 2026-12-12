@@ -48,6 +48,12 @@ const (
 	TypePong            Type = "pong"
 )
 
+// Сервер → клиент: присутствие (api/PROTOCOL.md, раздел 3.1).
+const (
+	TypePresenceSnapshot Type = "presence.snapshot"
+	TypePresenceChanged  Type = "presence.changed"
+)
+
 // Клиент → сервер. call.signal — тот же тип, что у события, но с другой нагрузкой.
 const (
 	TypePing            Type = "ping"
@@ -73,6 +79,7 @@ var (
 		TypeChatCreated, TypeChatUpdated, TypeChatRemoved, TypeCallSummary, TypeCallRing,
 		TypeCallState, TypeCallPeerJoined, TypeCallPeerUpdated, TypeCallPeerLeft, TypeCallScreen,
 		TypeCallSignal, TypeCallChat, TypeCallGuestLink, TypeCallEnded, TypeAck, TypeError, TypePong,
+		TypePresenceSnapshot, TypePresenceChanged,
 	}
 	ClientTypes = []Type{
 		TypePing, TypeTyping, TypeCallInvite, TypeCallAccept, TypeCallDecline, TypeCallCancel,

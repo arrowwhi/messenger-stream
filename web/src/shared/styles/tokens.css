@@ -129,6 +129,9 @@
   --success-bg: #e3f5eb;
   --success-on-bg: #17693f;
 
+  /* Точка «в сети» на аватаре (DESIGN.md §2.1) — от success/solid в обеих темах */
+  --presence-online: var(--success-solid);
+
   --danger-solid: #c9342b;
   --danger-text: #c9342b;
   --danger-bg: #fdecea;

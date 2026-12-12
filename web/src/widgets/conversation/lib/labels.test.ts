@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { membersLabel } from './membersLabel'
+import { groupSubtitle, membersLabel } from './membersLabel'
 import { typingLabel } from './typingLabel'
 
 describe('membersLabel', () => {
@@ -22,5 +22,13 @@ describe('typingLabel', () => {
     expect(typingLabel(['А', 'Б', 'В'])).toBe('Печатают 3 участника')
     expect(typingLabel(Array(5).fill('А'))).toBe('Печатают 5 участников')
     expect(typingLabel(Array(21).fill('А'))).toBe('Печатает 21 участник')
+  })
+})
+
+describe('groupSubtitle', () => {
+  it('добавляет «N в сети», при нуле — только участники', () => {
+    expect(groupSubtitle(5, 2)).toBe('5 участников, 2 в сети')
+    expect(groupSubtitle(3, 1)).toBe('3 участника, 1 в сети')
+    expect(groupSubtitle(5, 0)).toBe('5 участников')
   })
 })

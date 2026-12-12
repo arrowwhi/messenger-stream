@@ -96,6 +96,7 @@ func (s *Service) CreateGroup(ctx context.Context, me int64, title string, membe
 			return err
 		}
 		out.chatCreated(c.ID, everyone)
+		out.contactsChanged(everyone)
 		res, err = s.chats.GetView(ctx, c.ID, me)
 		return err
 	})
@@ -123,7 +124,7 @@ func (s *Service) Rename(ctx context.Context, me, chatID int64, title string) (c
 			if err := s.chats.Rename(ctx, chatID, title); err != nil {
 				return err
 			}
-			if err := s.systemChange(ctx, out, chatID, me, chat.SystemEvent{Type: chat.EventGroupRenamed, Title: title}); err != nil {
+			if _, err := s.systemChange(ctx, out, chatID, me, chat.SystemEvent{Type: chat.EventGroupRenamed, Title: title}); err != nil {
 				return err
 			}
 		}
@@ -137,17 +138,17 @@ func (s *Service) Rename(ctx context.Context, me, chatID int64, title string) (c
 }
 
 // systemChange пишет системное сообщение об изменении группы и ставит в
-// очередь message.new и chat.updated всем текущим участникам.
-func (s *Service) systemChange(ctx context.Context, out *outbox, chatID, actorID int64, ev chat.SystemEvent) error {
+// очередь message.new и chat.updated всем текущим участникам; возвращает их.
+func (s *Service) systemChange(ctx context.Context, out *outbox, chatID, actorID int64, ev chat.SystemEvent) ([]int64, error) {
 	msg, err := s.messages.InsertSystem(ctx, chatID, actorID, ev)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	ids, err := s.members.IDs(ctx, chatID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	out.send(ids, chat.MessageNew{Message: msg})
 	out.chatUpdated(chatID, ids)
-	return nil
+	return ids, nil
 }

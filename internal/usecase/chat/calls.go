@@ -44,6 +44,10 @@ func (s *Service) AddCallRecord(ctx context.Context, chatID, authorID int64, ev 
 		}
 		out.chatCreated(chatID, revealed)
 		out.send(ids, chat.MessageNew{Message: msg})
+		// Первая запись о звонке в личном чате открывает статусы друг друга.
+		if !before.IsGroup() && before.LastMessageID == 0 {
+			out.contactsChanged(ids)
+		}
 		return nil
 	})
 }

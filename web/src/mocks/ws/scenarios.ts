@@ -6,7 +6,16 @@ import type { Emoji } from '../../api/generated/ws'
 import { ws } from '../../ws'
 import { db } from '../db'
 import { guests } from '../guests'
-import { BAD_GUEST_TOKEN, closeAll, closeGuests, ring, sendToGuests, sendToUser } from './server'
+import { contactsOf, isOnline } from './presence'
+import {
+  BAD_GUEST_TOKEN,
+  closeAll,
+  closeGuests,
+  ring,
+  sendToGuests,
+  sendToUser,
+  setPresence,
+} from './server'
 import { setTransport, transport, type Transport } from './socket'
 
 const PHRASES = [
@@ -43,6 +52,25 @@ function peerOf(viewerId: number, chatId: number): number {
   const others = db.memberIds(chatId).filter((id) => id !== viewerId)
   if (others.length === 0) throw new Error(`В чате ${chatId} нет собеседника`)
   return pick(others)
+}
+
+/**
+ * Сосед для сценария присутствия с нужным статусом: из открытого (или верхнего) чата,
+ * иначе любой сосед по чатам.
+ */
+function presencePeer(viewerId: number, wantOnline: boolean): number {
+  const chat = targetChat(viewerId)
+  const fits = (id: number) => id !== viewerId && isOnline(id) === wantOnline
+  const contacts = contactsOf(viewerId)
+  const inChat = db.memberIds(chat.id).filter((id) => fits(id) && contacts.includes(id))
+  const any = contacts.filter(fits)
+  const list = inChat.length > 0 ? inChat : any
+  if (list.length === 0) {
+    throw new Error(
+      wantOnline ? 'Все соседи по чатам уже вне сети' : 'Все соседи по чатам уже в сети',
+    )
+  }
+  return pick(list)
 }
 
 function lastMessage(chatId: number, viewerId: number, onlyText: boolean) {
@@ -85,6 +113,20 @@ export const scenarios = {
       type: 'chat.typing',
       payload: { chat_id: chat.id, user_id: peerOf(viewer, chat.id) },
     })
+  },
+
+  /** Собеседник вошёл в сеть (`presence.changed {online: true}`). */
+  peerOnline(): number {
+    const userId = presencePeer(me(), false)
+    setPresence(userId, true)
+    return userId
+  },
+
+  /** Собеседник вышел из сети (`presence.changed {online: false}`; пауза уже прошла). */
+  peerOffline(): number {
+    const userId = presencePeer(me(), true)
+    setPresence(userId, false)
+    return userId
   },
 
   /** Входящий вызов в личном чате (`call.ring`, звонит 45 с; звонящего нет — принятие сразу завершает звонок). */

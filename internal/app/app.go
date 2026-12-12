@@ -3,13 +3,13 @@
 // Порядок: конфиг → логгер → пул PostgreSQL → миграции → проверки здоровья →
 // репозитории и usecase (auth) с фоновой чисткой сессий → комнаты звонков и
 // гостевые токены в памяти (с фоновой уборкой токенов) → хаб WebSocket →
-// usecase chat, call и guest (события публикует хаб; команды звонков и общий
-// таймер уборки) → лимиты частоты → HTTP-сервер и маршруты.
+// присутствие (хуки хаба) → usecase chat, call и guest (события публикует хаб;
+// команды звонков и общий таймер уборки) → лимиты частоты → HTTP-сервер и маршруты.
 // Остановка: сервер инфраструктуры ловит SIGINT/SIGTERM, дожидается текущих
 // запросов, затем хуками закрывает комнаты звонков (call.ended, call_ended в
-// чаты, не дольше 3 с), WebSocket-соединения и уборку лимитов (всё в пределах
-// SHUTDOWN_TIMEOUT); после этого останавливаются фоновые задачи и
-// закрывается пул.
+// чаты, не дольше 3 с), WebSocket-соединения, останавливает присутствие (пишет
+// last_seen_at) и уборку лимитов (всё в пределах SHUTDOWN_TIMEOUT); после этого
+// останавливаются фоновые задачи и закрывается пул.
 // Новые зависимости (репозитории, usecase) добавляются сюда же
 // явным кодом — без DI-контейнеров.
 package app
@@ -39,6 +39,7 @@ import (
 	chatuc "github.com/arrowwhi/messenger-stream/internal/usecase/chat"
 	"github.com/arrowwhi/messenger-stream/internal/usecase/guest"
 	"github.com/arrowwhi/messenger-stream/internal/usecase/ice"
+	presenceuc "github.com/arrowwhi/messenger-stream/internal/usecase/presence"
 	"github.com/arrowwhi/messenger-stream/web"
 )
 
@@ -139,12 +140,18 @@ func Run(ctx context.Context, envFile string) error {
 	// истечение, чистка) — в той же фоновой группе, что и чистка сессий.
 	background.Go(func() { hub.RunSessionCheck(bgCtx) })
 
+	// --- присутствие: соединения считает по хукам хаба ---
+	presenceSvc, err := newPresenceService(pool, hub)
+	if err != nil {
+		return err
+	}
+
 	// --- переписка и звонки: события публикует хаб ---
 	// Чат выводит удалённого участника из звонка (CallRoster), а звонок пишет
 	// call_ended в чат (CallRecorder): сигнализация подставляется в roster
 	// после сборки, до приёма запросов.
 	roster := &callRoster{}
-	chatSvc, err := newChatService(pool, hub, roster)
+	chatSvc, err := newChatService(pool, hub, roster, presenceSvc)
 	if err != nil {
 		return err
 	}
@@ -183,7 +190,9 @@ func Run(ctx context.Context, envFile string) error {
 	// --- http ---
 	srv, err := transporthttp.NewServer(cfg.HTTP, transporthttp.DefaultTimeouts(cfg.App.ShutdownTimeout),
 		cfg.RateLimit.TrustedProxyHops, checks,
-		signaling.Shutdown, hub.Shutdown, limits.Close)
+		// Присутствие — после хаба: все соединения уже закрыты, Stop пишет
+		// last_seen_at и событий «вышел» не шлёт.
+		signaling.Shutdown, hub.Shutdown, presenceSvc.Stop, limits.Close)
 	if err != nil {
 		return err
 	}
@@ -380,9 +389,30 @@ func readinessCheck(name string, check health.CheckFunc) health.CheckFunc {
 	}
 }
 
+// newPresenceService собирает присутствие и подписывает его на хуки хаба (до
+// старта сервера). Гостей хаб в OnConnect не передаёт, в OnDisconnect они
+// отсекаются здесь.
+func newPresenceService(pool *postgres.Pool, hub *ws.Hub) (*presenceuc.Service, error) {
+	repo := postgres.NewPresenceRepo(pool)
+	svc, err := presenceuc.NewService(presenceuc.Deps{Contacts: repo, LastSeen: repo, Events: hub}, presenceuc.Config{})
+	if err != nil {
+		return nil, fmt.Errorf("build presence service: %w", err)
+	}
+	hub.OnConnect(func(ctx context.Context, c ws.Client) {
+		svc.Connected(ctx, c.UserID, c.ConnID)
+	})
+	hub.OnDisconnect(func(ctx context.Context, c ws.Client) {
+		if c.Guest == nil {
+			svc.Disconnected(ctx, c.UserID)
+		}
+	})
+	return svc, nil
+}
+
 // newChatService собирает сценарии переписки поверх пула; события публикует
-// хаб WebSocket, удалённых участников выводит из звонка calls.
-func newChatService(pool *postgres.Pool, events realtime.Publisher, calls chatuc.CallRoster) (*chatuc.Service, error) {
+// хаб WebSocket, удалённых участников выводит из звонка calls, смену круга
+// видимости получает присутствие.
+func newChatService(pool *postgres.Pool, events realtime.Publisher, calls chatuc.CallRoster, presence chatuc.PresenceNotifier) (*chatuc.Service, error) {
 	svc, err := chatuc.NewService(chatuc.Deps{
 		Chats:     postgres.NewChatRepo(pool),
 		Members:   postgres.NewChatMemberRepo(pool),
@@ -391,6 +421,7 @@ func newChatService(pool *postgres.Pool, events realtime.Publisher, calls chatuc
 		Tx:        postgres.NewTransactor(pool),
 		Events:    events,
 		Calls:     calls,
+		Presence:  presence,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("build chat service: %w", err)

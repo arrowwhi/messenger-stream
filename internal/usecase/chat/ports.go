@@ -20,3 +20,17 @@ type CallRoster interface {
 type noCalls struct{}
 
 func (noCalls) RemoveUser(context.Context, int64, int64) {}
+
+// PresenceNotifier — сервис присутствия (usecase presence): после того как
+// изменился круг видимости пользователей (первое сообщение в личном чате,
+// создание группы, добавление или удаление участника, выход), каждому из них
+// нужен свежий снимок присутствия. Вызывается после фиксации транзакции,
+// ошибок не возвращает и не блокируется на базе.
+type PresenceNotifier interface {
+	ContactsChanged(ctx context.Context, userIDs []int64)
+}
+
+// noPresence — PresenceNotifier без присутствия.
+type noPresence struct{}
+
+func (noPresence) ContactsChanged(context.Context, []int64) {}

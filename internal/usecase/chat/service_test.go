@@ -35,7 +35,7 @@ var (
 
 // published — один вызов Publisher.
 type published struct {
-	method string // ToUser | ToUsers
+	method string // ToUser | ToUsers | RemoveUser | ContactsChanged
 	to     []int64
 	event  realtime.Event
 }
@@ -81,6 +81,11 @@ func newEnv(t *testing.T) *env {
 		Do(func(_ context.Context, ids []int64, ev realtime.Event) {
 			e.log = append(e.log, published{method: "ToUsers", to: append([]int64(nil), ids...), event: ev})
 		})
+	presence := mocks.NewMockPresenceNotifier(ctrl)
+	presence.EXPECT().ContactsChanged(gomock.Any(), gomock.Any()).AnyTimes().
+		Do(func(_ context.Context, ids []int64) {
+			e.log = append(e.log, published{method: "ContactsChanged", to: append([]int64(nil), ids...)})
+		})
 	e.calls.EXPECT().RemoveUser(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes().
 		Do(func(_ context.Context, chatID, userID int64) {
 			e.log = append(e.log, published{method: "RemoveUser", to: []int64{chatID, userID}})
@@ -100,7 +105,7 @@ func newEnv(t *testing.T) *env {
 
 	svc, err := chatuc.NewService(chatuc.Deps{
 		Chats: e.chats, Members: e.members, Messages: e.messages, Reactions: e.reactions,
-		Tx: e.tx, Events: events, Calls: e.calls,
+		Tx: e.tx, Events: events, Calls: e.calls, Presence: presence,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -245,6 +250,7 @@ func TestCreateGroup(t *testing.T) {
 			{"ToUser", []int64{anna}, chat.ChatCreated{View: view(group, anna), ViewerID: anna}},
 			{"ToUser", []int64{boris}, chat.ChatCreated{View: view(group, boris), ViewerID: boris}},
 			{"ToUser", []int64{vera}, chat.ChatCreated{View: view(group, vera), ViewerID: vera}},
+			{"ContactsChanged", []int64{anna, boris, vera}, nil},
 		})
 	})
 	t.Run("alone: no members_added", func(t *testing.T) {
@@ -256,8 +262,8 @@ func TestCreateGroup(t *testing.T) {
 		if _, err := e.svc.CreateGroup(ctxTest, anna, "Я", nil); err != nil {
 			t.Fatal(err)
 		}
-		if len(e.log) != 1 {
-			t.Errorf("published %+v, want one chat.created", e.log)
+		if len(e.log) != 2 || e.log[1].method != "ContactsChanged" {
+			t.Errorf("published %+v, want chat.created and ContactsChanged", e.log)
 		}
 	})
 }
@@ -397,6 +403,7 @@ func TestAddMembers(t *testing.T) {
 			{"ToUsers", []int64{anna, boris}, chat.MessageNew{Message: sys}},
 			{"ToUser", []int64{anna}, chat.ChatUpdated{View: view(group, anna), ViewerID: anna}},
 			{"ToUser", []int64{boris}, chat.ChatUpdated{View: view(group, boris), ViewerID: boris}},
+			{"ContactsChanged", []int64{anna, boris, vera, gleb}, nil},
 		})
 	})
 }
@@ -427,6 +434,7 @@ func TestRemoveMember(t *testing.T) {
 		wantLog(t, e.log, []published{
 			{"ToUser", []int64{anna}, chat.ChatRemoved{ChatID: chatID}},
 			{"RemoveUser", []int64{chatID, anna}, nil},
+			{"ContactsChanged", []int64{anna}, nil},
 		})
 	})
 	t.Run("target not a member", func(t *testing.T) {
@@ -460,6 +468,7 @@ func TestRemoveMember(t *testing.T) {
 			{"ToUser", []int64{anna}, chat.ChatUpdated{View: view(group, anna), ViewerID: anna}},
 			{"ToUser", []int64{boris}, chat.ChatUpdated{View: view(group, boris), ViewerID: boris}},
 			{"RemoveUser", []int64{chatID, vera}, nil},
+			{"ContactsChanged", []int64{vera, anna, boris}, nil},
 		})
 	})
 	t.Run("member leaves", func(t *testing.T) {
@@ -482,6 +491,7 @@ func TestRemoveMember(t *testing.T) {
 			{"ToUser", []int64{anna}, chat.MessageNew{Message: sys}},
 			{"ToUser", []int64{anna}, chat.ChatUpdated{View: view(group, anna), ViewerID: anna}},
 			{"RemoveUser", []int64{chatID, boris}, nil},
+			{"ContactsChanged", []int64{boris, anna}, nil},
 		})
 	})
 	t.Run("transaction fails: nothing published, nobody removed from call", func(t *testing.T) {
@@ -624,6 +634,8 @@ func TestSend_FirstMessageRevealsDirectChat(t *testing.T) {
 		{"ToUser", []int64{boris}, chat.ChatCreated{View: view(revealed, boris), ViewerID: boris}},
 		{"ToUsers", []int64{anna, boris}, chat.MessageNew{Message: msg}},
 		{"ToUsers", []int64{anna, boris}, chat.ChatRead{ChatID: chatID, UserID: anna, LastReadMessageID: 101}},
+		// Первое сообщение в личном чате открывает статусы друг друга.
+		{"ContactsChanged", []int64{anna, boris}, nil},
 	})
 }
 
@@ -855,7 +867,10 @@ func TestFlush_ViewErrorSkipsOnlyThatRecipient(t *testing.T) {
 	if _, err := e.svc.CreateGroup(ctxTest, anna, "Друзья", []int64{boris}); err != nil {
 		t.Fatal(err)
 	}
-	wantLog(t, e.log, []published{{"ToUser", []int64{boris}, chat.ChatCreated{View: view(group, boris), ViewerID: boris}}})
+	wantLog(t, e.log, []published{
+		{"ToUser", []int64{boris}, chat.ChatCreated{View: view(group, boris), ViewerID: boris}},
+		{"ContactsChanged", []int64{anna, boris}, nil},
+	})
 }
 
 // Клиент оборвал запрос сразу после фиксации: рассылка идёт на контексте без
@@ -893,6 +908,7 @@ func TestFlush_SurvivesCancelledRequest(t *testing.T) {
 		{"ToUser", []int64{anna}, chat.ChatUpdated{View: view(group, anna), ViewerID: anna}},
 		{"ToUser", []int64{boris}, chat.ChatUpdated{View: view(group, boris), ViewerID: boris}},
 		{"RemoveUser", []int64{chatID, vera}, nil},
+		{"ContactsChanged", []int64{vera, anna, boris}, nil},
 	})
 }
 

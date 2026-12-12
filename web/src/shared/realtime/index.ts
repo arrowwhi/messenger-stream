@@ -7,11 +7,13 @@
 //   realtime.status() / realtime.onStatus(fn)                 'connecting' | 'online' | 'reconnecting' | 'offline'
 //   useRealtimeEvent(type, handler), useRealtimeReady(handler), useRealtimeStatus()
 //   notifyTyping(chatId), useTypingUsers(chatId)
+//   usePresence(userId), useOnlineCount(ids)                 присутствие (presence.ts)
 //
 // Доставка синхронная, в порядке поступления от источника. Статус: без источника —
 // `connecting`; `navigator.onLine === false` — `offline`; иначе — статус источника:
 // `connecting` (первое подключение), `online`, `reconnecting` (связь потеряна).
-// resetTyping() — сброс «печатает…» и текущего пользователя при выходе.
+// resetTyping() и resetPresence() — сброс «печатает…», присутствия и текущего
+// пользователя при выходе.
 //
 // Источник подключается в одном месте — connectRealtimeSource(source): клиент WebSocket
 // (`wsRealtimeSource` из `@/ws`) подключает `startSessionEffects()` в
@@ -40,3 +42,5 @@ export {
   TYPING_TTL_MS,
   useTypingUsers,
 } from './typing'
+export { countOnline, getPresence, resetPresence, useOnlineCount, usePresence } from './presence'
+export type { Presence } from './presence'

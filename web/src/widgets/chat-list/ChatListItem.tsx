@@ -3,7 +3,7 @@ import { Link } from 'react-router'
 import { chatColorKey, chatTitle, useChat } from '@/entities/chat'
 import { useSessionStore } from '@/entities/session'
 import { ensureUsers, useUsersStore } from '@/entities/user'
-import { useTypingUsers } from '@/shared/realtime'
+import { usePresence, useTypingUsers } from '@/shared/realtime'
 import { Avatar, CountBadge, Icon, type AvatarSize } from '@/shared/ui'
 import {
   chatAriaLabel,
@@ -35,6 +35,8 @@ export const ChatListItem = memo(function ChatListItem({
   const chat = useChat(chatId)
   const meId = useSessionStore((s) => s.user?.id ?? null)
   const typingUserIds = useTypingUsers(chatId)
+  // Точка «в сети» — только у личного чата (собеседник); у группы её нет.
+  const peerOnline = usePresence(chat?.type === 'direct' ? chat.peer?.id : null)?.online ?? false
 
   // Подписка только на имена, нужные этой строке (автор, участники события, кто печатает):
   // загрузка чужих имён в кэш строку не перерисовывает. Селектор возвращает строку —
@@ -72,9 +74,9 @@ export const ChatListItem = memo(function ChatListItem({
         className={styles.row}
         data-chat-row=""
         aria-current={selected ? 'page' : undefined}
-        aria-label={chatAriaLabel(chat, preview, status, time)}
+        aria-label={chatAriaLabel(chat, preview, status, time, peerOnline)}
       >
-        <Avatar name={title} colorKey={chatColorKey(chat)} size={avatarSize} />
+        <Avatar name={title} colorKey={chatColorKey(chat)} size={avatarSize} online={peerOnline} />
         <span className={styles.text}>
           <span className={styles.top}>
             <span className={styles.name}>{title}</span>

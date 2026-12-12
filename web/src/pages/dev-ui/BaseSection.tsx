@@ -367,6 +367,13 @@ export function BaseSection() {
             <Avatar name="Маша Петрова" colorKey="u-masha" size={96} speaking />
           </Item>
         </Row>
+        <Row label="В сети (точка 25 %, не меньше 8 px)">
+          {([24, 32, 40, 48, 72, 96] as const).map((size) => (
+            <Item key={size} label={`${size}`}>
+              <Avatar name="Игорь Лебедев" colorKey="u-igor" size={size} online />
+            </Item>
+          ))}
+        </Row>
       </Demo>
 
       <Demo title="Бейдж, метка, спиннер">

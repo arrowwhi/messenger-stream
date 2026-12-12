@@ -53,3 +53,54 @@
   outline-width: 3px;
   outline-offset: 3px;
 }
+
+/*
+ * Точка «в сети» (DESIGN.md §2.1): диаметр 25 % аватара, не меньше 8 px, справа снизу.
+ * Обводка 2 px «цветом фона под аватаром» — прозрачный вырез в самом аватаре (маска),
+ * поэтому совпадает с любым фоном: строка списка, наведение, выделение, обе темы.
+ */
+.presence {
+  --presence-dot: 10px;
+
+  position: relative;
+  display: inline-grid;
+  flex: none;
+}
+
+.presence[data-size='24'],
+.presence[data-size='32'] {
+  --presence-dot: 8px;
+}
+
+.presence[data-size='48'] {
+  --presence-dot: 12px;
+}
+
+.presence[data-size='72'] {
+  --presence-dot: 18px;
+}
+
+.presence[data-size='96'] {
+  --presence-dot: 24px;
+}
+
+.avatar[data-online] {
+  --presence-cut: calc(var(--presence-dot) / 2 + 2px);
+  --presence-center: calc(100% - var(--presence-dot) / 2);
+
+  mask: radial-gradient(
+    circle at var(--presence-center) var(--presence-center),
+    transparent var(--presence-cut),
+    black calc(var(--presence-cut) + 0.5px)
+  );
+}
+
+.dot {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: var(--presence-dot);
+  height: var(--presence-dot);
+  border-radius: var(--radius-full);
+  background: var(--presence-online);
+}

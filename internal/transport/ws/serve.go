@@ -237,6 +237,13 @@ func (h *Hub) serveConn(c *conn, ready func(ctx context.Context) ([]byte, error)
 
 	start := time.Now()
 	logger.Info(c.ctx).Msg("ws connected")
+	if c.client.Guest == nil {
+		for _, fn := range h.connect {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(c.ctx), h.cfg.CommandTimeout)
+			fn(ctx, c.client)
+			cancel()
+		}
+	}
 
 	readErr := h.run(c, ready)
 

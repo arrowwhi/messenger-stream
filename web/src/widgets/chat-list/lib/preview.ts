@@ -102,8 +102,11 @@ export function chatAriaLabel(
   preview: ChatPreview,
   status: 'sent' | 'read' | null,
   time: string,
+  /** Собеседник личного чата в сети. */
+  online = false,
 ): string {
   const parts = [chatTitle(chat)]
+  if (online) parts.push('в сети')
   if (chat.unread_count > 0) {
     const n = chat.unread_count
     parts.push(`${n} ${plural(n, 'непрочитанное', 'непрочитанных', 'непрочитанных')}`)

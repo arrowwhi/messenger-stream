@@ -180,9 +180,10 @@ type Hub struct {
 	sessions SessionChecker
 	cookies  middleware.Cookies
 
-	// handlers и disconnect заполняются до первого подключения и дальше
-	// только читаются.
+	// handlers, connect и disconnect заполняются до первого подключения и
+	// дальше только читаются.
 	handlers   map[dto.Type]handlerEntry
+	connect    []func(ctx context.Context, c Client)
 	disconnect []func(ctx context.Context, c Client)
 	started    atomic.Bool
 
@@ -297,6 +298,19 @@ func (h *Hub) Handle(t dto.Type, fn HandlerFunc, opts ...HandleOption) {
 		o(&e)
 	}
 	h.handlers[t] = e
+}
+
+// OnConnect добавляет функцию, которую хаб вызывает после регистрации
+// соединения пользователя (не гостя) — в горутине соединения, до ready.
+// Кадры, поставленные ею в очередь соединения, уйдут после ready. Функция не
+// должна блокироваться (долгую работу — в свою горутину). Для каждого
+// соединения, для которого вызвана OnConnect, позже вызывается и
+// OnDisconnect. Регистрируется до первого подключения.
+func (h *Hub) OnConnect(fn func(ctx context.Context, c Client)) {
+	if h.started.Load() {
+		panic("ws: OnConnect after the hub started serving")
+	}
+	h.connect = append(h.connect, fn)
 }
 
 // OnDisconnect добавляет функцию, которую хаб вызывает после удаления

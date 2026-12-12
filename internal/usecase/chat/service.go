@@ -12,8 +12,9 @@ import (
 //go:generate go run go.uber.org/mock/mockgen@v0.6.0 -destination=mocks/ports.go -package=mocks github.com/arrowwhi/messenger-stream/internal/domain/chat ChatStore,MemberStore,MessageStore,ReactionStore,Transactor
 //go:generate go run go.uber.org/mock/mockgen@v0.6.0 -destination=mocks/realtime.go -package=mocks github.com/arrowwhi/messenger-stream/internal/domain/realtime Publisher
 
-// Deps — зависимости сервиса. Calls можно не задавать: по умолчанию звонков
-// нет (заглушка до этапа звонков).
+// Deps — зависимости сервиса. Calls можно не задавать: тогда выводить из
+// звонка некого (тесты, сборка без звонков). Presence тоже необязателен (без него
+// снимки присутствия при изменении круга видимости не рассылаются).
 type Deps struct {
 	Chats     chat.ChatStore
 	Members   chat.MemberStore
@@ -24,6 +25,8 @@ type Deps struct {
 	Events realtime.Publisher
 	// Calls — вывод удалённого участника из звонка группы.
 	Calls CallRoster
+	// Presence — свежие снимки присутствия при изменении круга видимости.
+	Presence PresenceNotifier
 }
 
 // Service — сценарии переписки.
@@ -35,6 +38,7 @@ type Service struct {
 	tx        chat.Transactor
 	events    realtime.Publisher
 	calls     CallRoster
+	presence  PresenceNotifier
 }
 
 // NewService собирает сервис.
@@ -50,9 +54,13 @@ func NewService(d Deps) (*Service, error) {
 		tx:        d.Tx,
 		events:    d.Events,
 		calls:     d.Calls,
+		presence:  d.Presence,
 	}
 	if s.calls == nil {
 		s.calls = noCalls{}
+	}
+	if s.presence == nil {
+		s.presence = noPresence{}
 	}
 	return s, nil
 }

@@ -73,6 +73,7 @@ func (s *Service) announceAdded(ctx context.Context, out *outbox, chatID, me int
 	out.chatCreated(chatID, added)
 	out.send(old, chat.MessageNew{Message: msg})
 	out.chatUpdated(chatID, old)
+	out.contactsChanged(ids)
 	return nil
 }
 
@@ -102,12 +103,16 @@ func (s *Service) RemoveMember(ctx context.Context, me, chatID, userID int64) er
 			return err
 		}
 		out.send([]int64{userID}, chat.ChatRemoved{ChatID: chatID})
+		// Владелец вышел последним — группа удалена вместе с перепиской: остальных
+		// нет, системное сообщение некому показывать.
+		var rest []int64
 		if !groupDeleted {
-			if err := s.systemChange(ctx, out, chatID, me, ev); err != nil {
+			if rest, err = s.systemChange(ctx, out, chatID, me, ev); err != nil {
 				return err
 			}
 		}
 		out.leaveCall(chatID, userID)
+		out.contactsChanged(append([]int64{userID}, rest...))
 		return nil
 	})
 }
@@ -131,7 +136,7 @@ func (s *Service) TransferOwnership(ctx context.Context, me, chatID, newOwnerID 
 			}
 			return err
 		}
-		if err := s.systemChange(ctx, out, chatID, me, chat.SystemEvent{Type: chat.EventOwnerChanged, UserID: newOwnerID}); err != nil {
+		if _, err := s.systemChange(ctx, out, chatID, me, chat.SystemEvent{Type: chat.EventOwnerChanged, UserID: newOwnerID}); err != nil {
 			return err
 		}
 		var err error

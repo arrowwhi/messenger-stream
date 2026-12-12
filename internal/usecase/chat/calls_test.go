@@ -43,6 +43,7 @@ func TestAddCallRecord(t *testing.T) {
 		wantLog(t, e.log, []published{
 			{"ToUser", []int64{boris}, chat.ChatCreated{View: view(direct, boris), ViewerID: boris}},
 			{"ToUsers", []int64{anna, boris}, chat.MessageNew{Message: sys}},
+			{"ContactsChanged", []int64{anna, boris}, nil},
 		})
 	})
 	t.Run("not a call record", func(t *testing.T) {

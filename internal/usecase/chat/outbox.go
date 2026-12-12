@@ -27,6 +27,8 @@ type delivery struct {
 
 	// removedFromCall — после рассылки вывести пользователя из звонка чата.
 	removedFromCall bool
+	// contactsChanged — у получателей изменился круг видимости присутствия.
+	contactsChanged bool
 }
 
 // outbox — события, накопленные в транзакции; рассылаются после фиксации в
@@ -64,6 +66,15 @@ func (o *outbox) leaveCall(chatID, userID int64) {
 	o.items = append(o.items, delivery{to: []int64{userID}, viewChat: chatID, removedFromCall: true})
 }
 
+// contactsChanged — у пользователей изменился круг видимости присутствия
+// (PresenceNotifier).
+func (o *outbox) contactsChanged(userIDs []int64) {
+	if len(userIDs) == 0 {
+		return
+	}
+	o.items = append(o.items, delivery{to: userIDs, contactsChanged: true})
+}
+
 // flush рассылает накопленное. Ошибка чтения вида чата не отменяет уже
 // зафиксированное изменение: событие этому получателю пропускается (клиент
 // догонит состояние через REST), остальным уходит.
@@ -72,6 +83,8 @@ func (s *Service) flush(ctx context.Context, o *outbox) {
 		switch {
 		case d.removedFromCall:
 			s.calls.RemoveUser(ctx, d.viewChat, d.to[0])
+		case d.contactsChanged:
+			s.presence.ContactsChanged(ctx, d.to)
 		case d.event != nil && len(d.to) == 1:
 			s.events.ToUser(ctx, d.to[0], d.event)
 		case d.event != nil:

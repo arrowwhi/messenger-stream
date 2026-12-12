@@ -10,7 +10,7 @@
 |---|---|---|
 | [`openapi.yaml`](openapi.yaml) | REST: все эндпоинты, ошибки, лимиты, пагинация, идемпотентность | OpenAPI 3.1 |
 | [`schemas/*.yaml`](schemas) | общие модели REST и WebSocket: `User`, `Chat`, `Message`, `SystemEvent`, `CallSummary`, `CallState`… — один файл на модель | JSON Schema 2020-12 (как в OpenAPI 3.1) |
-| [`ws/protocol.yaml`](ws/protocol.yaml) | все кадры WebSocket: конверт, `Server*` (22) и `Client*` (14) | JSON Schema draft-07 |
+| [`ws/protocol.yaml`](ws/protocol.yaml) | все кадры WebSocket: конверт, `Server*` (24) и `Client*` (14) | JSON Schema draft-07 |
 | [`asyncapi.yaml`](asyncapi.yaml) | каналы `/ws` и `/ws/guest`, кто что шлёт, примеры каждого кадра | AsyncAPI 3.0 (payload — ссылки на `ws/protocol.yaml`) |
 | [`PROTOCOL.md`](PROTOCOL.md) | прозой: гарантии, переподключение, машины состояний звонков, mesh, показ экрана, гости | Markdown + mermaid |
 | [`oapi-codegen.yaml`](oapi-codegen.yaml) | настройки генерации Go | |
