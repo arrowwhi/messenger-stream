@@ -9,9 +9,8 @@ import {
   normalizeGroupTitle,
   requestErrorText,
 } from '@/features/new-chat/groupTitle'
-import { UserRowSkeleton, UserStaticRow, type UserStaticRowProps } from '@/features/user-picker'
+import { UserRowSkeleton } from '@/features/user-picker'
 import { useIsMobile } from '@/shared/hooks/useBreakpoint'
-import { usePresence } from '@/shared/realtime'
 import {
   Avatar,
   Button,
@@ -35,6 +34,7 @@ import {
   upsertChat,
 } from './chatSync'
 import { forgetMembers, loadMembers, removeMemberOptimistic, useChatMembers } from './membersStore'
+import { MemberRow } from './MemberRow'
 import { membersCountText } from './plural'
 import { chatRemovedText, GROUP_DELETED_TEXT } from './removedText'
 import styles from './ChatMembers.module.css'
@@ -577,10 +577,4 @@ function GroupTitle({ chat, editable, onLocal, onServer }: GroupTitleProps) {
       )}
     </>
   )
-}
-
-/** Участник группы с точкой «в сети» (у себя точки нет). */
-function MemberRow({ meId, ...props }: UserStaticRowProps & { meId: number }) {
-  const online = usePresence(props.user.id === meId ? null : props.user.id)?.online ?? false
-  return <UserStaticRow {...props} online={online} />
 }
