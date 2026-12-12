@@ -96,3 +96,35 @@ func TestRunSessionCleanup_RunsAndStops(t *testing.T) {
 		}
 	}
 }
+
+type countingGuestCleaner struct{ calls atomic.Int32 }
+
+func (c *countingGuestCleaner) Cleanup(context.Context) int {
+	c.calls.Add(1)
+	return 1
+}
+
+func TestRunGuestCleanup_RunsAndStops(t *testing.T) {
+	c := &countingGuestCleaner{}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		runGuestCleanup(ctx, c, time.Millisecond)
+		close(done)
+	}()
+
+	deadline := time.After(5 * time.Second)
+	for c.calls.Load() < 3 {
+		select {
+		case <-deadline:
+			t.Fatal("guest cleanup did not repeat")
+		case <-time.After(time.Millisecond):
+		}
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("guest cleanup did not stop on context cancel")
+	}
+}
