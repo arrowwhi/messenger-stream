@@ -386,6 +386,36 @@ describe('GuestFlow: закрытие 4401', () => {
     expect(deps.memory.has(KEY)).toBe(false)
   })
 
+  it('«Выйти» из failed — тоже выход: токен удалён сразу, итог «вы вышли»', async () => {
+    const { deps, flow } = setup()
+    await enterCall(flow, deps)
+    const controller = deps.controllers[0]!
+    controller.setPhase('failed')
+    const leave = vi.fn()
+    controller.actions.leave = leave
+    const state = flow.getState()
+    if (state.kind !== 'call') throw new Error('ожидался звонок')
+    state.controller.actions.leave()
+    expect(leave).toHaveBeenCalledTimes(1)
+    expect(deps.memory.has(KEY)).toBe(false)
+    deps.ws.setStatus({ kind: 'closed', reason: 'auth' })
+    expect(flow.getState()).toEqual({ kind: 'ended', reason: 'left' })
+  })
+
+  it('обрыв в звонке, затем 4401 на переподключении — звонок кончился без гостя', async () => {
+    const { deps, flow } = setup()
+    await enterCall(flow, deps)
+    deps.controllers[0]!.setPhase('active')
+    deps.preview.mockClear()
+    deps.ws.setStatus({ kind: 'reconnecting', attempt: 1, nextAt: null })
+    expect(kind(flow)).toBe('call')
+    deps.ws.setStatus({ kind: 'closed', reason: 'auth' })
+    await flush()
+    expect(flow.getState()).toEqual({ kind: 'ended', reason: 'ended' })
+    expect(deps.preview).not.toHaveBeenCalled()
+    expect(deps.memory.has(KEY)).toBe(false)
+  })
+
   it('свой выход, о котором сказал сервер (call.peer.left {left} о себе), — «вы вышли»', async () => {
     const { deps, flow } = setup()
     await enterCall(flow, deps)

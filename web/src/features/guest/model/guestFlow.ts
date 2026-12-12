@@ -337,6 +337,10 @@ export class GuestFlow {
    * после `call.leave` закроет соединение кодом 4401, и это может случиться раньше, чем
    * контроллер сменит фазу на ended. «Отмена» на проверке микрофона (звонка ещё не было) —
    * не выход, её разбирает подписка в `enter` (idle после preparing → «Назад»).
+   *
+   * Решение: `leave` из любой другой фазы (joining, active, reconnecting, failed…) — выход.
+   * Из `failed` тоже: гость сам отказался от звонка, и токен ему больше не нужен. Токен
+   * удаляется сразу, итог — «Вы вышли», что бы потом ни сказали контроллер или сервер.
    */
   private watchLeave(controller: GuestCallController): GuestCallController {
     const actions: CallActions = {
@@ -388,7 +392,9 @@ export class GuestFlow {
     if (status.reason === 'auth') {
       if (this.state.kind === 'call') {
         // 4401 после `ready`: сервер закрыл соединение после своего выхода, `call.ended` или
-        // ответа unauthorized/not_found на вход — звонок для гостя закончился.
+        // ответа unauthorized/not_found на вход — звонок для гостя закончился. Обрыв (`lost`)
+        // токен на сервере не гасит (место держится 30 с, токен жив до конца звонка), поэтому
+        // 4401 на переподключении значит, что звонок кончился, пока гостя не было.
         this.finish({ kind: 'ended', reason: this.leaving ? 'left' : 'ended' })
         return
       }
