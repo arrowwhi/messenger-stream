@@ -70,3 +70,21 @@ func TestRoomSnapshotIsACopy(t *testing.T) {
 		t.Error("room without a link must give a nil GuestLink")
 	}
 }
+
+func TestLostEndReasonAndMissed(t *testing.T) {
+	ringing := &call.Room{Kind: call.KindDirect, State: call.StateRinging}
+	active := &call.Room{Kind: call.KindDirect, State: call.StateActive}
+	if !ringing.Ringing() || active.Ringing() || newRoom().Ringing() {
+		t.Error("Ringing must hold only for an unanswered direct call")
+	}
+	if ringing.LostEndReason() != call.EndCancelled || active.LostEndReason() != call.EndEnded ||
+		newRoom().LostEndReason() != call.EndEnded {
+		t.Error("LostEndReason: ringing → cancelled, otherwise ended")
+	}
+	if (call.CallEnded{Reason: call.EndEnded, Missed: true}).HasConversation() {
+		t.Error("an unanswered call closed with ended has no conversation")
+	}
+	if !(call.CallEnded{Reason: call.EndHangup}).HasConversation() {
+		t.Error("hangup has a conversation")
+	}
+}

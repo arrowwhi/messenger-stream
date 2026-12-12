@@ -124,6 +124,10 @@ func (p *fakePublisher) ToUser(_ context.Context, id int64, e realtime.Event) {
 	p.out = append(p.out, sent{users: []int64{id}, event: e})
 }
 
+func (p *fakePublisher) ToUserExcept(_ context.Context, id int64, _ realtime.ConnID, e realtime.Event) {
+	p.out = append(p.out, sent{users: []int64{id}, event: e})
+}
+
 func (p *fakePublisher) ToUsers(_ context.Context, ids []int64, e realtime.Event) {
 	p.out = append(p.out, sent{users: slices.Clone(ids), event: e})
 }

@@ -17,7 +17,9 @@ import (
 // nopPublisher — рассылка в никуда: здесь важны только ответы сценария.
 type nopPublisher struct{}
 
-func (nopPublisher) ToUser(context.Context, int64, realtime.Event)              {}
+func (nopPublisher) ToUser(context.Context, int64, realtime.Event) {}
+func (nopPublisher) ToUserExcept(context.Context, int64, realtime.ConnID, realtime.Event) {
+}
 func (nopPublisher) ToUsers(context.Context, []int64, realtime.Event)           {}
 func (nopPublisher) ToConn(context.Context, realtime.ConnID, realtime.Event)    {}
 func (nopPublisher) ToConns(context.Context, []realtime.ConnID, realtime.Event) {}

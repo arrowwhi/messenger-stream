@@ -23,7 +23,17 @@ type Room struct {
 	GuestLink *GuestLink
 	// Chat — временный чат звонка.
 	Chat ChatLog
+	// CallerID и CalleeID — у личного звонка: кто позвонил и кого вызвали
+	// (call.invite); у группы нули.
+	CallerID int64
+	CalleeID int64
+	// RingExpiresAt — когда неотвеченный вызов закончится no_answer; после
+	// принятия не используется.
+	RingExpiresAt time.Time
 }
+
+// Ringing сообщает, что это неотвеченный личный вызов.
+func (r *Room) Ringing() bool { return r.Kind == KindDirect && r.State == StateRinging }
 
 // Count — занятые места, включая переподключающихся.
 func (r *Room) Count() int { return len(r.Peers) }
@@ -184,7 +194,7 @@ func (r *Room) ShouldClose() bool {
 // LeaveEndReason — причина call.ended, если комната закрылась после
 // добровольного ухода (call.leave, удаление из группы): у группы — ended, у
 // личного звонка в active — hangup, у неотвеченного вызова — cancelled.
-// Потеря связи (lost) всегда закрывает с ended.
+// Потеря связи (lost) закрывает по LostEndReason.
 func (r *Room) LeaveEndReason() EndReason {
 	switch {
 	case r.Kind == KindGroup:
@@ -196,18 +206,31 @@ func (r *Room) LeaveEndReason() EndReason {
 	}
 }
 
+// LostEndReason — причина call.ended, если комната закрылась после того, как
+// участник не вернулся за ReconnectGrace: звонящий, оборвавшийся во время
+// неотвеченного вызова, — cancelled (вызов не состоялся), иначе ended.
+func (r *Room) LostEndReason() EndReason {
+	if r.Ringing() {
+		return EndCancelled
+	}
+	return EndEnded
+}
+
 // Snapshot — копия комнаты без чата: срез мест и гостевая ссылка не делят
 // память с комнатой.
 func (r *Room) Snapshot() Snapshot {
 	s := Snapshot{
-		ID:           r.ID,
-		ChatID:       r.ChatID,
-		Kind:         r.Kind,
-		State:        r.State,
-		Title:        r.Title,
-		StartedAt:    r.ConversationStart(),
-		Peers:        append([]Peer(nil), r.Peers...),
-		ScreenPeerID: r.ScreenPeerID,
+		ID:            r.ID,
+		ChatID:        r.ChatID,
+		Kind:          r.Kind,
+		State:         r.State,
+		Title:         r.Title,
+		StartedAt:     r.ConversationStart(),
+		Peers:         append([]Peer(nil), r.Peers...),
+		ScreenPeerID:  r.ScreenPeerID,
+		CallerID:      r.CallerID,
+		CalleeID:      r.CalleeID,
+		RingExpiresAt: r.RingExpiresAt,
 	}
 	if r.GuestLink != nil {
 		link := *r.GuestLink

@@ -46,6 +46,10 @@ func (p *fakePub) ToUser(_ context.Context, id int64, e realtime.Event) {
 	p.add([]string{fmt.Sprintf("u%d", id)}, e)
 }
 
+func (p *fakePub) ToUserExcept(_ context.Context, id int64, except realtime.ConnID, e realtime.Event) {
+	p.add([]string{fmt.Sprintf("u%d-%s", id, except)}, e)
+}
+
 func (p *fakePub) ToUsers(_ context.Context, ids []int64, e realtime.Event) {
 	to := make([]string, 0, len(ids))
 	for _, id := range ids {
@@ -95,6 +99,10 @@ func describe(log []sent) []string {
 			}
 		case call.CallEnded:
 			name += "{" + string(ev.Reason) + "}"
+		case call.StateView:
+			if ev.Room.State == call.StateRinging {
+				name += "{ringing}"
+			}
 		case call.ScreenChanged:
 			if ev.PeerID == "" {
 				name += "{null}"
@@ -112,7 +120,8 @@ func wantSent(t *testing.T, got []sent, want ...string) {
 	}
 }
 
-// fakeChats — чаты 10 и 11 (группы), 20 (личный); участники — 1…4.
+// fakeChats — чаты 10 и 11 (группы), личные 20 (1 и 2), 21 (1 и 3), 22 (2 и
+// 3); участники — 1…4.
 type fakeChats struct{}
 
 func (fakeChats) Get(_ context.Context, id int64) (chat.Chat, error) {
@@ -120,7 +129,11 @@ func (fakeChats) Get(_ context.Context, id int64) (chat.Chat, error) {
 	case 10, 11:
 		return chat.Chat{ID: id, Type: chat.TypeGroup, Title: fmt.Sprint("Группа ", id)}, nil
 	case 20:
-		return chat.Chat{ID: id, Type: chat.TypeDirect}, nil
+		return chat.Chat{ID: id, Type: chat.TypeDirect, DirectUserLo: 1, DirectUserHi: 2}, nil
+	case 21:
+		return chat.Chat{ID: id, Type: chat.TypeDirect, DirectUserLo: 1, DirectUserHi: 3}, nil
+	case 22:
+		return chat.Chat{ID: id, Type: chat.TypeDirect, DirectUserLo: 2, DirectUserHi: 3}, nil
 	}
 	return chat.Chat{}, chat.ErrChatNotFound
 }
@@ -557,12 +570,12 @@ func TestSignalingFailuresDoNotStopPublishing(t *testing.T) {
 func TestSignalingUserReady(t *testing.T) {
 	e := newSigEnv(t, nil)
 	id, _ := e.join(t, 10, 1, "c1")
-	got, err := e.sig.UserReady(ctxTest, 2)
-	if err != nil || len(got) != 1 || got[0].CallID != id || got[0].Count() != 1 {
-		t.Errorf("UserReady = %+v, %v", got, err)
+	got, ringing, err := e.sig.UserReady(ctxTest, 2)
+	if err != nil || len(got) != 1 || got[0].CallID != id || got[0].Count() != 1 || len(ringing) != 0 {
+		t.Errorf("UserReady = %+v, %+v, %v", got, ringing, err)
 	}
-	if got, err := e.sig.UserReady(ctxTest, 4); err != nil || len(got) != 0 {
-		t.Errorf("UserReady without chats = %+v, %v", got, err)
+	if got, ringing, err := e.sig.UserReady(ctxTest, 4); err != nil || len(got) != 0 || len(ringing) != 0 {
+		t.Errorf("UserReady without chats = %+v, %+v, %v", got, ringing, err)
 	}
 }
 

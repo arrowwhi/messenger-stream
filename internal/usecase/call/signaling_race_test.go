@@ -121,7 +121,7 @@ func TestSignalingConcurrentSummaryIsCurrent(t *testing.T) {
 		})
 		wg.Wait()
 
-		calls, err := sig.UserReady(ctxTest, 2)
+		calls, _, err := sig.UserReady(ctxTest, 2)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -167,7 +167,7 @@ func TestSignalingShutdownRacesJoin(t *testing.T) {
 		if joinErr != nil && !errors.Is(joinErr, call.ErrUnavailable) {
 			t.Fatalf("Join = %v, want nil or ErrUnavailable", joinErr)
 		}
-		calls, err := sig.UserReady(ctxTest, 1)
+		calls, _, err := sig.UserReady(ctxTest, 1)
 		if err != nil {
 			t.Fatal(err)
 		}

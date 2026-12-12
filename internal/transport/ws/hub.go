@@ -637,6 +637,26 @@ func (h *Hub) ToUser(ctx context.Context, userID int64, e realtime.Event) {
 	}
 }
 
+// ToUserExcept ставит событие в очереди всех соединений пользователя, кроме
+// except.
+func (h *Hub) ToUserExcept(ctx context.Context, userID int64, except realtime.ConnID, e realtime.Event) {
+	frame, ok := h.encodeEvent(ctx, e)
+	if !ok {
+		return
+	}
+	h.mu.RLock()
+	var list []*conn
+	for _, c := range h.byUser[userID] {
+		if c.id != except {
+			list = append(list, c)
+		}
+	}
+	h.mu.RUnlock()
+	for _, c := range list {
+		c.enqueue(frame)
+	}
+}
+
 // ToUsers — всем соединениям каждого пользователя; кадр кодируется один раз.
 func (h *Hub) ToUsers(ctx context.Context, userIDs []int64, e realtime.Event) {
 	if len(userIDs) == 0 {

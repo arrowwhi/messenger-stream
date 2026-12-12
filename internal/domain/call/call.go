@@ -47,6 +47,16 @@ var (
 	// ErrPeerOverloaded — очередь адресата call.signal близка к пределу:
 	// сигнал не поставлен, отправителю стоит повторить позже.
 	ErrPeerOverloaded = errors.New("peer is overloaded")
+	// ErrBusy — вызов не начат: у звонящего уже есть неотвеченный вызов
+	// (входящий или исходящий) или в этом чате уже идёт вызов или звонок.
+	ErrBusy = errors.New("caller is busy")
+	// ErrCallEnded — неотвеченного вызова больше нет: его уже приняли,
+	// отклонили, отменили или он истёк.
+	ErrCallEnded = errors.New("call has already ended")
+	// ErrNotDirect — вызов (call.invite) бывает только в личном чате.
+	ErrNotDirect = errors.New("call invite is available only in a direct chat")
+	// ErrNotCallee — принять или отклонить вызов может только вызываемый.
+	ErrNotCallee = errors.New("only the callee can answer the call")
 )
 
 // ID — идентификатор звонка (UUID).
