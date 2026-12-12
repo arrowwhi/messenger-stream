@@ -17,6 +17,7 @@ export function defaultGuestFlowDeps(): GuestFlowDeps {
       status: () => ws.status(),
       subscribeStatus: (handler) => ws.subscribeStatus(handler),
       onCallEnded: (handler) => ws.on('call.ended', handler),
+      onPeerLeft: (handler) => ws.on('call.peer.left', handler),
     },
     storage: createGuestSessionStorage(),
     createController: createGuestCallController,

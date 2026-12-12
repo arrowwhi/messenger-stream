@@ -39,6 +39,7 @@ export type FakeWs = GuestWs & {
   disconnect: Mock<() => void>
   setStatus(status: WsStatus): void
   emitCallEnded(callId: string): void
+  emitPeerLeft(callId: string, peerId: string, reason?: string): void
 }
 
 /** Клиент WebSocket: статус меняет тест, `connectGuest` переводит в connecting. */
@@ -46,6 +47,7 @@ export function fakeWs(): FakeWs {
   let status: WsStatus = { kind: 'idle' }
   const statusListeners = new Set<(s: WsStatus) => void>()
   const endedListeners = new Set<(p: { call_id: string }) => void>()
+  const leftListeners = new Set<(p: { call_id: string; peer_id: string; reason: string }) => void>()
   const setStatus = (next: WsStatus) => {
     status = next
     statusListeners.forEach((l) => l(next))
@@ -62,8 +64,14 @@ export function fakeWs(): FakeWs {
       endedListeners.add(handler)
       return () => endedListeners.delete(handler)
     },
+    onPeerLeft: (handler) => {
+      leftListeners.add(handler)
+      return () => leftListeners.delete(handler)
+    },
     setStatus,
     emitCallEnded: (callId) => endedListeners.forEach((l) => l({ call_id: callId })),
+    emitPeerLeft: (callId, peerId, reason = 'left') =>
+      leftListeners.forEach((l) => l({ call_id: callId, peer_id: peerId, reason })),
   }
 }
 

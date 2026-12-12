@@ -5,7 +5,9 @@
 // мире «cookie» — это sessionStorage). Смена или выход пользователя закрывает его
 // соединения кодом 4401. Звонки пользователя ведёт общий для вкладок подставной сервер
 // звонков (calls.ts): кадры `call.*` уходят ему, его кадры приходят сюда адресно. Гостевой
-// канал звонков не ведёт: команды звонка гостя получают правдоподобный error.
+// канал звонков не ведёт: команды звонка гостя получают правдоподобный error, кроме
+// `call.leave` выданной сессии — на него, как настоящий сервер, `call.peer.left {left}` о себе,
+// `ack` и закрытие 4401 (токен гаснет).
 
 import type { components } from '../../api/generated/rest'
 import type {
@@ -201,6 +203,10 @@ function handleCall(conn: Connection, frame: CallFrame): void {
     hub.handle(conn.id, { userId: conn.userId, name: user?.name ?? 'Участник' }, frame)
     return
   }
+  if (frame.type === 'call.leave' && conn.guestToken !== null) {
+    leaveGuest(conn, conn.guestToken, id, frame.payload.call_id)
+    return
+  }
   if (frame.type === 'call.join' || frame.type === 'call.invite') {
     error(conn, id, 'not_found', NO_CALLS)
   } else if (
@@ -212,6 +218,26 @@ function handleCall(conn: Connection, frame: CallFrame): void {
   } else {
     error(conn, id, 'not_in_call', 'Вы не в звонке')
   }
+}
+
+/**
+ * Гость вышел сам (`call.leave` выданной сессии): `call.peer.left {left}` о себе, `ack`,
+ * затем закрытие 4401 — строго после этих кадров (одна очередь сокета). Токен гаснет:
+ * повторный `guest.auth` с ним — тоже 4401.
+ */
+function leaveGuest(conn: Connection, token: string, id: string | undefined, callId: string): void {
+  const session = guests.session(token)
+  if (!session || session.callId !== callId) {
+    error(conn, id, 'not_in_call', 'Вы не в звонке')
+    return
+  }
+  send(conn, {
+    type: 'call.peer.left',
+    payload: { call_id: callId, peer_id: session.peer.peer_id, reason: 'left' },
+  })
+  ack(conn, id)
+  guests.expire(token)
+  close(conn, 4401, 'left')
 }
 
 function handle(conn: Connection, frame: ClientMessage): void {
@@ -417,11 +443,25 @@ export function sendToGuests(frame: ServerMessage, guestToken?: string): number 
   return targets.length
 }
 
-/** Закрыть соединения гостей кодом `code`. */
-export function closeGuests(code: number, reason = ''): number {
-  const targets = guestConnections()
+/**
+ * Закрыть соединения гостей с токеном `guestToken` (все, если не задан) кодом `code`.
+ * Кадр закрытия идёт после уже поставленных этим гостям кадров.
+ */
+export function closeGuests(code: number, reason = '', guestToken?: string): number {
+  const targets = guestConnections().filter(
+    (c) => guestToken === undefined || c.guestToken === guestToken,
+  )
   for (const c of targets) close(c, code, reason)
   return targets.length
+}
+
+/** Звонки выданных сессий у подключённых гостей вкладки (кому сценарий шлёт `call.leave`). */
+export function guestCallIds(): string[] {
+  const ids = guestConnections().flatMap((c) => {
+    const session = c.guestToken === null ? undefined : guests.session(c.guestToken)
+    return session ? [session.callId] : []
+  })
+  return [...new Set(ids)]
 }
 
 export function connectionCount(): number {
