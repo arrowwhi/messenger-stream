@@ -13,7 +13,7 @@ import { formatRetryIn, listNames, placesText, useSecondsUntil } from './lib'
 import styles from './GuestPage.module.css'
 
 const ALERT_TEXT: Record<GuestEntryAlert, string> = {
-  // 429 без паузы (retry_after: 0): отсчитывать нечего
+  // 429 после паузы: отсчёт закончился, можно снова
   rate_limited: 'Слишком много попыток. Попробуйте ещё раз',
   network: 'Нет соединения с сервером. Проверьте интернет и попробуйте ещё раз',
   failed: 'Не удалось войти. Попробуйте ещё раз',

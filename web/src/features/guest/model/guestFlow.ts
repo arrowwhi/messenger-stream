@@ -2,12 +2,27 @@
 //
 //   checking ──превью──▶ entry ──POST session──▶ connecting ──ready /ws/guest──▶ call
 //      ▲  │                 ▲                        │                          │
-//      │  └▶ error          └─ «Назад» (MicGate, ────┼──────────────────────────┤
-//      │                        нет связи)           ▼                          ▼
-//      └──── 4401 (токен отвергнут) ◀────────────────┴────────── ended / error (room_full, replaced)
+//      │  └▶ error          └─ «Назад» (MicGate, ────┤                          ├─▶ ended
+//      │                        нет связи)           │                          │
+//      └──── 4401 до ready (токен отвергнут) ◀───────┘                          └─▶ error (room_full,
+//                                                                                    replaced)
 //
 // Из connecting без `ready` за CONNECT_TIMEOUT_MS — error `network`; «Повторить» на ошибке
 // с сохранённой сессией подключается снова с тем же токеном.
+//
+// 4401 значит разное до и после `ready`:
+// - в connecting (например, перезагрузка вкладки с погасшим токеном) — токен отвергнут:
+//   забыть его и проверить ссылку. Так отозванная или неверная ссылка показывает
+//   «Ссылка не работает», а живая ведёт к форме входа;
+// - в call сервер закрывает соединение сам: после `call.ended`, после своего `call.leave`
+//   (`call.peer.left {left}` о себе → `ack` → 4401) и после ответа `unauthorized`/`not_found`
+//   на `call.join` в уже закрытую комнату. Это конец звонка, а не сбой: ended с причиной
+//   `left`, если выход начат (`actions.leave` из звонка или `call.peer.left {left}` о себе),
+//   иначе `ended`. Ссылку не перепроверяем — после конца звонка превью всё равно 404.
+// Токен из вкладки удаляется сразу, как только выход начат, не дожидаясь 4401.
+//
+// После 429 повтор (вход или «Повторить») всегда заблокирован до `retryAt`: не меньше
+// `retry_after`, а без него или при нуле — DEFAULT_RETRY_AFTER_S.
 //
 // Модель владеет жизнью гостевой сессии: хранит токен во вкладке (storage.ts), подключает
 // и отключает `/ws/guest`, создаёт и освобождает контроллер звонка. Сам звонок (микрофон,
@@ -17,7 +32,7 @@
 // подставляются свои.
 
 import { isApiError } from '@/api'
-import type { CallEndReason, CallPhase } from '@/features/call/model'
+import type { CallActions, CallEndReason, CallPhase } from '@/features/call/model'
 import type { WsStatus } from '@/ws'
 import type { GuestSessionStorage } from './storage'
 import type {
@@ -30,8 +45,11 @@ import type {
 } from './types'
 import { normalizeGuestName, validateGuestName, type GuestNameError } from './validation'
 
-/** Пауза после 429 без `retry_after`, с (окно лимита входа гостя на сервере — минута). */
+/** Пауза после 429 без `retry_after` (или с нулём), с: окно лимита входа гостя — минута. */
 export const DEFAULT_RETRY_AFTER_S = 60
+
+/** Самая короткая пауза после 429, с: дробный `retry_after` не даёт повторить сразу. */
+export const MIN_RETRY_AFTER_S = 1
 
 /**
  * Сколько ждать `ready` на `/ws/guest`, мс. У клиента WebSocket своего таймаута нет: при
@@ -48,6 +66,10 @@ export interface GuestWs {
   subscribeStatus(handler: (status: WsStatus) => void): () => void
   /** Кадр `call.ended` (звонок закрылся — токен гостя гаснет). */
   onCallEnded(handler: (payload: { call_id: string }) => void): () => void
+  /** Кадр `call.peer.left`: о себе с `left` — сервер принял свой `call.leave`, дальше 4401. */
+  onPeerLeft(
+    handler: (payload: { call_id: string; peer_id: string; reason: string }) => void,
+  ): () => void
 }
 
 export interface GuestCallInput {
@@ -84,6 +106,8 @@ export class GuestFlow {
   private controller: GuestCallController | null = null
   private offCall: (() => void)[] = []
   private wsConnected = false
+  /** Гость начал выход из звонка: следующий 4401 — «вы вышли», токен уже удалён. */
+  private leaving = false
 
   constructor(
     readonly linkToken: string,
@@ -223,6 +247,7 @@ export class GuestFlow {
   private connect(session: StoredGuestSession): void {
     this.closeCall()
     const epoch = ++this.epoch
+    this.leaving = false
     this.set({ kind: 'connecting', lost: false })
 
     let controller: GuestCallController | null = null
@@ -244,7 +269,12 @@ export class GuestFlow {
       }),
       ws.onCallEnded((payload) => {
         if (epoch !== this.epoch || payload.call_id !== session.callId) return
-        this.finish({ kind: 'ended', reason: 'ended' })
+        this.finish({ kind: 'ended', reason: this.leaving ? 'left' : 'ended' })
+      }),
+      ws.onPeerLeft((payload) => {
+        if (epoch !== this.epoch || payload.call_id !== session.callId) return
+        if (payload.reason !== 'left' || !this.isSelf(payload.peer_id, session)) return
+        this.startLeaving()
       }),
     )
     const timer = setTimeout(() => {
@@ -298,12 +328,49 @@ export class GuestFlow {
         else if (phase === 'idle' && was === 'preparing') this.back()
       }),
     )
-    this.set({ kind: 'call', controller, session })
+    this.set({ kind: 'call', controller: this.watchLeave(controller), session })
     controller.actions.join({ guest: true })
   }
 
+  /**
+   * Тот же контроллер для экранов, но `actions.leave` сначала отмечает начатый выход: сервер
+   * после `call.leave` закроет соединение кодом 4401, и это может случиться раньше, чем
+   * контроллер сменит фазу на ended. «Отмена» на проверке микрофона (звонка ещё не было) —
+   * не выход, её разбирает подписка в `enter` (idle после preparing → «Назад»).
+   */
+  private watchLeave(controller: GuestCallController): GuestCallController {
+    const actions: CallActions = {
+      ...controller.actions,
+      leave: () => {
+        const { phase } = controller.getSnapshot()
+        if (phase !== 'idle' && phase !== 'preparing') this.startLeaving()
+        controller.actions.leave()
+      },
+    }
+    return {
+      getSnapshot: () => controller.getSnapshot(),
+      subscribe: (listener) => controller.subscribe(listener),
+      onEvent: (listener) => controller.onEvent(listener),
+      actions,
+    }
+  }
+
+  /** Выход начат: токен больше не понадобится — удалить его, не дожидаясь 4401. */
+  private startLeaving(): void {
+    this.leaving = true
+    this.deps.storage.clear(this.linkToken)
+  }
+
+  private isSelf(peerId: string, session: StoredGuestSession): boolean {
+    if (peerId === session.peer.peer_id) return true
+    return this.state.kind === 'call' && this.state.controller.getSnapshot().self.peerId === peerId
+  }
+
   private onCallEnded(reason: CallEndReason | null): void {
-    if (reason === 'room_full') this.finish({ kind: 'error', error: 'room_full', retryAt: null })
+    // Выход начат: что бы ни сказал контроллер, для гостя это «вы вышли».
+    if (this.leaving) this.finish({ kind: 'ended', reason: 'left' })
+    else if (reason === 'room_full')
+      this.finish({ kind: 'error', error: 'room_full', retryAt: null })
     else if (reason === 'replaced') {
       // Место заняла другая вкладка с тем же токеном: токен ещё действует, не удаляем.
       this.closeCall()
@@ -319,7 +386,14 @@ export class GuestFlow {
     }
     if (status.kind !== 'closed') return
     if (status.reason === 'auth') {
-      // 4401: токен отвергнут (погас вместе с комнатой) — забыть его и проверить ссылку.
+      if (this.state.kind === 'call') {
+        // 4401 после `ready`: сервер закрыл соединение после своего выхода, `call.ended` или
+        // ответа unauthorized/not_found на вход — звонок для гостя закончился.
+        this.finish({ kind: 'ended', reason: this.leaving ? 'left' : 'ended' })
+        return
+      }
+      // 4401 до `ready`: токен отвергнут (погас вместе с комнатой) — забыть его и проверить
+      // ссылку: отозванная — «Ссылка не работает», живая — форма входа.
       this.deps.storage.clear(this.linkToken)
       this.check()
     } else {
@@ -364,12 +438,7 @@ export class GuestFlow {
       const code = (e.fields?.name ?? 'invalid') as GuestNameError
       this.set({ ...base, nameError: code })
     } else if (isApiError(e, 'rate_limited')) {
-      const seconds = e.retryAfter ?? DEFAULT_RETRY_AFTER_S
-      this.set({
-        ...base,
-        alert: 'rate_limited',
-        retryAt: seconds > 0 ? this.now() + seconds * 1000 : null,
-      })
+      this.set({ ...base, alert: 'rate_limited', retryAt: this.retryAt(e.retryAfter) })
     } else if (isApiError(e, 'network')) {
       this.set({ ...base, alert: 'network' })
     } else {
@@ -380,11 +449,22 @@ export class GuestFlow {
   private failFrom(e: unknown): void {
     if (isApiError(e, 'guest_link_invalid') || isApiError(e, 'not_found')) this.fail('invalid')
     else if (isApiError(e, 'room_full')) this.fail('room_full')
-    else if (isApiError(e, 'rate_limited')) {
-      const seconds = e.retryAfter ?? DEFAULT_RETRY_AFTER_S
-      this.fail('rate_limited', seconds > 0 ? this.now() + seconds * 1000 : null)
-    } else if (isApiError(e, 'network')) this.fail('network')
+    else if (isApiError(e, 'rate_limited')) this.fail('rate_limited', this.retryAt(e.retryAfter))
+    else if (isApiError(e, 'network')) this.fail('network')
     else this.fail('failed')
+  }
+
+  /**
+   * До какого момента повтор после 429 заблокирован. Пауза есть всегда: `retry_after: 0`
+   * (или `Retry-After` с прошедшей датой) раньше давал `retryAt: null`, и «Повторить»
+   * сразу снова упиралась в лимит.
+   */
+  private retryAt(retryAfter: number | undefined): number {
+    const seconds =
+      retryAfter !== undefined && Number.isFinite(retryAfter) && retryAfter > 0
+        ? Math.max(retryAfter, MIN_RETRY_AFTER_S)
+        : DEFAULT_RETRY_AFTER_S
+    return this.now() + seconds * 1000
   }
 
   private fail(error: GuestErrorKind, retryAt: number | null = null): void {
