@@ -2,8 +2,8 @@
 // (сообщение, чат, сводка звонка, участник, гостевая ссылка) переводит
 // transport/http/converter; здесь — то, что есть лишь в протоколе WS:
 // доменные события в кадры (Event: события чатов message.new,
-// message.reaction, chat.read, chat.created, chat.updated, chat.removed;
-// присутствие presence.changed, presence.snapshot),
+// message.reaction, chat.read, chat.created, chat.updated, chat.removed,
+// call.guest_link; присутствие presence.changed, presence.snapshot),
 // состояние комнаты, чат звонка, вызов, завершение, ready, коды ошибок.
 package converter
 
@@ -203,6 +203,8 @@ func Event(e realtime.Event) (dto.Type, any, error) {
 		return dto.TypeChatUpdated, dto.ChatPayload{Chat: c}, nil
 	case chat.ChatRemoved:
 		return dto.TypeChatRemoved, dto.ChatRemovedPayload{ChatID: ev.ChatID}, nil
+	case call.GuestLinkChanged:
+		return dto.TypeCallGuestLink, CallGuestLink(ev), nil
 	case presence.Changed:
 		return dto.TypePresenceChanged, PresenceUser(ev.Status), nil
 	case presence.Snapshot:
@@ -212,6 +214,16 @@ func Event(e realtime.Event) (dto.Type, any, error) {
 	default:
 		return "", nil, fmt.Errorf("%w: %T", ErrUnknownEvent, e)
 	}
+}
+
+// CallGuestLink — call.guest_link; Link = nil — ссылку отозвали.
+func CallGuestLink(ev call.GuestLinkChanged) dto.CallGuestLinkPayload {
+	out := dto.CallGuestLinkPayload{CallID: dto.UUID(ev.CallID)}
+	if ev.Link != nil {
+		link := httpconv.GuestLink(*ev.Link, ev.BaseURL)
+		out.Link = &link
+	}
+	return out
 }
 
 // PresenceUser — статус одного пользователя; last_seen_at только у того, кто

@@ -1,9 +1,10 @@
 // Package app собирает зависимости вручную и запускает сервис.
 //
 // Порядок: конфиг → логгер → пул PostgreSQL → миграции → проверки здоровья →
-// репозитории и usecase (auth) с фоновой чисткой сессий → хаб WebSocket →
-// присутствие (хуки хаба) → usecase chat (события публикует хаб) → лимиты
-// частоты → HTTP-сервер и маршруты.
+// репозитории и usecase (auth) с фоновой чисткой сессий → комнаты звонков и
+// гостевые токены в памяти (с фоновой уборкой токенов) → хаб WebSocket →
+// присутствие (хуки хаба) → usecase chat и guest (события публикует хаб) →
+// лимиты частоты → HTTP-сервер и маршруты.
 // Остановка: сервер инфраструктуры ловит SIGINT/SIGTERM, дожидается текущих
 // запросов, затем хуками закрывает WebSocket-соединения, останавливает
 // присутствие (пишет last_seen_at) и уборку лимитов (всё в пределах
@@ -25,6 +26,7 @@ import (
 	"github.com/arrowwhi/messenger-stream/internal/domain/realtime"
 	"github.com/arrowwhi/messenger-stream/internal/pkg/logger"
 	"github.com/arrowwhi/messenger-stream/internal/pkg/password"
+	"github.com/arrowwhi/messenger-stream/internal/repository/memory"
 	"github.com/arrowwhi/messenger-stream/internal/repository/postgres"
 	transporthttp "github.com/arrowwhi/messenger-stream/internal/transport/http"
 	"github.com/arrowwhi/messenger-stream/internal/transport/http/handler"
@@ -32,6 +34,7 @@ import (
 	"github.com/arrowwhi/messenger-stream/internal/transport/ws"
 	"github.com/arrowwhi/messenger-stream/internal/usecase/auth"
 	chatuc "github.com/arrowwhi/messenger-stream/internal/usecase/chat"
+	"github.com/arrowwhi/messenger-stream/internal/usecase/guest"
 	"github.com/arrowwhi/messenger-stream/internal/usecase/ice"
 	presenceuc "github.com/arrowwhi/messenger-stream/internal/usecase/presence"
 	"github.com/arrowwhi/messenger-stream/web"
@@ -106,6 +109,15 @@ func Run(ctx context.Context, envFile string) error {
 		background.Wait()
 	}()
 
+	// --- звонки: комнаты и гостевые токены в памяти процесса ---
+	callStore := memory.NewCallStore()
+	guestTokens := memory.NewGuestTokenStore()
+	guestSessions, err := guest.NewSessions(guest.SessionsDeps{Rooms: callStore, Tokens: guestTokens})
+	if err != nil {
+		return err
+	}
+	background.Go(func() { runGuestCleanup(bgCtx, guestSessions, guestCleanupInterval) })
+
 	// --- websocket: хаб ---
 	// Захваченные соединения http.Server при остановке не закрывает — это
 	// делает хук остановки hub.Shutdown.
@@ -113,6 +125,7 @@ func Run(ctx context.Context, envFile string) error {
 	hub, err := ws.NewHub(ws.Deps{
 		Auth:     authSvc,
 		Members:  postgres.NewChatMemberRepo(pool),
+		Guests:   ws.GuestAuth(guestSessions),
 		Sessions: authSvc,
 		Cookies:  cookies,
 	}, ws.HubConfig{})
@@ -133,6 +146,19 @@ func Run(ctx context.Context, envFile string) error {
 	chatSvc, err := newChatService(pool, hub, presenceSvc)
 	if err != nil {
 		return err
+	}
+
+	// --- гости: ссылки и сессии; call.guest_link публикует хаб ---
+	guestSvc, err := guest.NewService(guest.Deps{
+		Rooms:     callStore,
+		Tokens:    guestTokens,
+		Chats:     postgres.NewChatRepo(pool),
+		Members:   postgres.NewChatMemberRepo(pool),
+		Events:    hub,
+		PublicURL: cfg.HTTP.BaseURL(),
+	})
+	if err != nil {
+		return fmt.Errorf("build guest service: %w", err)
 	}
 
 	// --- лимиты частоты ---
@@ -173,6 +199,9 @@ func Run(ctx context.Context, envFile string) error {
 			Auth:          authSvc,
 			ICE:           iceSvc,
 			Chats:         chatSvc,
+			Guests:        middleware.GuestAuth(guestSessions),
+			GuestLinks:    guestSvc,
+			GuestAccess:   guestSvc,
 			PublicOrigin:  cfg.HTTP.PublicOrigin,
 			SecureCookies: cookies.Secure,
 			WSSessions:    hub,
@@ -296,6 +325,32 @@ func runSessionCleanup(ctx context.Context, c sessionCleaner, interval time.Dura
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+		}
+	}
+}
+
+// guestCleanupInterval — как часто убирать токены гостей закрытых комнат. Погасший токен и так не проходит проверку; уборка лишь
+// освобождает память.
+const guestCleanupInterval = time.Minute
+
+// guestCleaner — то, что умеет убирать погасшие токены гостей (guest.Sessions).
+type guestCleaner interface {
+	Cleanup(ctx context.Context) int
+}
+
+// runGuestCleanup убирает погасшие токены гостей раз в interval, пока ctx не
+// отменён.
+func runGuestCleanup(ctx context.Context, c guestCleaner, interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if n := c.Cleanup(ctx); n > 0 {
+				logger.Debug(ctx).Int("deleted", n).Msg("guest tokens cleaned up")
+			}
 		}
 	}
 }
