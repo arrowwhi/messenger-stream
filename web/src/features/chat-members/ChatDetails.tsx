@@ -35,6 +35,7 @@ import {
 } from './chatSync'
 import { forgetMembers, loadMembers, removeMemberOptimistic, useChatMembers } from './membersStore'
 import { membersCountText } from './plural'
+import { chatRemovedText, GROUP_DELETED_TEXT } from './removedText'
 import styles from './ChatMembers.module.css'
 
 type Chat = S['Chat']
@@ -73,6 +74,12 @@ export function ChatDetails({ chatId }: { chatId: number }) {
   const [attempt, setAttempt] = useState(0)
   // Сам вышел из группы — событие chat.removed не показывает «Вас удалили»
   const leavingRef = useRef(false)
+  // Последнее известное до chat.removed: стор участников забывает чат по тому же событию
+  const { members } = useChatMembers(chatId)
+  const knownRef = useRef({ chat, members, meId: me?.id })
+  useLayoutEffect(() => {
+    knownRef.current = { chat, members, meId: me?.id }
+  })
 
   useEffect(() => {
     const controller = new AbortController()
@@ -104,7 +111,10 @@ export function ChatDetails({ chatId }: { chatId: number }) {
     const offRemoved = onChatRemoved((removedId) => {
       if (removedId !== chatId) return
       forgetMembers(chatId)
-      if (!leavingRef.current) toast.show({ text: 'Вас удалили из группы' })
+      if (!leavingRef.current) {
+        const known = knownRef.current
+        toast.show({ text: chatRemovedText(known.chat, known.members, known.meId) })
+      }
       navigate('/chats', { replace: true })
     })
     const offRecovered = onRecovered(reload)
@@ -181,11 +191,11 @@ export function ChatDetails({ chatId }: { chatId: number }) {
         setChat(next)
         upsertChat(next)
       }}
-      onLeft={() => {
+      onLeft={(groupDeleted) => {
         leavingRef.current = true
         forgetMembers(chat.id)
         removeChat(chat.id)
-        toast.show({ text: 'Вы покинули группу' })
+        toast.show({ text: groupDeleted ? GROUP_DELETED_TEXT : 'Вы покинули группу' })
         navigate('/chats', { replace: true })
       }}
       onLeaving={(value) => {
@@ -203,7 +213,8 @@ interface GroupDetailsProps {
   /** Ответ сервера: панель и список чатов. */
   onServer: (chat: Chat) => void
   onLeaving: (value: boolean) => void
-  onLeft: () => void
+  /** groupDeleted — вышел владелец-единственный участник, группа удалена. */
+  onLeft: (groupDeleted: boolean) => void
 }
 
 function GroupDetails({ chat, me, onLocal, onServer, onLeaving, onLeft }: GroupDetailsProps) {
@@ -256,13 +267,14 @@ function GroupDetails({ chat, me, onLocal, onServer, onLeaving, onLeft }: GroupD
     }
   }
 
-  const leave = async () => {
+  // deleting — владелец-единственный участник: 204 значит, что группа удалена
+  const leave = async (deleting: boolean) => {
     setConfirmLoading(true)
     onLeaving(true)
     try {
       await api.members.remove(chat.id, me.id)
       setConfirm(null)
-      onLeft()
+      onLeft(deleting)
     } catch (e) {
       onLeaving(false)
       setConfirmLoading(false)
@@ -282,7 +294,7 @@ function GroupDetails({ chat, me, onLocal, onServer, onLeaving, onLeft }: GroupD
     if (!confirm) return
     if (confirm.kind === 'remove') void removeMember(confirm.user)
     else if (confirm.kind === 'transfer') void transfer(confirm.user)
-    else void leave()
+    else void leave(confirm.kind === 'delete')
   }
 
   const ordered = members ? orderMembers(members) : undefined
