@@ -47,7 +47,8 @@ func TestPresenceRepo_Contacts(t *testing.T) {
 		}
 	}
 
-	chatMust(t, "Remove", db.members.Remove(ctx, group.ID, u[2]))
+	_, err = db.members.Remove(ctx, group.ID, u[2])
+	chatMust(t, "Remove", err)
 	got, err = repo.Contacts(ctx, u[2])
 	chatMust(t, "Contacts", err)
 	if len(got) != 0 {
