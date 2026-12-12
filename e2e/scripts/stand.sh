@@ -8,7 +8,8 @@
 # Обычный make up / make compose-infra и их volume не трогаются: у стенда свой
 # контейнер, свои базы и свои порты. Состояние (pid, логи, stand.env) — во временной
 # папке вне репозитория (E2E_STATE_DIR).
-set -euo pipefail
+# -E: trap ERR из up срабатывает и при ошибке внутри функций (start_server, wait_ready).
+set -Eeuo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 STATE_DIR="${E2E_STATE_DIR:-${TMPDIR:-/tmp}/stream-e2e}"
@@ -113,7 +114,7 @@ up() {
   down
   mkdir -p "$STATE_DIR"
   chmod 700 "$STATE_DIR"
-  trap 'log "stand failed, cleaning up"; down' ERR INT TERM
+  trap 'trap - ERR INT TERM; log "stand failed, cleaning up"; down' ERR INT TERM
 
   for p in "$CHATS_PORT" "$CALLS_PORT"; do
     if port_busy "$p"; then log "port $p is busy (E2E_CHATS_PORT / E2E_CALLS_PORT)"; false; fi
