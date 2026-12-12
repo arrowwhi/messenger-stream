@@ -1,16 +1,23 @@
 // Звук в нескольких вкладках: играет одна, а не все сразу.
 //
 // Ведущая вкладка — та, что держит Web Lock `stream.sound.leader` (замок держится, пока
-// вкладка жива и звук кому-то нужен; закрыли — замок переходит следующей). Сообщения:
-// вкладка в фокусе решает сама по правилу и сразу шлёт в BroadcastChannel `stream.sound`
-// отметку «сообщение N обработано» (сыграла она или нет). Ведущая не сфокусированная
-// вкладка ждёт ~200 мс и играет, только если отметки по этому сообщению не было и правило
-// разрешает; остальные молчат. Рингтон играет только ведущая (`useIsSoundLeader`).
+// вкладка жива и звук кому-то нужен; закрыли — замок переходит следующей). Замок
+// запрашивает только вкладка, чей AudioContext уже в `running` (разблокирован жестом):
+// иначе ведущей могла бы стать вкладка, которая не может играть, и молчали бы все.
+// Сообщения: вкладка в фокусе решает сама по правилу и шлёт в BroadcastChannel
+// `stream.sound` отметку «сообщение N обработано», если сыграла (контекст `running`) или
+// сознательно молчит (правило не велит — например, этот чат открыт). Если правило велит
+// звучать, а её контекст не разблокирован, отметки нет — сыграет ведущая. Ведущая не
+// сфокусированная вкладка ждёт ~200 мс и играет, только если отметки по этому сообщению не
+// было и правило разрешает; остальные молчат. Известная гонка: если сообщение пришло во
+// вкладку в фокусе позже чем через 200 мс после ведущей, сыграть могут обе. Рингтон играет
+// только ведущая (`useIsSoundLeader`).
 //
 // Нет BroadcastChannel или Web Locks — каждая вкладка играет сама по правилу; без Web Locks
 // каждая вкладка считается ведущей.
 
 import { useEffect, useSyncExternalStore } from 'react'
+import { isAudioRunning, onAudioRunning } from '../lib/audioContext'
 
 export const LEADER_LOCK = 'stream.sound.leader'
 export const SOUND_CHANNEL = 'stream.sound'
@@ -41,6 +48,10 @@ export interface SoundCoordinatorDeps {
   createChannel: ((name: string) => ChannelLike) | null
   /** Вкладка видима и окно в фокусе. */
   isFocused: () => boolean
+  /** AudioContext вкладки в `running`: она может играть прямо сейчас. */
+  audioRunning: () => boolean
+  /** Подписка на первый переход контекста в `running` (сразу, если уже); отдаёт отписку. */
+  onAudioRunning: (listener: () => void) => () => void
   onLeaderChange?: () => void
   delayMs?: number
 }
@@ -78,20 +89,24 @@ export function createSoundCoordinator(deps: SoundCoordinatorDeps): SoundCoordin
   let releaseLock: (() => void) | null = null
   const abort = new AbortController()
 
-  if (deps.locks) {
-    deps.locks
-      .request(LEADER_LOCK, { signal: abort.signal }, () => {
-        if (disposed) return Promise.resolve()
-        leader = true
-        deps.onLeaderChange?.()
-        return new Promise<void>((resolve) => {
-          releaseLock = resolve
-        })
+  const locks = deps.locks
+  const stopWaitingAudio = locks
+    ? deps.onAudioRunning(() => {
+        if (disposed) return
+        locks
+          .request(LEADER_LOCK, { signal: abort.signal }, () => {
+            if (disposed) return Promise.resolve()
+            leader = true
+            deps.onLeaderChange?.()
+            return new Promise<void>((resolve) => {
+              releaseLock = resolve
+            })
+          })
+          .catch(() => {
+            // Ожидание прервано (вкладке звук больше не нужен) — не ведущая.
+          })
       })
-      .catch(() => {
-        // Ожидание прервано (вкладке звук больше не нужен) — не ведущая.
-      })
-  }
+    : null
 
   // Отметки «обработано»: id → когда забыть.
   const handled = new Map<number, number>()
@@ -118,12 +133,15 @@ export function createSoundCoordinator(deps: SoundCoordinatorDeps): SoundCoordin
         return
       }
       if (deps.isFocused()) {
+        const sound = decide()
+        // Велено звучать, но контекст не разблокирован — отметку не шлём, сыграет ведущая.
+        if (sound && !deps.audioRunning()) return
         try {
           channel.postMessage({ type: 'handled', messageId } satisfies HandledMark)
         } catch {
           // Канал закрыт — решаем сами, как обычно.
         }
-        if (decide()) play()
+        if (sound) play()
         return
       }
       if (!leader) return
@@ -140,6 +158,7 @@ export function createSoundCoordinator(deps: SoundCoordinatorDeps): SoundCoordin
       disposed = true
       for (const timer of timers) clearTimeout(timer)
       timers.clear()
+      stopWaitingAudio?.()
       channel?.removeEventListener('message', onMessage)
       channel?.close()
       abort.abort()
@@ -174,6 +193,8 @@ function browserDeps(): SoundCoordinatorDeps {
     locks,
     createChannel,
     isFocused: () => !document.hidden && document.hasFocus(),
+    audioRunning: isAudioRunning,
+    onAudioRunning,
     onLeaderChange: notifyLeader,
   }
 }

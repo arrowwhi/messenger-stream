@@ -69,21 +69,42 @@ function fakeBus() {
 interface Tab {
   coordinator: SoundCoordinator
   focused: boolean
+  /** AudioContext вкладки в `running`. */
+  audio: boolean
+  /** Контекст вкладки разблокирован жестом. */
+  unlock(): void
   play: ReturnType<typeof vi.fn<() => void>>
   /** Сообщение пришло в вкладку; правило по умолчанию разрешает звук. */
   receive(messageId: number, allowed?: boolean): void
 }
 
+/** Вкладка; по умолчанию её контекст уже разблокирован (`audio: false` — жеста не было). */
 function openTab(
   locks: LocksLike | null,
   createChannel: (() => ChannelLike) | null,
   focused = false,
+  audio = true,
 ): Tab {
-  const tab = { focused, play: vi.fn() } as Tab
+  const waiting = new Set<() => void>()
+  const tab = { focused, audio, play: vi.fn() } as unknown as Tab
+  tab.unlock = () => {
+    tab.audio = true
+    for (const listener of [...waiting]) listener()
+    waiting.clear()
+  }
   tab.coordinator = createSoundCoordinator({
     locks,
     createChannel,
     isFocused: () => tab.focused,
+    audioRunning: () => tab.audio,
+    onAudioRunning: (listener) => {
+      if (tab.audio) {
+        listener()
+        return () => {}
+      }
+      waiting.add(listener)
+      return () => waiting.delete(listener)
+    },
   })
   tab.receive = (messageId, allowed = true) =>
     tab.coordinator.handleMessage({ messageId, decide: () => allowed, play: tab.play })
@@ -193,6 +214,57 @@ describe('координатор звука вкладок', () => {
     b.receive(17)
     expect(a.play).toHaveBeenCalledTimes(1)
     expect(b.play).toHaveBeenCalledTimes(1)
+  })
+
+  it('вкладка без разблокированного контекста не претендует на роль ведущей', async () => {
+    const locks = fakeLocks()
+    const bus = fakeBus()
+    const silent = openTab(locks, bus.createChannel, false, false)
+    const unlocked = openTab(locks, bus.createChannel)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(silent.coordinator.isLeader()).toBe(false)
+    expect(unlocked.coordinator.isLeader()).toBe(true)
+
+    unlocked.receive(20)
+    silent.receive(20)
+    await vi.advanceTimersByTimeAsync(HANDLED_WAIT_MS)
+    expect(unlocked.play).toHaveBeenCalledTimes(1)
+
+    // Ведущая закрылась — замок переходит, только когда контекст разблокирован жестом.
+    unlocked.coordinator.dispose()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(silent.coordinator.isLeader()).toBe(false)
+    silent.unlock()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(silent.coordinator.isLeader()).toBe(true)
+  })
+
+  it('вкладка в фокусе без разблокированного контекста не шлёт отметку — играет ведущая', async () => {
+    const locks = fakeLocks()
+    const bus = fakeBus()
+    const leader = openTab(locks, bus.createChannel)
+    const focused = openTab(locks, bus.createChannel, true, false)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(leader.coordinator.isLeader()).toBe(true)
+
+    focused.receive(21)
+    leader.receive(21)
+    await vi.advanceTimersByTimeAsync(HANDLED_WAIT_MS)
+    expect(focused.play).not.toHaveBeenCalled()
+    expect(leader.play).toHaveBeenCalledTimes(1)
+  })
+
+  it('вкладка в фокусе без разблокированного контекста, но этот чат открыт — отметка, ведущая молчит', async () => {
+    const locks = fakeLocks()
+    const bus = fakeBus()
+    const leader = openTab(locks, bus.createChannel)
+    const focused = openTab(locks, bus.createChannel, true, false)
+    await vi.advanceTimersByTimeAsync(0)
+
+    focused.receive(22, false)
+    leader.receive(22)
+    await vi.advanceTimersByTimeAsync(HANDLED_WAIT_MS)
+    expect(leader.play).not.toHaveBeenCalled()
   })
 
   it('после dispose ведущая не играет отложенный звук', async () => {

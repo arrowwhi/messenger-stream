@@ -2,11 +2,26 @@
 // сообщения (синтез Web Audio), правило звука и выбор ведущей вкладки. Рингтон входящего
 // вызова — features/call-ringtone (только в чанке звонка).
 
-export { getAudioContext, installAudioUnlock, runningAudioContext } from './lib/audioContext'
+export {
+  getAudioContext,
+  installAudioUnlock,
+  isAudioRunning,
+  onAudioRunning,
+  runningAudioContext,
+} from './lib/audioContext'
 export { shouldPlayMessageSound } from './lib/shouldPlayMessageSound'
 export type { MessageSoundInput } from './lib/shouldPlayMessageSound'
-export { MESSAGE_TONES, TONE_VOLUME, playMessageSound, scheduleTones } from './lib/tone'
-export type { Tone } from './lib/tone'
+export {
+  FADE_OUT,
+  MESSAGE_SOUND_MIN_INTERVAL_MS,
+  MESSAGE_TONES,
+  TONE_VOLUME,
+  fadeOut,
+  playMessageSound,
+  playShortSignal,
+  scheduleTones,
+} from './lib/tone'
+export type { ScheduledTone, Tone } from './lib/tone'
 export {
   acquireSoundCoordinator,
   createSoundCoordinator,

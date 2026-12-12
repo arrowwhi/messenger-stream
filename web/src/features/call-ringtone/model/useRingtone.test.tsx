@@ -3,12 +3,16 @@ import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useRingtone, type RingingCall } from './useRingtone'
 
-const ring = vi.hoisted(() => ({ start: vi.fn(), stop: vi.fn(), leader: true }))
+const ring = vi.hoisted(() => ({ start: vi.fn(), stop: vi.fn(), signal: vi.fn(), leader: true }))
 
 vi.mock('../lib/ringtone', () => ({
   startRingtone: () => {
     ring.start()
     return ring.stop
+  },
+  playCallWaitingSignal: () => {
+    ring.signal()
+    return Promise.resolve(true)
   },
 }))
 
@@ -38,13 +42,18 @@ function setSound(on: boolean) {
   window.dispatchEvent(new StorageEvent('storage', { key: SOUND_KEY }))
 }
 
-function call(id: string, inMs = 30_000): RingingCall {
-  return { callId: id, expiresAt: new Date(Date.now() + inMs).toISOString() }
+function call(id: string): RingingCall {
+  return { callId: id }
 }
 
-function mount(initial: RingingCall | null) {
-  return renderHook(({ incoming }: { incoming: RingingCall | null }) => useRingtone(incoming), {
-    initialProps: { incoming: initial },
+interface Props {
+  incoming: RingingCall | null
+  inCall?: boolean
+}
+
+function mount(initial: RingingCall | null, inCall = false) {
+  return renderHook(({ incoming, inCall }: Props) => useRingtone(incoming, { inCall }), {
+    initialProps: { incoming: initial, inCall } as Props,
   })
 }
 
@@ -53,6 +62,7 @@ describe('useRingtone', () => {
     vi.useFakeTimers()
     ring.start.mockClear()
     ring.stop.mockClear()
+    ring.signal.mockClear()
     ring.leader = true
     vi.stubGlobal('localStorage', memoryStorage())
   })
@@ -81,17 +91,26 @@ describe('useRingtone', () => {
     },
   )
 
-  it('наступил expiresAt — рингтон останавливается сам', () => {
-    mount(call('a', 5_000))
-    vi.advanceTimersByTime(4_999)
+  it('рингтон без снятия вызова сам не останавливается (истечение — дело контроллера)', () => {
+    mount(call('a'))
+    vi.advanceTimersByTime(10 * 60_000)
     expect(ring.stop).not.toHaveBeenCalled()
-    vi.advanceTimersByTime(1)
-    expect(ring.stop).toHaveBeenCalledTimes(1)
   })
 
-  it('вызов уже истёк — не стартует', () => {
-    mount(call('a', -1))
+  it('уже в звонке — один короткий сигнал вместо цикла', () => {
+    const view = mount(call('a'), true)
+    expect(ring.signal).toHaveBeenCalledTimes(1)
     expect(ring.start).not.toHaveBeenCalled()
+    view.rerender({ incoming: call('a'), inCall: true })
+    expect(ring.signal).toHaveBeenCalledTimes(1)
+    view.rerender({ incoming: null, inCall: true })
+    expect(ring.start).not.toHaveBeenCalled()
+  })
+
+  it('уже в звонке, но «Звук» выключен — без сигнала', () => {
+    localStorage.setItem(SOUND_KEY, '0')
+    mount(call('a'), true)
+    expect(ring.signal).not.toHaveBeenCalled()
   })
 
   it('размонтирование — рингтон останавливается', () => {

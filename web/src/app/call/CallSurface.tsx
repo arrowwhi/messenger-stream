@@ -32,8 +32,6 @@ export function CallSurface({ controller }: { controller: CallSurfaceController 
   const collapsed = useCallUi((s) => s.collapsed)
   const incoming = useIncomingCall()
   const actions = useCallActions()
-  // Рингтон — только в ведущей вкладке по звуку; карточка входящего видна во всех.
-  useRingtone(incoming)
 
   // Итог личного вызова (D1) — карточка в области переписки, пока её не закрыли.
   // Пересчёт при смене фазы — прямо в рендере (без эффекта и лишнего кадра).
@@ -45,6 +43,9 @@ export function CallSurface({ controller }: { controller: CallSurfaceController 
   }
 
   const inCall = isStagePhase(phase) || phase === 'ringing'
+  // Рингтон — только в ведущей вкладке по звуку; карточка входящего видна во всех. Уже в
+  // звонке — один короткий сигнал вместо цикла.
+  useRingtone(incoming, { inCall })
   const showStage = (inCall && !collapsed) || (phase === 'ended' && outcomeOpen)
   const showBar = isStagePhase(phase) && collapsed
   const busy = phase !== 'idle' && phase !== 'ended'

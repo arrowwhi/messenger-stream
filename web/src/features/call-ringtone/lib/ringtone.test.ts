@@ -12,6 +12,9 @@ async function setup(options: FakeAudioOptions) {
   return { ...fake, ringtone }
 }
 
+/** Длительность затухания при остановке (как в notification-sound/lib/tone.ts). */
+const FADE_OUT = 0.04
+
 describe('синтез рингтона', () => {
   beforeEach(() => {
     vi.resetModules()
@@ -30,8 +33,12 @@ describe('синтез рингтона', () => {
     expect(ctx.oscillators).toHaveLength(2)
     await vi.advanceTimersByTimeAsync(ringtone.RING_PERIOD_MS)
     expect(ctx.oscillators).toHaveLength(4)
+    ctx.currentTime = 3
     stop()
-    expect(ctx.oscillators[2]!.stop).toHaveBeenCalledTimes(2)
+    // Остановка — короткое затухание огибающей, а не резкий обрыв.
+    expect(ctx.oscillators[2]!.stop).toHaveBeenLastCalledWith(3 + FADE_OUT)
+    expect(ctx.gains[2]!.gain.cancelScheduledValues).toHaveBeenCalledWith(3)
+    expect(ctx.gains[2]!.gain.linearRampToValueAtTime).toHaveBeenLastCalledWith(0, 3 + FADE_OUT)
     await vi.advanceTimersByTimeAsync(ringtone.RING_PERIOD_MS * 3)
     expect(ctx.oscillators).toHaveLength(4)
   })
@@ -42,6 +49,13 @@ describe('синтез рингтона', () => {
     stop()
     await vi.advanceTimersByTimeAsync(ringtone.RING_PERIOD_MS)
     expect(instances[0]!.oscillators).toHaveLength(0)
+  })
+
+  it('сигнал при идущем звонке — один короткий, без повторов', async () => {
+    const { ringtone, instances } = await setup({ state: 'running' })
+    await expect(ringtone.playCallWaitingSignal()).resolves.toBe(true)
+    await vi.advanceTimersByTimeAsync(ringtone.RING_PERIOD_MS * 2)
+    expect(instances[0]!.oscillators).toHaveLength(2)
   })
 
   it('suspended без успешного resume — молчит без исключения', async () => {

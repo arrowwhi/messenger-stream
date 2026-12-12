@@ -4,7 +4,18 @@
 import { vi } from 'vitest'
 
 function fakeParam() {
-  return { setValueAtTime: vi.fn(), linearRampToValueAtTime: vi.fn() }
+  return {
+    value: 0,
+    setValueAtTime: vi.fn(),
+    linearRampToValueAtTime: vi.fn(),
+    cancelScheduledValues: vi.fn(),
+  }
+}
+
+export interface FakeGain {
+  gain: ReturnType<typeof fakeParam>
+  connect: ReturnType<typeof vi.fn>
+  disconnect: ReturnType<typeof vi.fn>
 }
 
 export interface FakeOscillator {
@@ -20,8 +31,11 @@ export interface FakeOscillator {
 export interface FakeAudioOptions {
   /** Начальное состояние контекста. */
   state?: AudioContextState
-  /** Что делает resume(): переводит в running, оставляет как есть или бросает. */
-  resume?: 'ok' | 'ignored' | 'reject'
+  /**
+   * Что делает resume(): переводит в running, оставляет как есть, бросает или переводит
+   * в running только со второго вызова (первый жест браузер не засчитал).
+   */
+  resume?: 'ok' | 'ignored' | 'reject' | 'second'
 }
 
 /** Класс-подстановка для `window.AudioContext` и список созданных экземпляров. */
@@ -33,9 +47,12 @@ export function fakeAudioContextClass(options: FakeAudioOptions = {}) {
     currentTime = 0
     destination = {}
     oscillators: FakeOscillator[] = []
+    gains: FakeGain[] = []
     resume = vi.fn(async () => {
       if (options.resume === 'reject') throw new Error('not allowed')
-      if (options.resume !== 'ignored') this.state = 'running'
+      if (options.resume === 'ignored') return
+      if (options.resume === 'second' && this.resume.mock.calls.length < 2) return
+      this.state = 'running'
     })
 
     constructor() {
@@ -56,8 +73,10 @@ export function fakeAudioContextClass(options: FakeAudioOptions = {}) {
       return osc
     }
 
-    createGain() {
-      return { gain: fakeParam(), connect: vi.fn(), disconnect: vi.fn() }
+    createGain(): FakeGain {
+      const gain: FakeGain = { gain: fakeParam(), connect: vi.fn(), disconnect: vi.fn() }
+      this.gains.push(gain)
+      return gain
     }
   }
 
