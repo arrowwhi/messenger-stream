@@ -17,6 +17,11 @@ web/dist/*
 *.tsbuildinfo
 coverage.out
 
+# e2e (Playwright): отчёты и артефакты прогонов
+e2e/test-results/
+e2e/playwright-report/
+e2e/blob-report/
+
 # Claude Code
 .claude/worktrees/
 .claude/settings.local.json

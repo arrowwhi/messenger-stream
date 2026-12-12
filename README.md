@@ -56,6 +56,8 @@ Vite проксирует `/api`, `/ws`, `/healthz` и `/ready` на `:8080`, п
 | `make compose-infra` | поднять только postgres |
 | `make tools` | установить gofumpt и air |
 | `make mocks` | перегенерировать моки портов для unit-тестов (`go generate`) |
+| `make e2e` | сквозные тесты Playwright с нуля: сборки, стенд в Docker, прогон, уборка (только вручную, [`e2e/README.md`](e2e/README.md)) |
+| `make e2e-stand` / `make e2e-clean` | поднять / убрать стенд e2e отдельно |
 
 Фронтенд (`cd web`): `npm run dev`, `npm run build`, `npm run lint`, `npm run typecheck`, `npm run format`, `npm run format:check`.
 
