@@ -227,6 +227,9 @@ export async function forceChatLoadRace(
   ).then(() =>
     within(readyDelivered, PLAY_TIMEOUT, 'гонка не разыграна: кадр ready по /ws не пришёл'),
   )
+  // Если тест упадёт раньше, чем дождётся played, отказ по таймеру не должен остаться
+  // необработанным (и приписаться следующему тесту). Сам played для await не меняется.
+  played.catch(() => {})
   // Объект, а не промис: await асинхронной функции развернул бы вложенный промис.
   return { played }
 }

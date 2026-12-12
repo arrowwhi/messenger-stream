@@ -108,18 +108,30 @@ test.describe('личный звонок', () => {
 
     await startDirectCall(anna.page, boris.user.name)
     await expect(incomingCall(boris.page, anna.user.name)).toBeVisible()
+    // Сообщения чата Веры и Бориса до вызова: «занято» ищем только среди новых.
+    type ApiMessage = { id: number; system: { event: string; reason?: string } | null }
+    const messagesOf = async () => {
+      const res = await vera.page.request.get(`/api/chats/${veraChatId}/messages?limit=20`)
+      expect(res.ok()).toBe(true)
+      return ((await res.json()) as { items: ApiMessage[] }).items
+    }
+    const lastIdBefore = Math.max(0, ...(await messagesOf()).map((m) => m.id))
     try {
       const button = callButton(vera.page, 'Позвонить')
       await expect(button).toBeEnabled({ timeout: 20_000 })
       await button.click()
-      // Сервер отработал «занято»: в чате звонящего — call_missed {busy} (по API: переписку
-      // у Веры закрывает карточка вызова).
+      // Сервер отработал «занято»: новое сообщение call_missed {busy} в чате звонящего
+      // (по API: переписку у Веры закрывает карточка вызова).
       await expect
-        .poll(async () => {
-          const res = await vera.page.request.get(`/api/chats/${veraChatId}/messages?limit=5`)
-          return JSON.stringify(await res.json())
-        })
-        .toMatch(/"call_missed".*"busy"|"busy".*"call_missed"/)
+        .poll(async () =>
+          (await messagesOf()).some(
+            (m) =>
+              m.id > lastIdBefore &&
+              m.system?.event === 'call_missed' &&
+              m.system.reason === 'busy',
+          ),
+        )
+        .toBe(true)
       // Бывший дефект D2 (исправлен в #49): call.ended {busy} приходит раньше ack {call_id},
       // адаптер звонка теперь сопоставляет его с вызовом по chat_id.
       await expect(outgoingStatus(vera.page, boris.user.name)).toHaveText('Абонент занят')
