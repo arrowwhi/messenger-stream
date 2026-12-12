@@ -2,15 +2,19 @@
 //
 //   checking ──превью──▶ entry ──POST session──▶ connecting ──ready /ws/guest──▶ call
 //      ▲  │                 ▲                        │                          │
-//      │  └▶ error          └──── «Назад» (MicGate) ─┼──────────────────────────┤
-//      │                                             ▼                          ▼
+//      │  └▶ error          └─ «Назад» (MicGate, ────┼──────────────────────────┤
+//      │                        нет связи)           ▼                          ▼
 //      └──── 4401 (токен отвергнут) ◀────────────────┴────────── ended / error (room_full, replaced)
+//
+// Из connecting без `ready` за CONNECT_TIMEOUT_MS — error `network`; «Повторить» на ошибке
+// с сохранённой сессией подключается снова с тем же токеном.
 //
 // Модель владеет жизнью гостевой сессии: хранит токен во вкладке (storage.ts), подключает
 // и отключает `/ws/guest`, создаёт и освобождает контроллер звонка. Сам звонок (микрофон,
 // фазы, чат) — дело контроллера (`CallController`), экраны читают его через CallProvider.
 //
-// Зависимости передаются снаружи (guestFlowDeps.ts) — в тестах подставляются свои.
+// Зависимости передаются снаружи (`defaultGuestFlowDeps` в model/useGuestFlow.ts) — в тестах
+// подставляются свои.
 
 import { isApiError } from '@/api'
 import type { CallEndReason, CallPhase } from '@/features/call/model'
@@ -28,6 +32,13 @@ import { normalizeGuestName, validateGuestName, type GuestNameError } from './va
 
 /** Пауза после 429 без `retry_after`, с (окно лимита входа гостя на сервере — минута). */
 export const DEFAULT_RETRY_AFTER_S = 60
+
+/**
+ * Сколько ждать `ready` на `/ws/guest`, мс. У клиента WebSocket своего таймаута нет: при
+ * обрывах (1006, 4408, 403 до апгрейда) он переподключается бесконечно, а гость без срока
+ * видел бы спиннер. После срока — ошибка «нет соединения» с «Повторить».
+ */
+export const CONNECT_TIMEOUT_MS = 20_000
 
 /** Что модели нужно от клиента WebSocket (`@/ws`). */
 export interface GuestWs {
@@ -178,18 +189,31 @@ export class GuestFlow {
     )
   }
 
-  /** Повтор из состояния ошибки. После 4409 — вернуть звонок в эту вкладку. */
+  /**
+   * Повтор из состояния ошибки. Сессия во вкладке есть (4409, нет `ready` за срок, сбой
+   * контроллера) — снова подключиться с тем же токеном, как при перезагрузке; иначе проверить
+   * ссылку. Токен, который больше не годится, сервер отвергнет кодом 4401 — тогда к ссылке.
+   */
   retry(): void {
     const s = this.state
     if (s.kind !== 'error') return
     if (s.retryAt !== null && s.retryAt > this.now()) return
-    if (s.error === 'replaced') {
-      const stored = this.deps.storage.load(this.linkToken)
-      if (stored) {
-        this.connect(stored)
-        return
-      }
-    }
+    const stored = this.deps.storage.load(this.linkToken)
+    if (stored) this.connect(stored)
+    else this.check()
+  }
+
+  /** Есть ли во вкладке сессия гостя: тогда «Повторить» вернёт в неё, а не к форме. */
+  hasSession(): boolean {
+    return this.deps.storage.load(this.linkToken) !== null
+  }
+
+  /**
+   * «Назад» с проверки микрофона или с ожидания без связи, «Войти заново» с ошибки: закрыть
+   * соединение, забыть сессию и вернуться к проверке ссылки (форма с тем же именем).
+   */
+  back(): void {
+    this.deps.storage.clear(this.linkToken)
     this.check()
   }
 
@@ -199,7 +223,7 @@ export class GuestFlow {
   private connect(session: StoredGuestSession): void {
     this.closeCall()
     const epoch = ++this.epoch
-    this.set({ kind: 'connecting' })
+    this.set({ kind: 'connecting', lost: false })
 
     let controller: GuestCallController | null = null
     let wsOpen = false
@@ -223,12 +247,20 @@ export class GuestFlow {
         this.finish({ kind: 'ended', reason: 'ended' })
       }),
     )
+    const timer = setTimeout(() => {
+      if (epoch !== this.epoch || this.state.kind !== 'connecting') return
+      this.closeCall()
+      // Поздний ответ createController этого захода больше ничего не меняет.
+      this.epoch++
+      this.fail('network')
+    }, CONNECT_TIMEOUT_MS)
+    this.offCall.push(() => clearTimeout(timer))
     ws.connectGuest(session.guestToken)
     this.wsConnected = true
     // Соединение с тем же токеном уже открыто (повтор без перезагрузки) — статус не сменится.
     const current = ws.status()
     if (current.kind === 'open') wsOpen = true
-    else if (current.kind === 'closed') this.onWsStatus(current)
+    else this.onWsStatus(current)
 
     this.deps.createController({ linkToken: this.linkToken, session }).then(
       (created) => {
@@ -280,6 +312,11 @@ export class GuestFlow {
   }
 
   private onWsStatus(status: WsStatus): void {
+    if (this.state.kind === 'connecting') {
+      // До `ready`: показать «нет связи» с «Назад», пока клиент переподключается.
+      const lost = status.kind === 'reconnecting' || status.kind === 'offline'
+      if (lost !== this.state.lost) this.set({ kind: 'connecting', lost })
+    }
     if (status.kind !== 'closed') return
     if (status.reason === 'auth') {
       // 4401: токен отвергнут (погас вместе с комнатой) — забыть его и проверить ссылку.
@@ -298,12 +335,6 @@ export class GuestFlow {
     this.closeCall()
     this.epoch++
     this.set(next)
-  }
-
-  /** «Назад» с проверки микрофона: сессия не нужна, форма с тем же именем. */
-  private back(): void {
-    this.deps.storage.clear(this.linkToken)
-    this.check()
   }
 
   /** Отписки, контроллер, соединение текущего захода. */

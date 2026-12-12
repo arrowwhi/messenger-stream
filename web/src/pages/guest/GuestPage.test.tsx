@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '@/api'
 import { useCallUi } from '@/features/call/model'
 import { MockCallController } from '@/features/call/mock/MockCallController'
@@ -163,6 +163,37 @@ describe('GuestPage: звонок', () => {
     const field = await screen.findByLabelText('Ваше имя')
     expect((field as HTMLInputElement).value).toBe('Катя')
     expect(deps.memory.size).toBe(0)
+  })
+
+  it('нет связи до ready — «Назад» возвращает к форме', async () => {
+    const user = userEvent.setup()
+    const deps = setup()
+    await user.type(await screen.findByLabelText('Ваше имя'), 'Катя{Enter}')
+    await screen.findByRole('status', { name: 'Подключаемся к звонку' })
+    expect(screen.queryByRole('button', { name: 'Назад' })).toBeNull()
+    act(() => deps.ws.setStatus({ kind: 'reconnecting', attempt: 1, nextAt: null }))
+    await screen.findByRole('status', { name: 'Нет связи, пробуем снова' })
+    await user.click(screen.getByRole('button', { name: 'Назад' }))
+    const field = await screen.findByLabelText('Ваше имя')
+    expect((field as HTMLInputElement).value).toBe('Катя')
+    expect(deps.ws.disconnect).toHaveBeenCalled()
+    expect(deps.memory.size).toBe(0)
+  })
+
+  it('сбой открытия звонка — «Повторить» и «Войти заново» к форме', async () => {
+    const user = userEvent.setup()
+    const deps = setup((d) => {
+      d.createController = () => Promise.reject(new Error('chunk'))
+    })
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    await user.type(await screen.findByLabelText('Ваше имя'), 'Катя{Enter}')
+    await screen.findByRole('heading', { name: 'Не удалось открыть звонок' })
+    expect(screen.getByRole('button', { name: 'Повторить' })).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: 'Войти заново' }))
+    const field = await screen.findByLabelText('Ваше имя')
+    expect((field as HTMLInputElement).value).toBe('Катя')
+    expect(deps.memory.size).toBe(0)
+    spy.mockRestore()
   })
 
   it('вытеснен другой вкладкой (4409) — понятное сообщение и возврат', async () => {

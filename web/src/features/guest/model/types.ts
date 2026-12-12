@@ -60,8 +60,11 @@ export type GuestFlowState =
       /** До какого момента (мс, Date.now()) вход заблокирован после 429; null — нет. */
       retryAt: number | null
     }
-  /** Сессия есть, подключаемся к `/ws/guest`. */
-  | { kind: 'connecting' }
+  /**
+   * Сессия есть, подключаемся к `/ws/guest`. `lost` — связи нет (клиент WebSocket
+   * переподключается или браузер офлайн): экран «Нет связи» с «Назад».
+   */
+  | { kind: 'connecting'; lost: boolean }
   /** В звонке: экраны звонка читают контроллер. */
   | { kind: 'call'; controller: GuestCallController; session: StoredGuestSession }
   /** Звонок закончился или гость вышел (F6). Токен уже удалён. */
