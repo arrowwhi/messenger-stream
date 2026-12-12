@@ -30,3 +30,21 @@ describe('useMinuteClock', () => {
     expect(minuteClockRunning()).toBe(false)
   })
 })
+
+describe('useMinuteClock(false)', () => {
+  it('без подписки: таймер не заводится, значение 0; включение подписывает', () => {
+    const hook = renderHook(({ enabled }) => useMinuteClock(enabled), {
+      initialProps: { enabled: false },
+    })
+    expect(hook.result.current).toBe(0)
+    expect(minuteClockRunning()).toBe(false)
+
+    hook.rerender({ enabled: true })
+    expect(minuteClockRunning()).toBe(true)
+    expect(hook.result.current).toBe(Date.now())
+
+    hook.rerender({ enabled: false })
+    expect(minuteClockRunning()).toBe(false)
+    hook.unmount()
+  })
+})

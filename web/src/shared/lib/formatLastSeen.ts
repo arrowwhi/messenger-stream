@@ -58,3 +58,24 @@ export function formatLastSeen(value: string | Date, now: Date = new Date()): st
   }
   return `${PREFIX} ${pad(date.getDate())}.${pad(date.getMonth() + 1)}.${date.getFullYear()}`
 }
+
+const HOUR_MS = 60 * MINUTE_MS
+/** Дальше этого короткая подпись не показывается. */
+const SHORT_MAX_MS = 7 * DAY_MS
+
+/**
+ * Короткая подпись для плашки на аватаре в списке чатов: «сейчас» (меньше минуты, и
+ * время «из будущего»), «5 мин», «3 ч», «2 д». Пустая строка — старше 7 суток или дата не
+ * разбирается.
+ */
+export function formatLastSeenShort(value: string | Date, now: Date = new Date()): string {
+  const date = value instanceof Date ? value : new Date(value)
+  if (Number.isNaN(date.getTime())) return ''
+
+  const diff = now.getTime() - date.getTime()
+  if (diff < MINUTE_MS) return 'сейчас'
+  if (diff < HOUR_MS) return `${Math.floor(diff / MINUTE_MS)} мин`
+  if (diff < DAY_MS) return `${Math.floor(diff / HOUR_MS)} ч`
+  if (diff <= SHORT_MAX_MS) return `${Math.floor(diff / DAY_MS)} д`
+  return ''
+}
