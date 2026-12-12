@@ -44,6 +44,21 @@ func (m *MockStore) EXPECT() *MockStoreMockRecorder {
 	return m.recorder
 }
 
+// Accept mocks base method.
+func (m *MockStore) Accept(callID call.ID, p call.Peer, now time.Time) (call.JoinResult, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Accept", callID, p, now)
+	ret0, _ := ret[0].(call.JoinResult)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Accept indicates an expected call of Accept.
+func (mr *MockStoreMockRecorder) Accept(callID, p, now any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Accept", reflect.TypeOf((*MockStore)(nil).Accept), callID, p, now)
+}
+
 // AppendChat mocks base method.
 func (m *MockStore) AppendChat(conn call.ConnID, callID call.ID, clientID call.ClientID, text string, now time.Time) (call.ChatResult, error) {
 	m.ctrl.T.Helper()
@@ -57,6 +72,21 @@ func (m *MockStore) AppendChat(conn call.ConnID, callID call.ID, clientID call.C
 func (mr *MockStoreMockRecorder) AppendChat(conn, callID, clientID, text, now any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AppendChat", reflect.TypeOf((*MockStore)(nil).AppendChat), conn, callID, clientID, text, now)
+}
+
+// Cancel mocks base method.
+func (m *MockStore) Cancel(callID call.ID, userID int64, now time.Time) (call.Result, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Cancel", callID, userID, now)
+	ret0, _ := ret[0].(call.Result)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Cancel indicates an expected call of Cancel.
+func (mr *MockStoreMockRecorder) Cancel(callID, userID, now any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Cancel", reflect.TypeOf((*MockStore)(nil).Cancel), callID, userID, now)
 }
 
 // ChatHistory mocks base method.
@@ -101,6 +131,21 @@ func (mr *MockStoreMockRecorder) ConnectionLost(conn, now any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ConnectionLost", reflect.TypeOf((*MockStore)(nil).ConnectionLost), conn, now)
 }
 
+// Decline mocks base method.
+func (m *MockStore) Decline(callID call.ID, userID int64, conn call.ConnID, now time.Time) (call.Result, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Decline", callID, userID, conn, now)
+	ret0, _ := ret[0].(call.Result)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Decline indicates an expected call of Decline.
+func (mr *MockStoreMockRecorder) Decline(callID, userID, conn, now any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Decline", reflect.TypeOf((*MockStore)(nil).Decline), callID, userID, conn, now)
+}
+
 // ExpireLost mocks base method.
 func (m *MockStore) ExpireLost(now time.Time) []call.Result {
 	m.ctrl.T.Helper()
@@ -113,6 +158,35 @@ func (m *MockStore) ExpireLost(now time.Time) []call.Result {
 func (mr *MockStoreMockRecorder) ExpireLost(now any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ExpireLost", reflect.TypeOf((*MockStore)(nil).ExpireLost), now)
+}
+
+// ExpireRinging mocks base method.
+func (m *MockStore) ExpireRinging(now time.Time) []call.Result {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ExpireRinging", now)
+	ret0, _ := ret[0].([]call.Result)
+	return ret0
+}
+
+// ExpireRinging indicates an expected call of ExpireRinging.
+func (mr *MockStoreMockRecorder) ExpireRinging(now any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ExpireRinging", reflect.TypeOf((*MockStore)(nil).ExpireRinging), now)
+}
+
+// Invite mocks base method.
+func (m *MockStore) Invite(in call.InviteInput) (call.JoinResult, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Invite", in)
+	ret0, _ := ret[0].(call.JoinResult)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Invite indicates an expected call of Invite.
+func (mr *MockStoreMockRecorder) Invite(in any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Invite", reflect.TypeOf((*MockStore)(nil).Invite), in)
 }
 
 // Join mocks base method.
@@ -172,6 +246,20 @@ func (m *MockStore) RemoveUser(chatID, userID int64, now time.Time) call.Result 
 func (mr *MockStoreMockRecorder) RemoveUser(chatID, userID, now any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RemoveUser", reflect.TypeOf((*MockStore)(nil).RemoveUser), chatID, userID, now)
+}
+
+// Ringing mocks base method.
+func (m *MockStore) Ringing(userID int64) []call.Snapshot {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Ringing", userID)
+	ret0, _ := ret[0].([]call.Snapshot)
+	return ret0
+}
+
+// Ringing indicates an expected call of Ringing.
+func (mr *MockStoreMockRecorder) Ringing(userID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Ringing", reflect.TypeOf((*MockStore)(nil).Ringing), userID)
 }
 
 // Seat mocks base method.

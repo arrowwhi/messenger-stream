@@ -286,3 +286,49 @@ func TestDefaultRandomIDs(t *testing.T) {
 		t.Error("random ids repeat")
 	}
 }
+
+func TestInvite(t *testing.T) {
+	e := newEnv(t)
+	e.chats.EXPECT().Get(gomock.Any(), direct.ID).Return(direct, nil)
+	e.members.EXPECT().Get(gomock.Any(), direct.ID, anna.ID).Return(chat.Member{}, nil)
+	e.users.EXPECT().ByID(gomock.Any(), anna.ID).Return(anna, nil)
+	e.rooms.EXPECT().Invite(gomock.Any()).DoAndReturn(func(in call.InviteInput) (call.JoinResult, error) {
+		if in.ChatID != direct.ID || in.CalleeID != 2 || in.Peer.UserID != anna.ID || in.Peer.Name != anna.Name ||
+			in.From != anna || !in.Now.Equal(now) || !in.RingExpiresAt.Equal(now.Add(call.RingTimeout)) ||
+			!peerIDPattern.MatchString(string(in.Peer.ID)) || !uuidV4Pattern.MatchString(in.NewCallID.String()) {
+			t.Errorf("InviteInput = %+v", in)
+		}
+		return call.JoinResult{}, nil
+	})
+	if _, err := e.svc.Invite(ctxTest, calluc.InviteRequest{ChatID: direct.ID, UserID: anna.ID, Conn: "c"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Группа — не личный чат: до хранилища не доходит.
+	e.chats.EXPECT().Get(gomock.Any(), group.ID).Return(group, nil)
+	e.members.EXPECT().Get(gomock.Any(), group.ID, anna.ID).Return(chat.Member{}, nil)
+	if _, err := e.svc.Invite(ctxTest, calluc.InviteRequest{ChatID: group.ID, UserID: anna.ID}); !errors.Is(err, call.ErrNotDirect) {
+		t.Errorf("Invite group = %v, want ErrNotDirect", err)
+	}
+}
+
+func TestRinging(t *testing.T) {
+	e := newEnv(t)
+	snap := call.Snapshot{ID: call.ID{1}, ChatID: direct.ID, CallerID: anna.ID, CalleeID: 2, RingExpiresAt: now}
+	e.rooms.EXPECT().Ringing(int64(2)).Return([]call.Snapshot{snap})
+	e.users.EXPECT().ByID(gomock.Any(), anna.ID).Return(anna, nil)
+	got, err := e.svc.Ringing(ctxTest, 2)
+	if err != nil || len(got) != 1 || got[0].From != anna || got[0].CallID != snap.ID || !got[0].ExpiresAt.Equal(now) {
+		t.Errorf("Ringing = %+v, %v", got, err)
+	}
+
+	e.rooms.EXPECT().Ringing(int64(2)).Return([]call.Snapshot{snap})
+	e.users.EXPECT().ByID(gomock.Any(), anna.ID).Return(user.User{}, errDB)
+	if _, err := e.svc.Ringing(ctxTest, 2); !errors.Is(err, errDB) {
+		t.Errorf("Ringing profile error = %v", err)
+	}
+	e.rooms.EXPECT().Ringing(int64(3)).Return(nil)
+	if got, err := e.svc.Ringing(ctxTest, 3); err != nil || got != nil {
+		t.Errorf("Ringing none = %+v, %v", got, err)
+	}
+}
